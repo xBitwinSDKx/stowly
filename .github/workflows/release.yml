@@ -11,9 +11,10 @@
 #               echte Version als "latest" (die bietet der NAS an), eine Vorabversion als prerelease
 #
 # Docker Hub (damit DSM 6.2 das Image in seiner Registry-Suche findet): die Secrets DOCKERHUB_USERNAME
-# und DOCKERHUB_TOKEN (Zugangs-Token mit "Read & Write") und die Variable DOCKERHUB_IMAGE, etwa
-# beispiel/stowly. Ohne DOCKERHUB_TOKEN bleibt es bei ghcr.io. Die Kurzbeschreibung auf Docker Hub (sie
-# erscheint in der Suche von DSM) wird einmal von Hand gesetzt.
+# und DOCKERHUB_TOKEN (Zugangs-Token mit "Read, Write, Delete"; zum Hochladen allein reichte "Read & Write")
+# und die Variable DOCKERHUB_IMAGE, etwa beispiel/stowly. Ohne DOCKERHUB_TOKEN bleibt es bei ghcr.io.
+# Kurzbeschreibung und Übersicht auf Docker Hub setzt dockerhub.yml aus docs/dockerhub.md; dafür braucht
+# der Token das Recht zum Ändern.
 #
 # Das Image bekommt per Build-Argument, woher es stammt (STOWLY_IMAGE_REF: Docker Hub, sonst ghcr.io),
 # sein Tag (STOWLY_IMAGE_TAG, bei einer Vorabversion etwa 0.3.1-rc.1; aus beidem entsteht der Befehl für

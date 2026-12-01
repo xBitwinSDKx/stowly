@@ -493,7 +493,14 @@ Ein Tag mit Zusatz (`vX.Y.Z-rc.1`) durchläuft dasselbe als Vorabversion: Das Im
 
 Beim allerersten Image muss das Paket auf GitHub einmal öffentlich gestellt werden (Paket `stowly` → Package settings → Change visibility → Public). Sonst kann der Rechner es nicht ohne Anmeldung laden.
 
-**Docker Hub** (seit 0.3.0, damit DSM das Image über seine Suche findet): einmal ein kostenloses Konto anlegen und dort einen Zugangs-Token mit „Read & Write" erzeugen. Im Repository auf GitHub unter Settings → Secrets and variables → Actions die Secrets `DOCKERHUB_USERNAME` und `DOCKERHUB_TOKEN` sowie die Variable `DOCKERHUB_IMAGE` (`<konto>/stowly`) anlegen. Fehlt der Token, baut die Pipeline nur für ghcr.io. Die Kurzbeschreibung des Repositorys auf Docker Hub, die DSM in der Suche zeigt, einmal von Hand setzen. Im Image stehen dann `STOWLY_IMAGE_REF=docker.io/<konto>/stowly` und `STOWLY_IMAGE_TAG` mit dem Tag des Releases (beide für den Befehl des Updater-Containers) und `STOWLY_UPDATE_REPO_DEFAULT` (für den Schalter in der App).
+**Docker Hub** (seit 0.3.0, damit DSM das Image über seine Suche findet): einmal ein kostenloses Konto anlegen und dort einen Zugangs-Token mit „Read, Write, Delete" erzeugen. Zum Hochladen der Images reichte „Read & Write"; die Beschreibung ändern darf nur ein Token mit dem dritten Recht. Im Repository auf GitHub unter Settings → Secrets and variables → Actions die Secrets `DOCKERHUB_USERNAME` und `DOCKERHUB_TOKEN` sowie die Variable `DOCKERHUB_IMAGE` (`<konto>/stowly`) anlegen. Fehlt der Token, baut die Pipeline nur für ghcr.io.
+
+**Beschreibung auf Docker Hub:** Kurzbeschreibung (sie erscheint in der Suche von Docker Hub und DSM) und Übersicht stehen in [`dockerhub.md`](dockerhub.md): oben zwischen zwei Zeilen `---` die Kurzbeschreibung mit höchstens 100 Bytes, darunter die Übersicht mit der Compose-Datei zum Kopieren, höchstens 25 000 Bytes.
+- **Setzen:** `.github/workflows/dockerhub.yml` überträgt beides, sobald sich die Datei auf `main` ändert, und von Hand (Actions → „Docker Hub" → „Run workflow"). Ob es geklappt hat, sagt die Meldung „gesetzt und nachgeprüft" am Lauf. Reicht der Token nicht, scheitert nur dieser Lauf, mit einem Satz dazu; das Release hängt nicht daran.
+- **Nicht auf Docker Hub selbst ändern:** Der nächste Lauf überschreibt es.
+- **Passend zu `latest`:** Der Text gilt für die Version hinter `latest`. Wer Ports, Datenordner oder die genannten Variablen ändert, zieht `dockerhub.md` nach; `server/tests/test_dockerhub_description.py` vergleicht die Compose-Datei darin mit dem Dockerfile und die Variablen mit `config.py`. Ändert eine Version den Text, die Datei erst pushen, wenn das Release fertig ist.
+
+Im Image stehen dann `STOWLY_IMAGE_REF=docker.io/<konto>/stowly` und `STOWLY_IMAGE_TAG` mit dem Tag des Releases (beide für den Befehl des Updater-Containers) und `STOWLY_UPDATE_REPO_DEFAULT` (für den Schalter in der App).
 
 ## 10. Wo die Daten liegen
 

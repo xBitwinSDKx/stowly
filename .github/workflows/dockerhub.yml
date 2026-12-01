@@ -1,0 +1,55 @@
+# Kurzbeschreibung und Übersicht des Images auf Docker Hub, aus docs/dockerhub.md
+# (scripts/dockerhub_description.py; docs/betrieb.md, Abschnitt 9.4).
+#
+# Läuft, wenn sich auf main die Quelle, das Skript oder diese Datei ändert, und von Hand
+# (Actions → "Docker Hub" → "Run workflow"). Was auf main in docs/dockerhub.md steht, steht danach so
+# auf Docker Hub; es muss also zur Version hinter "latest" passen. Gesetzt wird nur vom Stand auf main.
+#
+# Braucht dieselben Angaben wie das Release (release.yml): die Secrets DOCKERHUB_USERNAME und
+# DOCKERHUB_TOKEN und die Variable DOCKERHUB_IMAGE, etwa beispiel/stowly. Der Token braucht hierfür das
+# Recht "Read, Write, Delete": Mit "Read & Write" lädt das Release weiter Images hoch, dieser Lauf aber
+# scheitert mit einem Satz dazu. Ohne DOCKERHUB_TOKEN prüft er nur die Quelle und sagt das.
+#
+# Ob gesetzt wurde, zeigt die Meldung "gesetzt und nachgeprüft" am Lauf, nicht der grüne Haken allein.
+name: Docker Hub
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/dockerhub.md
+      - scripts/dockerhub_description.py
+      - .github/workflows/dockerhub.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dockerhub-description
+  cancel-in-progress: false
+
+jobs:
+  description:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      # Secrets gehen nicht direkt in "if:" (wie in release.yml).
+      HAS_HUB: ${{ secrets.DOCKERHUB_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Quelle prüfen (Aufbau, 100 und 25 000 Bytes)
+        run: python3 scripts/dockerhub_description.py --check
+
+      - name: Kurzbeschreibung und Übersicht auf Docker Hub setzen
+        if: env.HAS_HUB == 'true' && github.ref == 'refs/heads/main'
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+          DOCKERHUB_IMAGE: ${{ vars.DOCKERHUB_IMAGE }}
+        run: python3 scripts/dockerhub_description.py "${DOCKERHUB_IMAGE,,}"
+
+      - name: Nichts gesetzt
+        if: env.HAS_HUB != 'true' || github.ref != 'refs/heads/main'
+        run: echo "::notice title=Docker Hub::Nur geprüft, nichts gesetzt (DOCKERHUB_TOKEN fehlt, oder der Lauf kommt nicht von main)."
