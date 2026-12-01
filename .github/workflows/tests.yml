@@ -1,12 +1,14 @@
-# Tests von Stowly: bei jedem Push auf main und als erster Schritt jedes Releases (release.yml).
+# Tests von Stowly: bei jedem Push auf main oder einen Arbeitszweig (arbeit/…) und als erster Schritt
+# jedes Releases (release.yml). Bei einem Push kommt der Image-Test dazu (Job "image").
 #
 # Gescheiterte Tests erscheinen als Annotationen am Lauf (scripts/ci_pytest.sh, ruff im Format
-# "github", vitest mit dem Reporter "github-actions"); die gibt GitHub auch ohne Anmeldung heraus.
+# "github", vitest mit dem Reporter "github-actions", scripts/image_smoke.py); die gibt GitHub auch ohne
+# Anmeldung heraus.
 name: Tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, "arbeit/**"]
   workflow_call:
 
 permissions:
@@ -62,3 +64,72 @@ jobs:
           npm ci --no-audit --no-fund
           npm run typecheck
           npm test -- --reporter=default --reporter=github-actions
+
+  # Der Image-Test (scripts/image_smoke.py; docs/plan-0.7.md, Abschnitt 5): baut das Image wie release.yml,
+  # lädt es in das Docker des Runners, statt es zu veröffentlichen, und startet es wirklich. Was scheitert,
+  # steht als Annotation am Lauf, was bestanden ist, am Ende in einem Hinweis.
+  #
+  # Nur bei einem Push auf einen Zweig: Ruft release.yml diese Datei für ein Tag auf, entfällt der Job
+  # (github.ref_type ist dann "tag"). Ins Release kommt der Image-Test in einer späteren Runde.
+  #
+  # Rechte: Der Job meldet sich bei ghcr.io nicht an und verlangt nicht mehr als die Datei oben. Stufe 5
+  # fragt dort ohne Anmeldung nach den veröffentlichten Images 0.6.1 und 0.5.1; gibt ghcr.io sie so nicht
+  # heraus, nimmt sie dieselben von Docker Hub, und ein Hinweis am Lauf sagt es. "packages: read" gäbe es
+  # hier nur zusammen mit einer Änderung in release.yml: Ein aufgerufener Workflow darf nicht mehr Rechte
+  # verlangen, als der aufrufende Job vergibt, und GitHub prüft das vor dem Start für jeden Job, auch für
+  # einen, den "if" überspringt. Sonst startete kein Release mehr (server/tests/test_image_smoke.py hält
+  # das fest).
+  #
+  # Frist: Das Skript endet von selbst nach höchstens 18 Minuten für alle Stufen und räumt danach je Stufe
+  # bis zu 4 Minuten auf (TOTAL_S und CLEANUP_S in scripts/image_smoke.py); dazu kommt der Bau. Die Frist
+  # des Jobs liegt darüber, damit der Hinweis am Ende auch im schlechtesten Fall noch geschrieben wird.
+  image:
+    if: github.ref_type == 'branch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+
+      # Die Nummer aus dem Code, wie sie ein Release als Tag und als Label trüge.
+      - name: Version des Kandidaten
+        id: version
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"$/\1/p' server/stowly/__init__.py)
+          if ! printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error title=Image-Test::In server/stowly/__init__.py steht keine Version wie 1.2.3."
+            exit 1
+          fi
+          echo "Version $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Derselbe Bau wie in release.yml, mit den Werten des veröffentlichten Images: ohne die
+      # Brother-Bibliothek, der Name auf Docker Hub, das Repository der Releases. Nur "load" statt "push":
+      # Das Image geht in das Docker dieses Runners und nirgends sonst hin.
+      - name: Image bauen und laden
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: |
+            STOWLY_BROTHER=0
+            STOWLY_IMAGE_REF=docker.io/xbitwinsdkx/stowly
+            STOWLY_IMAGE_TAG=${{ steps.version.outputs.version }}
+            STOWLY_UPDATE_REPO_DEFAULT=${{ github.repository }}
+          load: true
+          tags: stowly:kandidat
+          labels: |
+            org.opencontainers.image.title=Stowly
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # exec: Das Skript tritt an die Stelle der Shell. Bricht GitHub den Schritt ab, schickt der Runner
+      # seine Signale nur an diesen einen Prozess; so erreichen sie das Skript, und es räumt noch auf.
+      - name: Image-Test (Stufen 2 und 5)
+        run: exec python3 scripts/image_smoke.py --image stowly:kandidat --stages 2,5 --compose docs/dockerhub.md
