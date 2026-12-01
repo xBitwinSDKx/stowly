@@ -8,7 +8,7 @@
  */
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CoreError, cookPath, isOpenItem, ROUTES, type CookJob, type Live } from "@/contract";
 import { renderApp } from "@/app/render.test-setup";
@@ -26,7 +26,12 @@ const IDS = {
   butter: sampleUuid(2, 9),
 };
 
-/** Eine feste Uhr: Abstände der Attrappe (30 Sekunden je Gerät) werden so genau. */
+/**
+ * Eine feste Uhr: Abstände der Attrappe (30 Sekunden je Gerät) werden so genau. Sie gilt für die Attrappe
+ * (`now` in `open`) und für die Oberfläche (`beforeEach`): Die Beispieldaten hängen am Tag der Attrappe, die
+ * Warnstufen am „heute" der Oberfläche. Mit zwei verschiedenen Tagen wäre nach wenigen Tagen etwas anderes
+ * bald fällig, und die Vorwahl sähe anders aus.
+ */
 const NOW = Date.parse("2026-11-17T10:00:00.000Z");
 
 function value<T>(live: Live<T>): T {
@@ -64,7 +69,13 @@ async function ask(): Promise<void> {
   await userEvent.click(await within(claude()).findByRole("button", { name: "Vorschläge von Claude" }));
 }
 
+beforeEach(() => {
+  // Nur `Date` folgt der festen Uhr und läuft von dort weiter; die Zeitgeber bleiben die echten.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(NOW), shouldAdvanceTime: true });
+});
+
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
