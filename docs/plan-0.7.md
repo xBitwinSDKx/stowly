@@ -214,7 +214,8 @@ Wie bisher, jetzt mit Fable 5.2 (dem Modell der Sitzung) und maximalem Aufwand; 
   - Vertrag: vorab der Test gegen 0.6.1; der Wert `env` fällt erst am Ende, sonst scheiterte jeder noch nicht umgebaute Zweig (`serverconfig.py:171, 178, 369-380`). `test_contract.py` bleibt unberührt; es prüft keine Enum-Werte.
   - Web-App: kein Vergleich mit `"env"` bleibt. e2e: neu der Start mit gestrichener Variable und mit dem Rest `STOWLY_HOST=0.0.0.0`.
   - Doku 1: `web/src/features/settings/haSnippet.test.ts` liest jeden `yaml`-Block aus `betrieb.md`; kein neuer darf `rest:`, `template:` oder `recorder:` am Zeilenanfang haben.
-  - Fertig, wenn `config.py` genau fünf Namen liest, die Typprüfung der App ohne `env` durchläuft und alle sieben Stufen grün sind.
+  - Compose und Pipeline: der Image-Test im Release (Teil 5): in `release.yml` zwischen Bau und Hochladen die Stufen 1 bis 3 und das Update aus Stufe 5, danach derselbe Bau aus dem Cache mit Vergleich der Image-ID, Frist 45 statt 30 Minuten. Dazu fallen die Verweise auf `updater/stowly-update.sh` in `server/stowly` (etwa `updater/run.py`, `api/update.py`, `updates.py`); `test_install_docs.py` sucht auch danach.
+  - Fertig, wenn `config.py` genau fünf Namen liest, die Typprüfung der App ohne `env` durchläuft, alle sieben Stufen grün sind und `release.yml` das Image vor dem Hochladen startet.
 - **Runde 3, prüfen und Vorabversion:** alles aus „Verifikation“, zwei Gegenprüfer, nur lesend (Verhalten, Texte), `python scripts/release.py 0.7.0`. `v0.7.0-rc.1` kommt nur auf einen Commit, dessen voller Lauf auf dem Zweig grün war, und erst auf dein Wort; `latest` zeigt weiter auf 0.6.1.
 - **Runde 4, mit dir:** `v0.7.0` auf demselben Commit, wieder erst auf dein Wort. `main` schiebe ich erst danach, denn `dockerhub.yml` überträgt die Beschreibung sofort. Dann die Punkte der Einführung; die Ergebnisse kommen nach `docs/pruefliste.md`, Abschnitt Z.
 
@@ -281,7 +282,8 @@ Unverzichtbar sind 1 bis 4; 5 und 6 dürfen ein paar Tage warten.
 | `STOWLY_BACKUP_TIME` | nur noch in der App, sonst 03:30 | nur genannt |
 | `STOWLY_OFF_CONTACT` | entfällt ersatzlos | nur genannt |
 | `STOWLY_DEV`, `STOWLY_OFF_URL`, `STOWLY_ANTHROPIC_BASE_URL` | nur noch Argumente für Entwicklung und Tests | kein Start |
-| `STOWLY_IMAGE`, `STOWLY_VERSION`, `STOWLY_PUBLISH`, `STOWLY_VOLUME`, `STOWLY_USB_GID`, `TZ` | stehen fest in der Compose-Datei oder entfallen | nur genannt, falls sie über eine alte `.env` im Container ankommen |
+| `STOWLY_IMAGE`, `STOWLY_VERSION`, `STOWLY_PUBLISH`, `STOWLY_VOLUME`, `STOWLY_USB_GID` | stehen fest in der Compose-Datei oder entfallen | nur genannt, falls sie über eine alte `.env` im Container ankommen |
+| `TZ` | entfällt; die Zeitzone ist `STOWLY_TIMEZONE` | ohne Meldung: Stowly nennt nur Namen mit `STOWLY_`, und `TZ` las es nie |
 | sechs Hebel des Skripts (`STOWLY_CONTAINER`, `STOWLY_PROJECT_DIR`, …) | entfallen mit dem Skript | kamen nie im Container an |
 | `PYTHONUNBUFFERED`, `PYTHONDONTWRITEBYTECODE` | entfallen | ohne Belang |
 | `PIP_NO_CACHE_DIR`, `PIP_DISABLE_PIP_VERSION_CHECK` | nur noch beim Bau (`ARG`), in keinem Container | ohne Belang |

@@ -3,7 +3,8 @@
 # Ausgelöst durch ein Tag vX.Y.Z (oder vX.Y.Z-rc.N für eine Vorabversion):
 #   1. test:    alle Tests (Server, Druckdienst, Updater, Web-App) und die Prüfung des Vertrags,
 #               aus tests.yml
-#   2. image:   prüft die Versionsnummern im Code, baut das Image einmal, ohne die Brother-Bibliothek
+#   2. image:   prüft die Versionsnummern im Code und dass UPDATE_REPO in server/stowly/config.py dieses
+#               Repository nennt, baut das Image einmal, ohne die Brother-Bibliothek
 #               (GPL-3.0), und lädt es nach ghcr.io/<konto>/stowly:X.Y.Z, dazu nach Docker Hub
 #               (docker.io/<DOCKERHUB_IMAGE>:X.Y.Z), wenn dafür alles eingerichtet ist. Bei einer echten
 #               Version, und nur bei der höchsten, kommt überall auch :latest dazu
@@ -69,7 +70,6 @@ jobs:
           if [ "$version" = "$base" ] && [ "$version" = "$newest" ]; then latest=true; else latest=false; fi
           echo "Version $version, höchste Version $newest, latest: $latest"
           images="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/stowly"
-          image_ref="$images"
           if [ "$HAS_HUB" = true ]; then
             hub="${DOCKERHUB_IMAGE,,}"
             if ! printf '%s' "$hub" | grep -Eq '^[a-z0-9]+([._-][a-z0-9]+)*/[a-z0-9]+([._-][a-z0-9]+)*$'; then
@@ -77,12 +77,10 @@ jobs:
               exit 1
             fi
             images="$images docker.io/$hub"
-            image_ref="docker.io/$hub"
           fi
-          echo "Images: $images; im Image als STOWLY_IMAGE_REF: $image_ref"
+          echo "Images: $images"
           {
             echo "version=$version"
-            echo "image_ref=$image_ref"
             echo "latest=$latest"
             echo "tags<<EOF"
             for image in $images; do
