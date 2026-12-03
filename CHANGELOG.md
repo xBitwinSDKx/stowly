@@ -7,7 +7,7 @@ Jede Version, die auf GitHub erscheint, steht hier. Der Abschnitt einer Version 
 Von Hand, je nachdem, wie Stowly läuft:
 
 - **Per Mausklick in DSM, ohne eigene Umgebungsvariablen:** vorher nichts. Danach in DSM unter Registrierung `latest` von `xbitwinsdkx/stowly` neu laden, bevor am Container etwas bearbeitet wird; sonst legt DSM ihn womöglich aus einem alten Image neu an. Dann den Updater erneuern: den neuen Befehl aus Einrichtung → Updates einmal ausführen (docs/betrieb.md, Abschnitt 19.3). Alte Zeilen unter „Umgebung“ dürfen bleiben.
-- **Eigene Umgebungsvariablen:** Steht eine gestrichene noch am Container, startet 0.7.0 nicht und nennt sie samt Abhilfe. Per Knopf läuft dann 0.6.1 weiter; den Grund zeigt `update/log` im Datenordner. Deshalb vorher (in DSM erst `latest` neu laden, wie oben; das Bearbeiten bringt dann womöglich schon 0.7.0, danach den Updater erneuern) die Zeile löschen, neu starten und den Wert eintragen, meist in der App unter Einstellungen:
+- **Eigene Umgebungsvariablen:** Steht eine gestrichene noch am Container, startet 0.7.0 nicht und nennt sie samt Abhilfe. Per Knopf läuft dann 0.6.1 weiter; den Grund zeigt `update/log` im Datenordner. Deshalb vorher (in DSM erst „Jetzt sichern“ und `latest` neu laden; das Bearbeiten bringt womöglich schon 0.7.0, dann den Updater erneuern) die Zeile löschen, neu starten und den Wert eintragen, meist in der App unter Einstellungen:
   - `STOWLY_PUSH_CONTACT`: Einrichtung und Zugang.
   - `STOWLY_BACKUP_RECIPIENTS`: Sicherung.
   - `STOWLY_HA_URL`, `STOWLY_HA_TOKEN`, `STOWLY_HA_TODO_ENTITY`: Home Assistant und Bring!.

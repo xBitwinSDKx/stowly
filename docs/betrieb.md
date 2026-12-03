@@ -130,7 +130,7 @@ Hinweise:
 >
 > Die `.env` braucht es danach nicht mehr; sie enthält Passwort und Tokens, also löschen, ebenso den Ordner `updater/`.
 >
-> **Eigene Umgebungsvariablen.** Mit einer gestrichenen startet 0.7.0 nicht und nennt sie. Das gilt ebenso für eigene Variablen an einem Container per Mausklick in DSM (Abschnitt 19): Dort läuft nach einem Update per Knopf dann 0.6.1 weiter, und den Grund zeigt `update/log` im Datenordner (am NAS in der File Station). Vorher also (in DSM erst `latest` neu laden, Abschnitt 19) die Zeile löschen, neu starten und den Wert in der App eintragen:
+> **Eigene Umgebungsvariablen.** Mit einer gestrichenen startet 0.7.0 nicht und nennt sie. Das gilt ebenso für eigene Variablen an einem Container per Mausklick in DSM (Abschnitt 19): Dort läuft nach einem Update per Knopf dann 0.6.1 weiter, und den Grund zeigt `update/log` im Datenordner (am NAS in der File Station). Vorher also (in DSM erst „Jetzt sichern“ und `latest` neu laden, Abschnitt 19) die Zeile löschen, neu starten und den Wert in der App eintragen:
 >
 > | Variable | Wohin |
 > |---|---|
@@ -657,7 +657,7 @@ Jede Antwort der Web-App trägt eine Content-Security-Policy (Kopfzeile `Content
 | `off` | keine Policy |
 | etwas anderes | genau dieser Wert ersetzt die Vorgabe |
 
-In der Compose-Datei steht ein eigener Wert als ganze Zeile in doppelten Anführungszeichen, denn die Policy enthält `: ` und `;`, etwa `- "STOWLY_CSP=default-src 'self'; img-src 'self' blob: data:"`. In DSM kommt der Wert ohne Anführungszeichen unter „Umgebung“ des Containers (vorher `latest` neu laden, Abschnitt 19).
+In der Compose-Datei steht ein eigener Wert als ganze Zeile in doppelten Anführungszeichen, denn die Policy enthält `: ` und `;`, etwa `- "STOWLY_CSP=default-src 'self'; img-src 'self' blob: data:"`. In DSM kommt der Wert ohne Anführungszeichen unter „Umgebung“ des Containers (vorher „Jetzt sichern“ und `latest` neu laden, Abschnitt 19).
 
 Die Vorgabe ist vorsichtig gewählt, damit nichts bricht:
 
@@ -834,7 +834,7 @@ Ist nur ein Teil eingerichtet, nennt die App, was fehlt, etwa „Für Home Assis
 Läuft HA im Heimnetz per http, entfällt dieser Schritt. Läuft HA per https mit einem Zertifikat der eigenen Zertifizierungsstelle, muss Stowly ihr vertrauen. Das geht nur über die Variable `STOWLY_HA_CA`, auch wenn Adresse, Token und Liste aus der App kommen. Die Zertifizierungsstelle liegt dafür im Datenordner:
 
 1. Die Zertifizierungsstelle (das Wurzelzertifikat im Format PEM, nicht den Schlüssel) als `ha-ca.pem` in den Datenordner legen, im Container `/data/ha-ca.pem`. Mit Docker Compose: `docker cp ha-ca.pem stowly:/data/ha-ca.pem`; per Mausklick in DSM mit der File Station in den Ordner, der unter `/data` eingebunden ist (etwa `docker/stowly`). Der Benutzer des Containers (10001) muss die Datei lesen dürfen (`chmod 644 ha-ca.pem` vor dem Kopieren).
-2. `STOWLY_HA_CA=/data/ha-ca.pem` unter `environment` in die Compose-Datei schreiben (`- STOWLY_HA_CA=/data/ha-ca.pem`), dann `docker compose up -d`. In DSM: erst unter Registrierung `latest` neu laden (Abschnitt 19), dann Container anhalten, unter „Umgebung“ dieselbe Variable mit dem Wert `/data/ha-ca.pem` hinzufügen, wieder starten.
+2. `STOWLY_HA_CA=/data/ha-ca.pem` unter `environment` in die Compose-Datei schreiben (`- STOWLY_HA_CA=/data/ha-ca.pem`), dann `docker compose up -d`. In DSM: erst in der App „Jetzt sichern“ und unter Registrierung `latest` neu laden (Abschnitt 19), dann Container anhalten, unter „Umgebung“ dieselbe Variable mit dem Wert `/data/ha-ca.pem` hinzufügen, wieder starten.
 
 Als Adresse von HA (in der App) gilt der Name, auf den das Zertifikat ausgestellt ist, etwa `https://ha.example:8123`. Lässt sich die Datei nicht lesen oder ist sie kein PEM, beendet der Server den Start mit einem Konfigurationsfehler. Stowly vertraut dann dieser Zertifizierungsstelle, zusätzlich zu denen des Systems, im Abgleich und bei „Verbindung prüfen". Gelesen wird die Datei beim Start; eine ersetzte gilt nach einem Neustart des Containers. Allein gesetzt ist `STOWLY_HA_CA` keine halbe Einrichtung: Die Verbindung lässt sich trotzdem in der App eintragen.
 
@@ -1015,7 +1015,7 @@ Je Zone eine Tabelle, darin nach MHD; abgelaufene Daten rot, bald fällige orang
 
 Der einfachste Weg auf einer Synology: den Container in der Docker-Oberfläche anlegen, alles Weitere führt die App. Beschrieben für DSM 6.2 (Paket „Docker"); in DSM 7 heißt das Paket „Container Manager", die Schritte sind ähnlich.
 
-**Vor jedem „Bearbeiten“ in DSM** (etwa für einen zweiten Ordner, 19.4) unter **Registrierung** das Image `xbitwinsdkx/stowly` mit dem Tag `latest` neu laden. Bietet Einstellungen → „Aktualisierung“ gerade eine neue Version an, sie vorher per Knopf einspielen (9.2); sonst bringt das Bearbeiten sie womöglich gleich mit, ohne die Kopie der Datenbank und den Rückweg des Updaters. Der Updater lädt nur feste Versionen; das `latest` auf dem NAS bleibt deshalb auf dem Stand des letzten Downloads unter **Registrierung**. DSM legt den Container beim Bearbeiten womöglich aus diesem alten Image neu an. Kennt dieses Image die Datenbank noch nicht, startet Stowly nicht (Log: „Die Datenbank hat Schema-Version …“); sonst läuft still die ältere Version, und Einstellungen → „Aktualisierung“ nennt sie als „Installierte Version“. Die Daten bleiben in beiden Fällen unversehrt. Ein bloßer Neustart nimmt wieder dasselbe alte Image. Abhilfe: `latest` neu laden, dann den Container anhalten, **Bearbeiten** → **Übernehmen** und wieder starten. Notfalls den Container löschen (der Ordner mit den Daten bleibt) und wie in 19.1 aus dem eben neu geladenen `latest` neu anlegen, mit denselben Ordnern, Ports und Variablen aus Abschnitt 3 (vor dem Löschen unter **Details** ablesen). Der Updater findet den neuen Container von selbst.
+**Vor jedem „Bearbeiten“ in DSM** (etwa für einen zweiten Ordner, 19.4) in der App „Jetzt sichern“ (wenn Stowly läuft) und unter **Registrierung** das Image `xbitwinsdkx/stowly` mit dem Tag `latest` neu laden. Ist `latest` neuer als die laufende Version, bringt das Bearbeiten womöglich gleich dieses Update mit, am Updater vorbei: ohne seine Kopie der Datenbank und ohne seinen Rückweg. Den Updater dann erneuern, sobald Einrichtung → Updates ihn als älter meldet (19.3). Der Updater lädt nur feste Versionen; das `latest` auf dem NAS bleibt deshalb auf dem Stand des letzten Downloads unter **Registrierung**. DSM legt den Container beim Bearbeiten womöglich aus diesem alten Image neu an. Kennt dieses Image die Datenbank noch nicht, startet Stowly nicht (Log: „Die Datenbank hat Schema-Version …“); sonst läuft still die ältere Version, und Einstellungen → „Aktualisierung“ nennt sie als „Installierte Version“. Die Daten bleiben in beiden Fällen unversehrt. Ein bloßer Neustart nimmt wieder dasselbe alte Image. Abhilfe: `latest` neu laden, dann den Container anhalten, **Bearbeiten** → **Übernehmen** und wieder starten. Notfalls den Container löschen (der Ordner mit den Daten bleibt) und wie in 19.1 aus dem eben neu geladenen `latest` neu anlegen, mit denselben Ordnern, Ports und Variablen aus Abschnitt 3 (vor dem Löschen unter **Details** ablesen). Der Updater findet den neuen Container von selbst.
 
 ### 19.1 Container anlegen
 
@@ -1090,7 +1090,7 @@ Der Befehl fragt Docker zuerst nach dem Image des laufenden Stowly; so stammt de
 
 `<Container>` ist die Kennung aus dem Befehl der App oder der Name des Containers, etwa `stowly`. `<Version>` ist die Version, mit der Stowly gerade läuft (die App nennt sie unter Einstellungen → „Aktualisierung“), etwa `0.7.0`. Unter dieser Nummer liegt jedes Image auf Docker Hub, auch eines, das als `latest` geladen wurde. Anders bei einer Vorabversion: Die App nennt die Nummer der fertigen Version, es gilt aber der Tag, unter dem ihr Image geladen wurde, etwa `0.7.1-rc.1` (in DSM unter Docker → **Image**). Kam das Image von GitHub, heißt es `ghcr.io/xbitwinsdkx/stowly:<Version>`.
 
-Meldet die App nach einem Update, dass der Updater älter ist als Stowly, den Befehl auf dieselbe Weise noch einmal ausführen; er ersetzt den alten Updater. Das aber erst, wenn das Update fertig ist und Einstellungen → Aktualisierung „Aktualisiert auf …“ zeigt. Der Befehl löscht den laufenden Updater (`docker rm -f`), und ein Update, das er gerade abschließt, bricht dann mittendrin ab. Seit 0.5.1 gilt:
+Meldet die App nach einem Update, dass der Updater älter ist als Stowly, den Befehl auf dieselbe Weise noch einmal ausführen; er ersetzt den alten Updater. Das aber erst, wenn das Update fertig ist und Einstellungen → Aktualisierung „Aktualisiert auf …“ zeigt; kam das Update ohne den Updater, etwa beim Bearbeiten in DSM (Abschnitt 19, Anfang), erscheint das nicht, und der Befehl darf gleich laufen. Der Befehl löscht den laufenden Updater (`docker rm -f`), und ein Update, das er gerade abschließt, bricht dann mittendrin ab. Seit 0.5.1 gilt:
 - **Kein Befehl während eines Updates:** Die App zeigt ihn nicht, solange ein Update läuft und der Updater sich meldet, höchstens eine Stunde lang (gemessen mit der Uhr des NAS).
 - **Nach einer Stunde:** Hängt das Update so lange, zeigt die App den Befehl wieder, auch bei einem aktuellen Updater, mit dem Rat, zuerst `update/log` im Datenordner anzusehen. Einstellungen → Aktualisierung sagt dann ebenfalls, wo man nachsieht.
 - **Updater meldet sich nicht:** Läuft ein Update und der Updater meldet sich gar nicht, zeigt die App den Befehl mit einer Warnung. Er könnte gerade ein großes Image laden.
@@ -1100,7 +1100,7 @@ Meldet die App nach einem Update, dass der Updater älter ist als Stowly, den Be
 
 Ohne weiteres Zutun legt Stowly die Sicherungen in den Datenordner (`docker/stowly/backups`, im Container `/data/backups`). Geht der Datenträger kaputt, sind Daten und Sicherungen zugleich weg. Besser liegen sie in einem zweiten Ordner, am besten auf einem anderen Datenträger:
 
-1. Docker → **Registrierung** → `xbitwinsdkx/stowly` → **Download** → Tag `latest`, damit DSM beim Bearbeiten kein altes Image nimmt (Abschnitt 19, Anfang).
+1. In der App „Jetzt sichern“, dann Docker → **Registrierung** → `xbitwinsdkx/stowly` → **Download** → Tag `latest`, damit DSM beim Bearbeiten kein altes Image nimmt (Abschnitt 19, Anfang).
 2. Docker → **Container** → `stowly` anhalten → **Bearbeiten**.
 3. Reiter **Volume:** **Ordner hinzufügen** → einen Ordner wählen oder mit **Ordner erstellen** anlegen, etwa `stowly-backups` → Mount-Pfad `/backups`.
 4. **Übernehmen**, dann den Container wieder starten.

@@ -142,7 +142,7 @@ export function BackupFolder({ config }: { config: BackupConfig }) {
           <p>Am besten liegen die Sicherungen auf einem anderen Datenträger als die Datenbank. Zwei Wege:</p>
           <ol className={styles.steps}>
             <li>
-              Einen zweiten Ordner als <span className={styles.mono}>/backups</span> einbinden: zuerst unter Registrierung{" "}
+              Einen zweiten Ordner als <span className={styles.mono}>/backups</span> einbinden: zuerst „Jetzt sichern“, danach unter Registrierung{" "}
               <span className={styles.mono}>xbitwinsdkx/stowly</span> mit dem Tag <span className={styles.mono}>latest</span> neu herunterladen, sonst nimmt DSM beim
               Bearbeiten womöglich ein altes Image. Dann Container Manager (DSM 6.2: Docker) → Container „stowly“ stoppen → Bearbeiten → Volume-Einstellungen → Ordner
               hinzufügen, etwa <span className={styles.mono}>docker/stowly-backups</span>, Einhängepfad <span className={styles.mono}>/backups</span> → Container starten.
