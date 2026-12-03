@@ -433,13 +433,14 @@ def update_state(files: Files, now: datetime, *, updater_ready: bool) -> dict[st
     if kind == DONE and same_version(reported_version, __version__):
         # 4. Dieser Server läuft mit der installierten Version.
         return _described(UpdateState.DONE, reported_version, reported_at)
-    if kind == FAILED:
-        # 5. Gescheitert; die vorige Version läuft.
+    if kind == FAILED and (reported_version is None or newer(reported_version, __version__)):
+        # 5. Gescheitert; die vorige Version läuft. Läuft schon die Zielversion oder eine neuere, etwa nach
+        #    einem Update von Hand, ist der Fehlschlag überholt (Regel 6).
         return _described(
             UpdateState.FAILED, reported_version, reported_at, _message(reported.get("message"))
         )
-    # 6. Nichts angefordert, oder das Ergebnis betrifft eine andere Version (etwa nach einem
-    #    Zurückspielen von Hand).
+    # 6. Nichts angefordert, oder das Ergebnis ist überholt: done für eine andere Version (etwa nach einem
+    #    Zurückspielen von Hand), failed für die laufende oder eine ältere (etwa nach einem Update von Hand).
     return _described(UpdateState.IDLE, None, None)
 
 

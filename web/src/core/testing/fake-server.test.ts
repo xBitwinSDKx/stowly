@@ -413,6 +413,11 @@ describe("Updates über GitHub (docs/integrationen.md, Abschnitt 10)", () => {
     server.updateCurrent = "0.1.0";
     server.updaterState = { state: "failed", version: "0.2.0", at: now(), message: "Die neue Version startete nicht, zurück auf 0.1.0." };
     expect(server.updateStatus()).toMatchObject({ state: "failed", state_version: "0.2.0", state_message: "Die neue Version startete nicht, zurück auf 0.1.0.", available: true });
+    // Gescheitert für die laufende oder eine ältere Version, etwa nach einem Update von Hand: überholt.
+    for (const version of ["0.1.0", "0.0.9"]) {
+      server.updaterState = { state: "failed", version, at: now(), message: "Die neue Version startete nicht." };
+      expect(server.updateStatus().state).toBe("idle");
+    }
   });
 });
 

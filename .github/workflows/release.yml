@@ -4,9 +4,10 @@
 #   1. test:    alle Tests (Server, Druckdienst, Web-App) und die Prüfung des Vertrags, aus tests.yml
 #   2. image:   prüft die Versionsnummern im Code und dass UPDATE_REPO in server/stowly/config.py dieses
 #               Repository nennt, baut das Image einmal, ohne die Brother-Bibliothek (GPL-3.0), und startet
-#               es im Image-Test. Erst danach lädt es dasselbe Image nach ghcr.io/<konto>/stowly:X.Y.Z, dazu
-#               nach Docker Hub (docker.io/<DOCKERHUB_IMAGE>:X.Y.Z), wenn dafür alles eingerichtet ist. Bei
-#               einer echten Version, und nur bei der höchsten, kommt überall auch :latest dazu
+#               es im Image-Test. Erst danach lädt es dasselbe Image hoch, zunächst ohne Tag, und setzt nach
+#               dem Vergleich der Image-ID die Tags ghcr.io/<konto>/stowly:X.Y.Z, dazu auf Docker Hub
+#               docker.io/<DOCKERHUB_IMAGE>:X.Y.Z, wenn dafür alles eingerichtet ist. Bei einer echten Version,
+#               und nur bei der höchsten, kommt überall auch :latest dazu
 #   3. release: erst wenn das Image da ist, das Release mit dem Abschnitt aus CHANGELOG.md; eine
 #               echte Version als "latest" (die bietet der NAS an), eine Vorabversion als prerelease
 #
@@ -46,8 +47,9 @@ jobs:
   # eine Stufe, endet der Job vor dem Hochladen: Es wird nichts veröffentlicht, und es gibt kein Release.
   #
   # Hochgeladen wird danach derselbe Bau noch einmal, mit denselben Argumenten und Labels; jede Schicht kommt
-  # aus dem Cache des ersten. Seine Image-ID muss die des geprüften Images sein. Weicht sie ab, endet der Job
-  # rot, und das Release unterbleibt; die Tags auf den Registries nennt dann die Annotation.
+  # aus dem Cache des ersten. Er geht zunächst nur per Digest auf die Registries, ohne Tag. Seine Image-ID
+  # muss die des geprüften Images sein; erst dann bekommt er die Tags. Weicht sie ab, endet der Job rot: Kein
+  # Tag wandert, das Release unterbleibt, und auf den Registries liegt nur ein Image ohne Tag.
   #
   # Rechte: Der Image-Test braucht keine. Wie in tests.yml fragt er ghcr.io ohne Anmeldung nach den Images
   # 0.6.1 und 0.5.1 (sonst Docker Hub); angemeldet wird erst nach ihm, zum Hochladen.
@@ -99,6 +101,9 @@ jobs:
           {
             echo "version=$version"
             echo "latest=$latest"
+            echo "images<<EOF"
+            printf '%s\n' $images
+            echo "EOF"
             echo "tags<<EOF"
             for image in $images; do
               echo "$image:$version"
@@ -159,10 +164,11 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Ein Bau für alle Tags: Auf ghcr.io und Docker Hub liegt dasselbe Image. Argumente, Labels und Cache wie
-      # beim Bau oben, so kommt jede Schicht aus dem Cache; anders sind nur das Ziel und die Provenienz, die
-      # wie bisher mit hochgeladen wird.
-      - name: Image hochladen
+      # Ein Bau für alle Registries: Auf ghcr.io und Docker Hub liegt dasselbe Image. Argumente, Labels und
+      # Cache wie beim Bau oben, so kommt jede Schicht aus dem Cache; anders sind nur das Ziel und die
+      # Provenienz, die wie bisher mit hochgeladen wird. Hochgeladen wird nur per Digest: Unter "tags" stehen
+      # die Repositories ohne Tag, und noch zeigt kein Tag auf das Image.
+      - name: Image hochladen, noch ohne Tag
         id: hochgeladen
         uses: docker/build-push-action@v6
         with:
@@ -170,8 +176,8 @@ jobs:
           platforms: linux/amd64
           build-args: |
             STOWLY_BROTHER=0
-          push: true
-          tags: ${{ steps.version.outputs.tags }}
+          outputs: type=image,push-by-digest=true,name-canonical=true,push=true
+          tags: ${{ steps.version.outputs.images }}
           labels: |
             org.opencontainers.image.title=Stowly
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
@@ -187,9 +193,9 @@ jobs:
         env:
           TESTED: ${{ steps.kandidat.outputs.imageid }}
           DIGEST: ${{ steps.hochgeladen.outputs.digest }}
-          TAGS: ${{ steps.version.outputs.tags }}
+          IMAGES: ${{ steps.version.outputs.images }}
         run: |
-          repository=$(printf '%s\n' "$TAGS" | head -n 1 | sed 's/:[^:/]*$//')
+          repository=$(printf '%s\n' "$IMAGES" | head -n 1)
           manifest=$(docker buildx imagetools inspect --raw "$repository@$DIGEST")
           platform=$(printf '%s' "$manifest" | jq -r '[.manifests[]? | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest][0] // empty')
           if [ -n "$platform" ]; then
@@ -198,10 +204,22 @@ jobs:
           uploaded=$(printf '%s' "$manifest" | jq -r '.config.digest // empty')
           echo "Image-ID geprüft: $TESTED, hochgeladen: $uploaded ($repository@$DIGEST)"
           if [ -z "$TESTED" ] || [ "$TESTED" != "$uploaded" ]; then
-            tags=$(printf '%s' "$TAGS" | tr '\n' ' ')
-            echo "::error title=Release::Hochgeladen ist nicht das geprüfte Image (Image-ID '$uploaded' statt '$TESTED'). Das Release unterbleibt; diese Tags zeigen schon auf das hochgeladene Image: $tags"
+            echo "::error title=Release::Hochgeladen ist nicht das geprüfte Image (Image-ID '$uploaded' statt '$TESTED'). Kein Tag ist gesetzt, und das Release unterbleibt; ohne Tag liegt es unter $repository@$DIGEST."
             exit 1
           fi
+
+      # Erst jetzt bekommt das geprüfte Image seine Tags: X.Y.Z und bei der höchsten Version latest, auf jeder
+      # Registry aus dem eigenen Repository. Scheitert ein Tag, endet der Job rot, und das Release unterbleibt.
+      - name: Tags setzen
+        env:
+          DIGEST: ${{ steps.hochgeladen.outputs.digest }}
+          TAGS: ${{ steps.version.outputs.tags }}
+        run: |
+          while IFS= read -r tag; do
+            if [ -z "$tag" ]; then continue; fi
+            echo "$tag: ${tag%:*}@$DIGEST"
+            docker buildx imagetools create --tag "$tag" "${tag%:*}@$DIGEST"
+          done <<< "$TAGS"
 
   release:
     needs: image

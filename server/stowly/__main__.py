@@ -295,14 +295,21 @@ SET_PASSWORD_COMMAND = "docker exec -it -u stowly <Container> python -m stowly -
 
 def _owner_problem(path: Path) -> str | None:
     """Läuft dieser Aufruf unter einem anderen Benutzer, als dem die Datenbank gehört (etwa als root)? Dann
-    entstünden Dateien neben ihr, die der Server nicht schreiben kann. Unter Windows gibt es keine Nummer
-    des Benutzers und nichts zu prüfen."""
+    entstünden Dateien neben ihr, die der Server nicht schreiben kann. Läuft er schon als stowly, gehört die
+    Datei jemand anderem, etwa nach einem Umzug per File Station; dann hilft nur, sie stowly zu geben. Unter
+    Windows gibt es keine Nummer des Benutzers und nichts zu prüfen."""
     effective_uid = getattr(os, "geteuid", None)
     if effective_uid is None:
         return None
     uid, owner = effective_uid(), path.stat().st_uid
     if uid == owner:
         return None
+    if uid == rescue.IMAGE_UID:
+        return (
+            f"Die Datenbank gehört dem Benutzer mit der Nummer {owner}, nicht stowly ({uid}), als der dieser "
+            f"Aufruf läuft. Nichts geändert. Bitte die Datei stowly geben, mit chown {uid}:{uid} auf "
+            "stowly.sqlite3 im Datenordner (am NAS per SSH mit sudo), dann den Befehl noch einmal aufrufen."
+        )
     return (
         f"Die Datenbank gehört dem Benutzer mit der Nummer {owner}, dieser Aufruf läuft als {uid}; so "
         "entstünden Dateien, die Stowly nicht schreiben kann. Nichts geändert. Bitte als Benutzer stowly "

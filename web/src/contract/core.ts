@@ -736,7 +736,8 @@ export interface ServerConfigApi {
    * gilt sofort auch für `push.state`. `backup_recipients` ersetzt die öffentlichen Schlüssel aus
    * der App; ein geheimer Schlüssel gehört nie hierher (der Server lehnt ihn mit 422 ab). Kommt ein
    * Schlüssel hinzu, braucht es `current_password` (das Haushalts-Passwort); Entfernen nicht.
-   * @throws CoreError invalid (auch: Passwort fehlt) | invalid_password (falsches Passwort; das Gerät bleibt
+   * @throws CoreError conflict (ein anderes Gerät hat inzwischen einen Schlüssel der Sicherung entfernt;
+   *   neu laden) | invalid (auch: Passwort fehlt) | invalid_password (falsches Passwort; das Gerät bleibt
    *   angemeldet) | rate_limited | offline | unauthorized
    */
   update(changes: ServerConfigChanges): Promise<ServerConfig>;

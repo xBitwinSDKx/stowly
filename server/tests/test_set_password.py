@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from support import TEST_PASSWORD, Device
 
 import stowly.__main__ as entry
-from stowly import auth, db
+from stowly import auth, db, rescue
 from stowly.app import create_app
 from stowly.config import CONFIG_ERROR, Settings
 from stowly.contract.limits import LIMITS
@@ -168,7 +168,8 @@ def test_breaking_off_changes_nothing(stop, answered, settings, set_password, sa
 
 
 def test_another_user_than_the_owner_of_the_database_is_refused(settings, set_password, monkeypatch):
-    """Als root (``docker exec`` ohne ``-u stowly``) entstünden Dateien, die der Server nicht schreiben kann."""
+    """Unter einem anderen Benutzer, etwa als root (``docker exec -u root``), entstünden Dateien, die der
+    Server nicht schreiben kann."""
     owner = settings.database_path.stat().st_uid
     monkeypatch.setattr(os, "geteuid", lambda: owner + 1, raising=False)
     before = stored(settings)
@@ -179,6 +180,24 @@ def test_another_user_than_the_owner_of_the_database_is_refused(settings, set_pa
         "entstünden Dateien, die Stowly nicht schreiben kann. Nichts geändert. Bitte als Benutzer stowly "
         "aufrufen: docker exec -it -u stowly <Container> python -m stowly --set-password\n"
     )
+    assert stored(settings) == before
+
+
+def test_as_stowly_a_foreign_database_is_refused_with_the_way_out(settings, set_password, monkeypatch):
+    """Läuft der Aufruf schon als stowly, hülfe ``-u stowly`` nicht; die Meldung nennt ``chown``."""
+    owner = settings.database_path.stat().st_uid
+    if owner == rescue.IMAGE_UID:
+        pytest.skip("Die Datenbank gehört hier schon stowly.")
+    monkeypatch.setattr(os, "geteuid", lambda: rescue.IMAGE_UID, raising=False)
+    before = stored(settings)
+    run = set_password(NEW, NEW)
+    assert (run.code, run.out, run.asked) == (entry.CONFIG_FAILURE, "", [])
+    assert run.err == (
+        f"Die Datenbank gehört dem Benutzer mit der Nummer {owner}, nicht stowly (10001), als der dieser "
+        "Aufruf läuft. Nichts geändert. Bitte die Datei stowly geben, mit chown 10001:10001 auf "
+        "stowly.sqlite3 im Datenordner (am NAS per SSH mit sudo), dann den Befehl noch einmal aufrufen.\n"
+    )
+    assert "-u stowly" not in run.err
     assert stored(settings) == before
 
 

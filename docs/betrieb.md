@@ -124,8 +124,8 @@ Hinweise:
 >
 >    Was weiter gelten soll, etwa `STOWLY_OFF_ENABLED=0`, kommt unter `environment`, der Ordner `./backups` als `- ./backups:/backups` unter `volumes` des Dienstes (Abschnitt 8.1). Eine `docker-compose.override.yml` liest Compose weiter von selbst mit; was sie ergänzt, gehört vorher in die neue Datei, etwa das Netz des Proxys (Abschnitt 4.3). Die Zertifizierungsstelle für Home Assistant kommt in den Datenordner (Abschnitt 17.4), und `"8443:8443"` steht schon drin. Danach die Override-Datei löschen.
 >
->    Die neue Datei ersetzt die alte im selben Ordner; dann `docker compose up -d`. Wer sie in einen anderen Ordner legt, ruft vorher im alten `docker compose down` auf (sonst ist der Name `stowly` belegt) und schreibt `./backups` mit dem vollen Pfad.
-> 3. **Ports:** Bisher war nur `127.0.0.1:8010` offen, jetzt sind es 8010 und 8443 im Heimnetz. Liegt auf 8443 ein Reverse Proxy, die Zeile ändern, etwa auf `"8444:8443"`. Soll Stowly nur für einen Proxy auf demselben Rechner erreichbar sein, wie bisher `"127.0.0.1:8010:8010"` und ohne 8443; `STOWLY_PUBLISH` wirkt nicht mehr.
+>    Die neue Datei ersetzt die alte im selben Ordner. Wer sie in einen anderen Ordner legt, ruft vorher im alten `docker compose down` auf (sonst ist der Name `stowly` belegt) und schreibt `./backups` mit dem vollen Pfad.
+> 3. **Ports:** Bisher war nur `127.0.0.1:8010` offen, jetzt sind es 8010 und 8443 im Heimnetz. Liegt auf 8443 ein Reverse Proxy, die Zeile ändern, etwa auf `"8444:8443"`. Soll Stowly nur für einen Proxy auf demselben Rechner erreichbar sein, wie bisher `"127.0.0.1:8010:8010"` und ohne 8443; `STOWLY_PUBLISH` wirkt nicht mehr. Dann `docker compose up -d`.
 > 4. **Die Aufgabe des Skripts löschen:** in DSM im Aufgabenplaner, unter Debian mit `sudo systemctl disable --now stowly-update.timer`. Mit der neuen Datei kann das Skript nicht arbeiten; solange seine Aufgabe läuft, meldet es sich trotzdem bei Stowly, und die App zeigt „Das frühere Update-Skript meldet sich noch“. Aktualisiert wird künftig von Hand (Abschnitt 9.3). Auch wer bei alter Datei und Skript bleibt, braucht Schritt 1: Sonst scheitert jeder Start von 0.7.0.
 >
 > Die `.env` braucht es danach nicht mehr; sie enthält Passwort und Tokens, also löschen, ebenso den Ordner `updater/`.
@@ -483,7 +483,7 @@ Wer eine Abhängigkeit ergänzt oder aktualisiert und die Sperrdatei vergisst, m
 
 Für einen Container, der per Mausklick in DSM entstand (Abschnitt 19). Der Server merkt selbst, wenn eine neue Version als „latest“ veröffentlicht ist, und die App bietet sie unter Einstellungen → „Aktualisierung“ an. Ein Tipp auf „Update installieren“ legt eine Anforderung im Datenordner ab. Ausgeführt wird sie vom **Updater-Container** `stowly-updater`, denn der Server selbst darf Docker nicht bedienen. Der Updater läuft aus demselben Image wie der Server und nimmt dessen Datenordner mit. Regeln und Dateien: [`integrationen.md`](integrationen.md), Abschnitt 10.
 
-**Einmal einrichten:** im Assistenten im Schritt „Updates“ (Abschnitt 19.2) den Schalter „Nach neuen Versionen suchen“ einschalten und den Updater-Container mit dem Befehl von dort anlegen (19.3). Danach zeigt die App unter „Aktualisierung“ „Updater bereit“.
+**Einmal einrichten:** im Assistenten im Schritt „Updates“ (Abschnitt 19.2) den Schalter „Nach neuen Versionen suchen“ einschalten und den Updater-Container mit dem Befehl von dort anlegen (19.3). Danach steht in der Einrichtung im Schritt „Updates“ „Updater-Container bereit“.
 
 **Was beim Update geschieht** (etwa ein bis zwei Minuten):
 - Der Updater lädt das neue Image; scheitert das, läuft die alte Version unverändert weiter.
@@ -522,7 +522,7 @@ Am Entwicklungsrechner, im Repository:
 
 1. In `CHANGELOG.md` einen Abschnitt `## X.Y.Z` schreiben. Muss beim Umstieg etwas von Hand geschehen, kommt es dort unter „Von Hand".
 2. `python scripts/release.py X.Y.Z` setzt die Nummer an allen Stellen. Danach alle Prüfungen laufen lassen, committen („Version X.Y.Z") und das Tag setzen: `git tag vX.Y.Z`.
-3. `git push` und `git push origin vX.Y.Z`. GitHub Actions (`.github/workflows/release.yml`) testet, baut das Image ohne die Brother-Bibliothek und startet es, bevor es hochgeladen wird: Der Image-Test (`scripts/image_smoke.py`) prüft das Image selbst, die Compose-Datei aus Abschnitt 3 samt den freiwilligen Zeilen, einen Container mit den Resten von 0.6.1 und ein Update wie per Knopf in DSM. Ist er rot, wird nichts veröffentlicht. Sonst lädt GitHub Actions das Image hoch und veröffentlicht danach das Release als „latest". Erst dann sieht es der Server. Als „latest" (Image `:latest` und Release) gilt nur die höchste Version unter allen Tags `vX.Y.Z`; die vorige verliert die Markierung dabei von selbst. Eine später nachgereichte ältere Nummer bekommt sie nicht.
+3. `git push` und `git push origin vX.Y.Z`. GitHub Actions (`.github/workflows/release.yml`) testet, baut das Image ohne die Brother-Bibliothek und startet es, bevor es hochgeladen wird: Der Image-Test (`scripts/image_smoke.py`) prüft das Image selbst, die Compose-Datei aus Abschnitt 3 samt den freiwilligen Zeilen, einen Container mit den Resten von 0.6.1 und ein Update wie per Knopf in DSM. Ist er rot, wird nichts veröffentlicht. Sonst lädt GitHub Actions das Image hoch, zunächst ohne Tag; erst wenn es dieselbe Image-ID hat wie das geprüfte, bekommt es seine Tags, und danach erscheint das Release als „latest". Erst dann sieht es der Server. Als „latest" (Image `:latest` und Release) gilt nur die höchste Version unter allen Tags `vX.Y.Z`; die vorige verliert die Markierung dabei von selbst. Eine später nachgereichte ältere Nummer bekommt sie nicht.
 
 Ein Tag mit Zusatz (`vX.Y.Z-rc.1`) durchläuft dasselbe als Vorabversion: Das Image heißt `:X.Y.Z-rc.1`, es gibt kein `:latest`, und das Release ist als Vorabversion markiert. Der Server bietet es nicht an; so lässt sich die Pipeline gefahrlos ausprobieren. Bei jedem Push läuft der Image-Test vollständig, mit allen Stufen (`.github/workflows/tests.yml`).
 
@@ -583,7 +583,7 @@ Im Log des Servers (`docker compose logs stowly`) stehen Zugriffe und Hinweise, 
 | Im Log „Schrift DejaVuSans… fehlt" | Die Etiketten entstehen mit einer Ersatzschrift ohne Umlaute. Die Schriften liegen im Paket `stowly_print` (Ordner `fonts`) und im Image zusätzlich als `fonts-dejavu-core`; fehlen sie an beiden Stellen, ist die Installation unvollständig: ein selbst gebautes Image mit `docker build --no-cache` neu bauen (Abschnitt 12), beim fertigen Image bitte melden; ohne Docker `sudo apt install fonts-dejavu-core` und den Server neu starten. |
 | Ein Brother am Server meldet `config` | Modell, Adresse oder Rolle passen nicht, oder die Brother-Bibliothek fehlt: Im fertigen Image fehlt sie immer (Abschnitte 12 und 14.5). Grund im Log (Abschnitt 14). |
 | Der Container startet nicht; im Log „Konfigurationsfehler: STOWLY_…" | Ein Wert unter `environment` hat die falsche Form: Die Meldung nennt die Variable und was erwartet ist, nie den Wert. Korrigieren, dann `docker compose up -d`; in DSM unter „Umgebung“ des Containers (Abschnitt 19.1). |
-| Der Container startet nicht; im Log „Konfigurationsfehler: STOWLY_… gibt es nicht mehr. …“ | Am Container steht noch eine Variable, die es nicht mehr gibt. Die Zeile löschen und den Wert in der App eintragen; der Satz nach der Meldung nennt die Stelle, und das Log nennt alle Funde auf einmal. Wohin welcher Wert gehört: Kasten am Ende von Abschnitt 3. Nach einem Update per Knopf läuft die alte Version weiter; den Grund zeigt `update/log` im Datenordner. |
+| Der Container startet nicht; im Log „Konfigurationsfehler: STOWLY_… gibt es nicht mehr. …“ | Am Container steht noch eine Variable, die es nicht mehr gibt. Die Zeile löschen (in DSM vorher `latest` neu laden, Abschnitt 19) und den Wert in der App eintragen; der Satz nach der Meldung nennt die Stelle, und das Log nennt alle Funde auf einmal. Wohin welcher Wert gehört: Kasten am Ende von Abschnitt 3. Nach einem Update per Knopf läuft die alte Version weiter; den Grund zeigt `update/log` im Datenordner. |
 | Im Log beim Start „Ohne Wirkung, nichts zu tun: …“ | Reste einer älteren Version am Container. Nichts zu tun; die Zeilen dürfen bleiben. |
 | Im Log beim Start „Unbekannt, ohne Wirkung: …“ | Ein Name mit `STOWLY_`, den Stowly nicht kennt, vielleicht ein Tippfehler wie `STOWLY_OFF_ENABLD`. Stowly läuft, aber die Einstellung wirkt nicht: den Namen mit der Tabelle in Abschnitt 3 vergleichen. |
 | Der Container startet nicht; im Log „Die Installation ist unvollständig: …“ (Exit-Code 3) | Das Image ist falsch gebaut: Ihm fehlt die Web-App oder das Paket für den Raspberry Pi. Ein selbst gebautes neu bauen (Abschnitt 12); beim fertigen Image bitte melden. |
@@ -833,7 +833,7 @@ Ist nur ein Teil eingerichtet, nennt die App, was fehlt, etwa „Für Home Assis
 Läuft HA im Heimnetz per http, entfällt dieser Schritt. Läuft HA per https mit einem Zertifikat der eigenen Zertifizierungsstelle, muss Stowly ihr vertrauen. Das geht nur über die Variable `STOWLY_HA_CA`, auch wenn Adresse, Token und Liste aus der App kommen. Die Zertifizierungsstelle liegt dafür im Datenordner:
 
 1. Die Zertifizierungsstelle (das Wurzelzertifikat im Format PEM, nicht den Schlüssel) als `ha-ca.pem` in den Datenordner legen, im Container `/data/ha-ca.pem`. Mit Docker Compose: `docker cp ha-ca.pem stowly:/data/ha-ca.pem`; per Mausklick in DSM mit der File Station in den Ordner, der unter `/data` eingebunden ist (etwa `docker/stowly`). Der Benutzer des Containers (10001) muss die Datei lesen dürfen (`chmod 644 ha-ca.pem` vor dem Kopieren).
-2. `STOWLY_HA_CA=/data/ha-ca.pem` unter `environment` in die Compose-Datei schreiben (`- STOWLY_HA_CA=/data/ha-ca.pem`), dann `docker compose up -d`. In DSM: Container anhalten, unter „Umgebung“ dieselbe Variable mit dem Wert `/data/ha-ca.pem` hinzufügen, wieder starten.
+2. `STOWLY_HA_CA=/data/ha-ca.pem` unter `environment` in die Compose-Datei schreiben (`- STOWLY_HA_CA=/data/ha-ca.pem`), dann `docker compose up -d`. In DSM: erst unter Registrierung `latest` neu laden (Abschnitt 19), dann Container anhalten, unter „Umgebung“ dieselbe Variable mit dem Wert `/data/ha-ca.pem` hinzufügen, wieder starten.
 
 Als Adresse von HA (in der App) gilt der Name, auf den das Zertifikat ausgestellt ist, etwa `https://ha.example:8123`. Lässt sich die Datei nicht lesen oder ist sie kein PEM, beendet der Server den Start mit einem Konfigurationsfehler. Stowly vertraut dann dieser Zertifizierungsstelle, zusätzlich zu denen des Systems, im Abgleich und bei „Verbindung prüfen". Gelesen wird die Datei beim Start; eine ersetzte gilt nach einem Neustart des Containers. Allein gesetzt ist `STOWLY_HA_CA` keine halbe Einrichtung: Die Verbindung lässt sich trotzdem in der App eintragen.
 
@@ -1066,6 +1066,8 @@ Der Befehl fragt das neue Passwort zweimal ab, ohne es anzuzeigen (mindestens 8 
 ```
 sudo /usr/local/bin/docker exec -it -u stowly <Container> python -m stowly --set-password
 ```
+
+Gehört die Datenbank selbst einem anderen Benutzer, etwa nach einem Umzug per File Station, weigert sich der Befehl auch als `stowly` und nennt den Ausweg: die Datei per SSH dem Benutzer des Containers geben (`sudo chown 10001:10001` auf `stowly.sqlite3` im Datenordner), dann den Befehl noch einmal.
 
 ### 19.3 Der Updater-Container
 
@@ -1366,7 +1368,7 @@ Mit der Liste, die ihr wirklich nutzt, oder mit einer Probe-Liste: Seit 0.4.0 ha
 
 | # | Schritt | Erwartet |
 |---|---|---|
-| L1 | Container per Mausklick (19.1), Schalter „Nach neuen Versionen suchen“ an, Updater-Container nach 19.3 anlegen | In der App unter „Aktualisierung“: installierte Version, „Updater bereit“; in `update/updater` im Datenordner ein frisches `seen_at` |
+| L1 | Container per Mausklick (19.1), Schalter „Nach neuen Versionen suchen“ an, Updater-Container nach 19.3 anlegen | In der Einrichtung im Schritt „Updates“: „Updater-Container bereit, zuletzt …“; unter „Aktualisierung“ die installierte Version; in `update/updater` im Datenordner ein frisches `seen_at` |
 | L2 | „Nach Updates suchen“, zweimal schnell hintereinander | Das erste Mal der Stand von GitHub; das zweite Mal der Hinweis, in einer Minute erneut zu suchen |
 | L3 | Eine Vorabversion veröffentlichen (`vX.Y.Z-rc.1`, 9.4) | Das Image `:X.Y.Z-rc.1` liegt auf ghcr.io; die App bietet nichts an |
 | L4 | Eine neue Version veröffentlichen (9.4) | Nach dem nächsten Suchen „Neue Version“ mit den Änderungen; eine Push-Nachricht „Stowly X.Y.Z ist verfügbar.“, nur einmal |
@@ -1374,7 +1376,7 @@ Mit der Liste, die ihr wirklich nutzt, oder mit einer Probe-Liste: Seit 0.4.0 ha
 | L6 | In `update/` im Datenordner und in DSM beim Container `stowly` nachsehen | `before-<alt>-<zeit>.sqlite3`; der Container läuft mit dem Image der neuen Version, mit denselben Ports, Ordnern und derselben Umgebung |
 | L7 | Eine Anforderung für eine Version, die es nicht gibt (von Hand: `update/request` mit `version=9.9.9`) | Nach einer Minute „gescheitert“: Das Image ließ sich nicht laden; die alte Version läuft weiter |
 | L8 | Den Container `stowly-updater` zehn Minuten lang anhalten, danach wieder starten | Die App sagt, dass sich der Updater nicht meldet, und bietet kein Installieren an; nach dem Start wieder „Updater bereit“ |
-| L9 | Nur mit Docker Compose: den Befehl aus Einrichtung → Updates trotzdem ausführen, danach `docker rm -f stowly-updater` | Der Container `stowly-updater` läuft, aber die App zeigt nie „Updater bereit“ und bietet kein Installieren an |
+| L9 | Nur mit Docker Compose: den Befehl aus Einrichtung → Updates trotzdem ausführen (unter Debian vorher `sudo ln -s /usr/bin/docker /usr/local/bin/docker`, denn der Befehl ruft Docker dort auf, wie am NAS), danach `docker rm -f stowly-updater` | Der Container `stowly-updater` läuft, aber die App zeigt nie „Updater bereit“ und bietet kein Installieren an |
 
 ### M. Einrichtung per Mausklick und HTTPS durch Stowly (0.3.0)
 

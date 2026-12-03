@@ -453,10 +453,10 @@ Automatisch geprüft: alle Suiten und der Image-Test in GitHub Actions. Bei jede
 
 **Am NAS, nach `v0.7.0`.** Unverzichtbar sind 91 bis 94, gleich nacheinander; 95 und 96 dürfen ein paar Tage warten.
 - [ ] **91.** „Jetzt sichern“ und die Sicherung herunterladen.
-- [ ] **92.** „Update installieren“. Erwartet nach ein bis zwei Minuten „Aktualisiert von 0.6.1 auf 0.7.0“. Steht dort „gescheitert“, hat der Updater 0.6.1 samt Datenbank zurückgeholt; der Grund steht in `update/log` im Datenordner (in der File Station).
+- [ ] **92.** „Update installieren“. Erwartet nach ein bis zwei Minuten „Aktualisiert auf 0.7.0“ (in `update/log` „Aktualisiert von 0.6.1 auf 0.7.0.“). Steht dort „gescheitert“, hat der Updater 0.6.1 samt Datenbank zurückgeholt; der Grund steht in `update/log` im Datenordner (in der File Station).
 - [ ] **93.** Die App am Handy über `https://<NAS>:8443` öffnen, denn HTTPS prüft keine Probe. Sicherung, Home Assistant, Sensor, Benachrichtigungen und KI-Vorschläge stehen wie vorher.
 - [ ] **94.** Gleich danach, bevor in DSM etwas am Container geöffnet wird: unter Registrierung `latest` von `xbitwinsdkx/stowly` neu laden. Lokal ist `latest` wohl noch 0.4.0; legte DSM beim „Bearbeiten“ daraus neu an, startete Stowly nicht. Die Daten bleiben dabei heil.
-- [ ] **95.** Den Updater erneuern: den neuen Befehl aus Einrichtung → „Updates“ einmal über den Aufgabenplaner ausführen. Erwartet „Updater bereit“ mit Version 0.7.0. Nimmt DSM den Befehl nicht an, hilft der Befehl mit Image-Namen aus [`betrieb.md`](betrieb.md), 19.3.
+- [ ] **95.** Den Updater erneuern: den neuen Befehl aus Einrichtung → „Updates“ einmal über den Aufgabenplaner ausführen. Erwartet unter Einrichtung → „Updates“ „Updater-Container bereit“; der Hinweis „Der Updater ist älter als Stowly“ ist weg (die Version steht als `version=0.7.0` in `update/updater` im Datenordner). Nimmt DSM den Befehl nicht an, hilft der Befehl mit Image-Namen aus [`betrieb.md`](betrieb.md), 19.3.
 - [ ] **96.** Im Terminal des Containers `env | grep -o '^STOWLY_[A-Z_]*'`: erwartet keine Namen. Dazu nachsehen, ob das Protokoll des Containers „Ohne Wirkung, nichts zu tun“ nennt. Die Umgebung nur unter Details ansehen, nie über „Bearbeiten“.
 
 **Stand TT.MM.JJJJ:** offen.

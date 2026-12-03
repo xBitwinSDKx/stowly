@@ -4553,7 +4553,7 @@ def test_when_the_time_is_up_the_stage_ends_and_everything_is_removed(
 # So viel Zeit bekommen im Job "image" Checkout, Buildx und der Bau des Images ohne Cache.
 BUILD_S = 9 * 60
 # Im Release, nur nach einem bestandenen Image-Test: derselbe Bau aus dem Cache, hochgeladen nach ghcr.io und
-# Docker Hub, und der Vergleich der Image-ID.
+# Docker Hub, der Vergleich der Image-ID und die Tags.
 UPLOAD_S = 3 * 60
 
 
@@ -4660,8 +4660,8 @@ def test_the_workflow_builds_the_image_like_the_release_and_runs_every_stage() -
 def test_the_release_starts_its_image_before_it_uploads_exactly_that_image() -> None:
     """Der Image-Test im Release (docs/plan-0.7.md, Abschnitt 5): bauen und laden wie bei jedem Push, die
     Stufen 1, 2, 3 und 5 gegen genau dieses Image, erst danach anmelden und hochladen, derselbe Bau aus dem
-    Cache. Zuletzt vergleicht der Job die Image-ID des Hochgeladenen mit der des Geprüften; nur wenn der Job
-    durchläuft, folgt das Release."""
+    Cache, zunächst nur per Digest. Dann vergleicht der Job die Image-ID des Hochgeladenen mit der des
+    Geprüften, und erst danach bekommt das Image seine Tags; nur wenn der Job durchläuft, folgt das Release."""
     release = workflow("release.yml")
     assert list(release["jobs"]) == ["test", "image", "release"]
     job = release["jobs"]["image"]
@@ -4681,6 +4681,7 @@ def test_the_release_starts_its_image_before_it_uploads_exactly_that_image() -> 
         "docker/login-action@v3",
         "docker/login-action@v3",
         "docker/build-push-action@v6",
+        None,
         None,
     ]
     assert step_with_id(steps, "version") is steps[1]
@@ -4710,10 +4711,13 @@ def test_the_release_starts_its_image_before_it_uploads_exactly_that_image() -> 
 
     # Hochgeladen wird derselbe Bau: Argumente, Labels und Caches wie beim geladenen, so kommt jede Schicht aus
     # dem Cache. Anders sind nur das Ziel und die Provenienz, die wie bis 0.6.1 dazukommt.
+    # Hochgeladen wird nur per Digest: Unter "tags" stehen die Repositories ohne Tag.
     built, sent = loaded["with"], uploaded["with"]
-    assert sent["push"] is True and "load" not in sent and "provenance" not in sent
-    assert sent["tags"] == "${{ steps.version.outputs.tags }}"
-    assert {key: value for key, value in sent.items() if key not in ("push", "tags")} == {
+    assert "push" not in sent and "load" not in sent and "provenance" not in sent
+    assert sent["outputs"] == "type=image,push-by-digest=true,name-canonical=true,push=true"
+    assert sent["tags"] == "${{ steps.version.outputs.images }}"
+    assert 'echo "images<<EOF"' in steps[1]["run"] and 'echo "tags<<EOF"' in steps[1]["run"]
+    assert {key: value for key, value in sent.items() if key not in ("outputs", "tags")} == {
         key: value for key, value in built.items() if key not in ("load", "provenance", "tags")
     }
 
@@ -4727,6 +4731,17 @@ def test_the_release_starts_its_image_before_it_uploads_exactly_that_image() -> 
     assert 'select(.platform.os == "linux" and .platform.architecture == "amd64")' in script
     assert ".config.digest" in script and '[ "$TESTED" != "$uploaded" ]' in script
     assert "::error title=Release::" in script and script.rstrip().endswith("exit 1\nfi")
+
+    # Erst nach dem Vergleich bekommt das Image seine Tags, je Tag aus dem eigenen Repository per Digest.
+    # Kein Schritt davor nennt die Tags; bis dahin zeigt keiner auf das Hochgeladene.
+    tagging = steps[10]
+    assert tagging["env"] == {
+        "DIGEST": "${{ steps.hochgeladen.outputs.digest }}",
+        "TAGS": "${{ steps.version.outputs.tags }}",
+    }
+    assert 'docker buildx imagetools create --tag "$tag" "${tag%:*}@$DIGEST"' in tagging["run"]
+    assert tagging["run"].rstrip().endswith('done <<< "$TAGS"')
+    assert all("steps.version.outputs.tags" not in str(step) for step in steps[:10])
 
     # Die Frist: wie bei jedem Push der schlechteste Fall des Tests samt Bau; hochgeladen wird nur nach einem
     # bestandenen Test. Der Kommentar über dem Job nennt dieselben Zahlen.

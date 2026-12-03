@@ -647,11 +647,11 @@ Der Server liest genau fünf Variablen (`config.ENVIRONMENT`), beim Start gelese
 | `STOWLY_CSP` | Text oder `off` | die Vorgabe des Servers (`config.DEFAULT_CSP`) | nur druckbares ASCII; `off` schickt keine Content-Security-Policy |
 | `STOWLY_HA_CA` | Pfad zu einer PEM-Datei im Container, etwa `/data/ha-ca.pem` | das Vertrauen des Systems | Datei lesbar und als PEM ladbar; sie gilt für die Verbindung aus der App (5.1) |
 
-**Jeder andere Name mit `STOWLY_`** (`config.leftovers`, die einzige Stelle dafür): Der Start sieht alle an und schreibt je Art eine Zeile auf die Standardfehlerausgabe, zuerst die Hinweise, zuletzt, woran er scheitert. Eine Zeile nennt nur Namen, nie einen Wert; ein leerer Wert zählt nicht.
+**Jeder andere Name mit `STOWLY_`** (`config.leftovers`, die einzige Stelle dafür): Der Start sieht alle an und schreibt jeden Fund der Abbruch-Liste in eine eigene Zeile „Konfigurationsfehler: …“ und die übrigen Namen je Art in eine Zeile, alles auf die Standardfehlerausgabe; zuerst die Hinweise, zuletzt, woran er scheitert. Keine Zeile nennt einen Wert; ein leerer Wert zählt nicht.
 
 | Die Zeile beginnt mit | Wann | Folge |
 |---|---|---|
-| „Konfigurationsfehler:“ | ein Name der Abbruch-Liste (`config.REFUSED`): Er galt bis 0.6.1, und ohne ihn fiele still etwas aus oder Stowly liefe woanders. Je Fund ein Satz mit der Abhilfe, etwa dem Ort in der App oder der Port-Zuordnung von Docker. Trägt der Name genau den Wert, den ein Image bis 0.6.1 selbst setzte, gilt er als früher gültig (nächste Zeile). | Exit-Code 2 |
+| „Konfigurationsfehler:“ | ein Name der Abbruch-Liste (`config.REFUSED`): Er galt bis 0.6.1, und ohne ihn fiele still etwas aus oder Stowly liefe woanders. Je Fund ein Satz mit der Abhilfe, etwa dem Ort in der App oder der Port-Zuordnung von Docker. Trägt der Name genau den Wert, den ein Image oder die Vorlage bis 0.6.1 setzte (beim Ordner der Sicherungen `/backups`), gilt er als früher gültig (nächste Zeile). | Exit-Code 2 |
 | „Ohne Wirkung, nichts zu tun:“ | früher gültige Namen (`config.OBSOLETE`): Reste eines älteren Images oder der früheren Vorlage | Stowly läuft; die Zeilen dürfen bleiben |
 | „Unbekannt, ohne Wirkung:“ | jeder übrige Name, auch ein Tippfehler wie `STOWLY_OFF_ENABLD` | Stowly läuft |
 
@@ -795,8 +795,8 @@ Der Austausch zwischen Server (uid 10001) und Updater (root) läuft über Dateie
   3. `state` meldet `installing`: `installing`.
      - Ist `at` älter als 15 Minuten: `state_message` „Der Updater meldet sich seit 15 Minuten nicht. Bitte auf dem Rechner nachsehen."
   4. `state` meldet `done` und `version` = `current`: `done`.
-  5. `state` meldet `failed`: `failed`, mit `message` als `state_message`.
-  6. Sonst `idle`, auch bei `done` für eine andere Version als `current`, etwa nach einem Zurückspielen von Hand.
+  5. `state` meldet `failed` für eine Version neuer als `current` oder ohne gültige Version: `failed`, mit `message` als `state_message`.
+  6. Sonst `idle`, auch bei `done` für eine andere Version als `current`, etwa nach einem Zurückspielen von Hand, und bei `failed` für `current` oder eine ältere Version, etwa nach einem Update von Hand.
 
   Bei `installing`, `done` und `failed` kommen `state_version` und `state_at` aus `state`, bei `requested` aus `request`.
 - **Nie** darin: Pfade des Rechners, der Inhalt von `log`.

@@ -760,6 +760,13 @@ def test_failed_with_the_message_of_the_updater(bench):
     )
 
 
+def test_failed_is_over_once_its_version_or_a_newer_one_runs(bench):
+    """Etwa nach einem Update von Hand: Der Fehlschlag betrifft eine Version, die nicht neuer ist als die laufende."""
+    for version in (CURRENT, OLDER):
+        bench.reported("failed", version, ago_s=300, message="Die neue Version startete nicht.")
+        assert bench.state() == ("idle", None, None, None)
+
+
 def test_an_unknown_state_is_idle(bench):
     bench.reported("kaputt", NEWER)
     assert bench.state() == ("idle", None, None, None)
