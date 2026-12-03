@@ -37,7 +37,7 @@ def change(client: TestClient, device: Device, headers: dict[str, str] | None = 
 
 @pytest.fixture
 def secure(settings) -> Settings:
-    """Mit HTTPS-Listener (STOWLY_HTTPS_PORT): Dann gibt es ein Zertifikat des Servers."""
+    """Mit HTTPS-Listener auf Port 8443, wie im Image: Dann gibt es ein Zertifikat des Servers."""
     return dataclasses.replace(settings, https_port=8443)
 
 
@@ -136,15 +136,14 @@ def test_invalid_changes_are_422(client, body):
 
 
 def test_ready_is_what_the_server_sees(settings):
-    image = dataclasses.replace(settings, update_repo_default="beispiel/stowly")
-    with TestClient(create_app(image)) as client:
+    with TestClient(create_app(settings)) as client:
         device = Device(client, "Handy")
 
         def ready() -> dict[str, bool]:
             return {step["id"]: step["ready"] for step in status(client, device)["steps"]}
 
         assert ready() == dict.fromkeys(STEPS, False)
-        con = db.connect(image.database_path)
+        con = db.connect(settings.database_path)
         try:
             with db.transaction(con):
                 stamp = timeutil.now()
@@ -168,7 +167,7 @@ def test_ready_is_what_the_server_sees(settings):
             "home_assistant": False,
         }
 
-    with TestClient(create_app(image), base_url="https://192.168.1.10:8443") as secure:
+    with TestClient(create_app(settings), base_url="https://192.168.1.10:8443") as secure:
         secure_device = Device(secure, "Tablet")
         assert {step["id"]: step["ready"] for step in status(secure, secure_device)["steps"]}["https"] is True
 

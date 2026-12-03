@@ -1,12 +1,15 @@
-"""Konfiguration über Umgebungsvariablen (siehe .env.example und docs/integrationen.md, Abschnitt 7).
+"""Einstellungen des Servers: Der Ort steht im Code, dazu kommen wenige Umgebungsvariablen.
 
-Im Container setzt die Compose-Datei die Variablen. Beim Entwickeln genügt
-``python -m stowly --dev``: Dann gelten die Entwicklungs-Vorgaben unten.
-
-Alles wird beim Start gelesen und geprüft. Ein Fehler ist ein ``ValueError`` mit einer deutschen
-Meldung, die die Variable nennt; ``python -m stowly`` endet dann mit Exit-Code 2. Der Wert eines
-Tokens, eines Schlüssels oder einer Adresse mit Zugangsdaten steht nie in der Meldung. Leere Werte
-gelten als nicht gesetzt, Leerraum am Rand fällt weg.
+* **Der Ort** (Adresse, Ports, Ordner) steht fest im Code: ``INSTALLED`` für das Image, im Quell-Checkout
+  das Repository (``_place``). Eine Umgebungsvariable dafür gibt es nicht. Nach außen bildet Docker den Ort
+  ab (Port-Zuordnung, eingebundene Ordner); Entwicklung und Tests verlegen ihn mit den Argumenten von
+  ``python -m stowly``.
+* **Die Umgebung:** Der Server liest genau die Namen in ``ENVIRONMENT`` und prüft jeden Wert beim Start. Ein
+  Fehler ist ein ``ValueError`` mit einer deutschen Meldung, die die Variable nennt und nie ihren Wert;
+  ``python -m stowly`` endet dann mit Exit-Code 2. Leere Werte gelten als nicht gesetzt, Leerraum am Rand
+  fällt weg.
+* **Jeder andere Name mit ``STOWLY_``:** Den sieht nur ``leftovers`` an. Was in ``REFUSED`` steht, beendet
+  den Start ebenfalls mit Exit-Code 2, denn sonst fiele still etwas aus; alles Übrige wird nur genannt.
 """
 
 import functools
@@ -28,7 +31,11 @@ from stowly.contract.timeutil import is_time_of_day
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEV_PASSWORD = "stowly"
-DEFAULT_PORT = 8010
+# Das Repository der Releases auf GitHub: Dort fragt Stowly nach neuen Versionen, sobald der Schalter „Nach
+# Updates suchen" in der App an ist (docs/integrationen.md, Abschnitt 10).
+UPDATE_REPO = "xBitwinSDKx/stowly"
+# Open Food Facts. Nur ein Test im Entwicklungsmodus nennt einen Ersatz auf diesem Rechner (``--off-url``).
+OFF_URL = "https://world.openfoodfacts.org"
 # Obergrenze für den Rumpf einer Anfrage. 500 Befehle eines Sync bleiben weit darunter.
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 
@@ -83,8 +90,214 @@ ANTHROPIC_KEY_ADMIN = (
     "Das ist ein Admin-Schlüssel (sk-ant-admin…); der gehört nicht auf den Server. Für die Vorschläge "
     "genügt ein gewöhnlicher API-Schlüssel aus der Console, am besten ein eigener mit Ausgabenlimit."
 )
-# Nur mit --dev: die nachgebildete Anthropic-API der e2e-Tests der App, nie ein anderer Rechner.
-_ANTHROPIC_DEV_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})/?")
+# Nur mit --dev: ein nachgebildeter Dienst der Tests auf diesem Rechner, nie ein anderer Rechner.
+_LOCAL_URL = re.compile(r"http://127\.0\.0\.1:([0-9]{1,5})/?")
+
+
+# --- Die Umgebung ----------------------------------------------------------------------------------
+
+# Was der Server aus der Umgebung liest. Ein Test hält fest, dass ``Settings.from_env`` genau diese Namen liest.
+ENVIRONMENT = (
+    "STOWLY_TIMEZONE",
+    "STOWLY_OFF_ENABLED",
+    "STOWLY_LOG_LEVEL",
+    "STOWLY_CSP",
+    "STOWLY_HA_CA",
+    # Der zweite Weg neben der App: Was hier steht, geht vor und ist in der App gesperrt.
+    "STOWLY_PASSWORD",
+    "STOWLY_PUSH_CONTACT",
+    "STOWLY_BACKUP_RECIPIENTS",
+    "STOWLY_BACKUP_TIME",
+    "STOWLY_HA_URL",
+    "STOWLY_HA_TOKEN",
+    "STOWLY_HA_TODO_ENTITY",
+    "STOWLY_HA_SUMMARY_TOKEN",
+    "STOWLY_ANTHROPIC_API_KEY",
+    "STOWLY_UPDATE_REPO",
+)
+
+# So beginnen die Zeilen, die ``python -m stowly`` beim Start zur Umgebung auf die Standardfehlerausgabe
+# schreibt. Der Image-Test und die Anleitung suchen danach.
+CONFIG_ERROR = "Konfigurationsfehler: "
+NO_EFFECT = "Ohne Wirkung, nichts zu tun: "
+UNKNOWN = "Unbekannt, ohne Wirkung: "
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """Ein Name der Abbruch-Liste: der Satz mit der Abhilfe und, wo es einen gibt, der harmlose Wert."""
+
+    # Was zu tun ist, für jemanden, der vor den Einstellungen seines Containers sitzt. Nennt nie einen Wert
+    # aus der Umgebung.
+    remedy: str
+    # Der Wert, den ein Image bis 0.6.1 selbst setzte oder die Vorlage dazu nannte. Mit ihm ändert die
+    # Variable nichts am festen Ort und wird nur genannt.
+    harmless: str | None = None
+
+
+# Die Abbruch-Liste: Namen, die Stowly bis 0.6.1 aus der Umgebung las und die es nicht mehr gibt. Steht einer
+# davon noch am Container, liefe Stowly sonst still anders als eingestellt (anderer Port, leerer Datenordner,
+# kein Entwicklungsmodus). Übergangscode: Die Liste kann als Ganzes entfallen, sobald niemand mehr von einer
+# Version mit diesen Variablen kommt.
+REFUSED = {
+    "STOWLY_HOST": Refusal(
+        "Die Zeile löschen; soll Stowly nur an einer Adresse des Rechners erreichbar sein, regelt das die "
+        "Port-Zuordnung von Docker, etwa 127.0.0.1:8010:8010.",
+        harmless="0.0.0.0",
+    ),
+    "STOWLY_PORT": Refusal(
+        "Die Zeile löschen; im Container lauscht Stowly fest auf Port 8010, einen anderen Port nach außen "
+        "gibt die Port-Zuordnung von Docker, etwa 9000:8010.",
+        harmless="8010",
+    ),
+    "STOWLY_HTTPS_PORT": Refusal(
+        "Die Zeile löschen; im Container lauscht Stowly für HTTPS fest auf Port 8443, einen anderen Port "
+        "nach außen gibt die Port-Zuordnung von Docker, etwa 9443:8443.",
+        harmless="8443",
+    ),
+    "STOWLY_DATA_DIR": Refusal(
+        "Die Zeile löschen und den Ordner mit den Daten im Container als /data einbinden; sonst begänne "
+        "Stowly mit einem leeren Datenbestand.",
+        harmless="/data",
+    ),
+    "STOWLY_WEB_DIR": Refusal(
+        "Die Zeile löschen; die Web-App liegt im Image fest unter /app/web.",
+        harmless="/app/web",
+    ),
+    "STOWLY_PI_BUNDLE": Refusal(
+        "Die Zeile löschen; das Paket für den Raspberry Pi liegt im Image fest unter /app/pi-bundle.tar.gz.",
+        harmless="/app/pi-bundle.tar.gz",
+    ),
+    "STOWLY_BACKUP_DIR": Refusal(
+        "Die Zeile löschen und den Ordner für die Sicherungen im Container als /backups einbinden; sonst "
+        "lägen die Sicherungen im Datenordner unter /data/backups.",
+        harmless="/backups",
+    ),
+    "STOWLY_DEV": Refusal(
+        "Die Zeile löschen; den Entwicklungsmodus mit dem festen Passwort schaltet nur noch das Argument "
+        "--dev ein, und er ist nichts für den Betrieb."
+    ),
+    "STOWLY_OFF_URL": Refusal(
+        f"Die Zeile löschen; Stowly fragt immer {OFF_URL}, nur Tests nennen mit dem Argument --off-url "
+        "einen Ersatz."
+    ),
+    "STOWLY_ANTHROPIC_BASE_URL": Refusal(
+        "Die Zeile löschen; Stowly spricht immer mit https://api.anthropic.com, nur Tests nennen mit dem "
+        "Argument --anthropic-url einen Ersatz."
+    ),
+}
+
+# Früher gültige Namen, die mit jedem Wert ohne Wirkung sind: was ein Image bis 0.6.1 selbst setzte, der
+# Kontakt für Open Food Facts und die Namen der früheren Compose-Datei, falls deren .env im Container ankommt.
+OBSOLETE = frozenset(
+    {
+        "STOWLY_IMAGE_REF",
+        "STOWLY_IMAGE_TAG",
+        "STOWLY_UPDATE_REPO_DEFAULT",
+        "STOWLY_OFF_CONTACT",
+        "STOWLY_IMAGE",
+        "STOWLY_VERSION",
+        "STOWLY_PUBLISH",
+        "STOWLY_VOLUME",
+        "STOWLY_USB_GID",
+    }
+)
+
+
+@dataclass(frozen=True)
+class Leftovers:
+    """Was in der Umgebung mit ``STOWLY_`` beginnt, ohne dass der Server es liest (``leftovers``)."""
+
+    # Je Fund der Abbruch-Liste ein Satz: der Name und die Abhilfe.
+    refused: tuple[str, ...] = ()
+    # Früher gültige Namen ohne Wirkung, sortiert: Reste eines älteren Images oder einer alten Vorlage.
+    obsolete: tuple[str, ...] = ()
+    # Alle übrigen Namen, sortiert, auch Tippfehler.
+    unknown: tuple[str, ...] = ()
+
+    @property
+    def errors(self) -> tuple[str, ...]:
+        """Die Zeilen, nach denen der Start endet: je Fund eine."""
+        return tuple(CONFIG_ERROR + finding for finding in self.refused)
+
+    @property
+    def notes(self) -> tuple[str, ...]:
+        """Die Zeilen, die der Start nur nennt; Stowly läuft."""
+        lines = []
+        if self.obsolete:
+            lines.append(
+                f"{NO_EFFECT}{', '.join(self.obsolete)} (Reste einer älteren Version von Stowly; die Zeilen "
+                "dürfen bleiben)"
+            )
+        if self.unknown:
+            lines.append(
+                f"{UNKNOWN}{', '.join(self.unknown)} (diese Namen kennt Stowly nicht; vielleicht ein "
+                "Tippfehler)"
+            )
+        return tuple(lines)
+
+
+def _shown(name: str) -> str:
+    """Ein Name aus der Umgebung für eine Meldung: Was kein Buchstabe, keine Ziffer und kein Unterstrich ist,
+    wird zu ``?``. So bleibt jede Meldung eine Zeile, was auch immer jemand als Namen gesetzt hat."""
+    return "".join(char if char.isascii() and (char.isalnum() or char == "_") else "?" for char in name)
+
+
+def leftovers(env: Mapping[str, str] | None = None) -> Leftovers:
+    """Sieht alle Namen mit ``STOWLY_`` an, die der Server nicht liest (ohne ``env`` die Umgebung des
+    Prozesses). Die einzige Stelle dafür.
+
+    * In ``REFUSED``: ein Fund, außer der Wert ist der harmlose alte; dann gilt der Name als früher gültig.
+    * In ``OBSOLETE``: früher gültig, ohne Wirkung.
+    * Sonst: unbekannt, etwa ein Tippfehler wie ``STOWLY_OFF_ENABLD``.
+
+    Ein leerer Wert heißt nicht gesetzt, wie bei den Namen, die der Server liest. Ein Wert steht nie im Ergebnis.
+    """
+    env = os.environ if env is None else env
+    refused: list[str] = []
+    obsolete: list[str] = []
+    unknown: list[str] = []
+    for name in sorted(env):
+        if not name.startswith("STOWLY_") or name in ENVIRONMENT:
+            continue
+        value = env[name].strip()
+        if not value:
+            continue
+        refusal = REFUSED.get(name)
+        if refusal is None:
+            (obsolete if name in OBSOLETE else unknown).append(_shown(name))
+        elif value == refusal.harmless:
+            obsolete.append(name)
+        else:
+            refused.append(f"{name} gibt es nicht mehr. {refusal.remedy}")
+    return Leftovers(tuple(refused), tuple(obsolete), tuple(unknown))
+
+
+# --- Der Ort ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Place:
+    """Wo Stowly lauscht und seine Dateien findet."""
+
+    host: str
+    port: int
+    https_port: int | None  # None = kein HTTPS-Listener
+    data_dir: Path
+    web_dir: Path
+    pi_bundle: Path | None  # None = der Server baut das Paket selbst (stowly/pi_bundle.py)
+
+
+# Das Image: an allen Adressen des Containers, HTTP und HTTPS, die Daten im Volume, Web-App und Paket für den
+# Pi aus dem Bau. Die Probe des Images (stowly/healthcheck.py) fragt fest Port 8010.
+INSTALLED = Place(
+    host="0.0.0.0",
+    port=8010,
+    https_port=8443,
+    data_dir=Path("/data"),
+    web_dir=Path("/app/web"),
+    pi_bundle=Path("/app/pi-bundle.tar.gz"),
+)
 
 
 def _in_source_checkout() -> bool:
@@ -92,16 +305,25 @@ def _in_source_checkout() -> bool:
     return (_REPO_ROOT / "server" / "pyproject.toml").is_file() and (_REPO_ROOT / "web").is_dir()
 
 
-def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
-    raw = env.get(name)
-    if raw is None:
-        return default
-    value = raw.strip().lower()
-    if value in _TRUE:
-        return True
-    if value in _FALSE:
-        return False
-    raise ValueError(f"{name}: '{raw}' ist kein Wahrheitswert (erwartet 1/0, true/false, ja/nein).")
+def _place() -> Place:
+    """Der Ort dieses Servers: installiert der des Images, im Quell-Checkout das Repository.
+
+    Im Quell-Checkout nur für diesen Rechner erreichbar und ohne HTTPS; nichts hängt vom Arbeitsverzeichnis
+    ab, denn die Vorschau startet den Server von außerhalb.
+    """
+    if not _in_source_checkout():
+        return INSTALLED
+    return Place(
+        host="127.0.0.1",
+        port=INSTALLED.port,
+        https_port=None,
+        data_dir=_REPO_ROOT / "data",
+        web_dir=_REPO_ROOT / "web" / "dist",
+        pi_bundle=None,
+    )
+
+
+# --- Lesen und prüfen ------------------------------------------------------------------------------
 
 
 def _text(env: Mapping[str, str], name: str) -> str | None:
@@ -109,6 +331,44 @@ def _text(env: Mapping[str, str], name: str) -> str | None:
     if raw is None or raw.strip() == "":
         return None
     return raw.strip()
+
+
+def _off_enabled(env: Mapping[str, str]) -> bool:
+    """``STOWLY_OFF_ENABLED``: ohne die Variable an. Nur hier heißt auch ein leerer Wert etwas, nämlich aus."""
+    raw = env.get("STOWLY_OFF_ENABLED")
+    if raw is None:
+        return True
+    value = raw.strip().lower()
+    if value in _TRUE:
+        return True
+    if value in _FALSE:
+        return False
+    raise ValueError(
+        "STOWLY_OFF_ENABLED: Der Wert ist kein Wahrheitswert (erwartet 1/0, true/false, ja/nein)."
+    )
+
+
+def _port(argument: str, value: int) -> int:
+    if not 1 <= value <= 65535:
+        raise ValueError(f"{argument}: Erwartet ist ein Port von 1 bis 65535.")
+    return value
+
+
+def _local_url(argument: str, raw: str | None, dev: bool, real: str) -> str | None:
+    """``--off-url`` und ``--anthropic-url``: nur im Entwicklungsmodus und nur ``http://127.0.0.1:<port>``,
+    für die nachgebildeten Dienste der Tests. Im Betrieb spricht Stowly nur mit dem echten Dienst ``real``."""
+    if raw is None:
+        return None
+    if not dev:
+        raise ValueError(
+            f"{argument}: nur zusammen mit --dev erlaubt; im Betrieb spricht Stowly immer mit {real}."
+        )
+    match = _LOCAL_URL.fullmatch(raw.strip())
+    if match is None or not 1 <= int(match.group(1)) <= 65535:
+        raise ValueError(
+            f"{argument}: Erwartet ist http://127.0.0.1:<port> (ein nachgebildeter Dienst der Tests)."
+        )
+    return f"http://127.0.0.1:{int(match.group(1))}"
 
 
 @functools.cache
@@ -120,7 +380,10 @@ def _known_timezones() -> frozenset[str]:
 def _timezone(env: Mapping[str, str]) -> str:
     """``STOWLY_TIMEZONE``: ein IANA-Name, genau so geschrieben, wie ihn die Zeitzonendaten kennen."""
     name = _text(env, "STOWLY_TIMEZONE") or DEFAULT_TIMEZONE
-    problem = f"STOWLY_TIMEZONE: '{name}' ist keine bekannte Zeitzone (IANA-Name wie {DEFAULT_TIMEZONE})."
+    problem = (
+        "STOWLY_TIMEZONE: Der Wert ist keine bekannte Zeitzone (erwartet ein IANA-Name, genau so "
+        f"geschrieben wie {DEFAULT_TIMEZONE})."
+    )
     # Erst die Liste: Unter Windows fände zoneinfo sonst auch „europe/berlin", unter Linux nicht.
     if name not in _known_timezones():
         raise ValueError(problem)
@@ -129,16 +392,6 @@ def _timezone(env: Mapping[str, str]) -> str:
     except Exception as exc:  # unbekannt, kaputte Daten, ein Ordner statt einer Zone
         raise ValueError(problem) from exc
     return name
-
-
-def _backup_dir(env: Mapping[str, str]) -> Path | None:
-    raw = _text(env, "STOWLY_BACKUP_DIR")
-    if raw is None:
-        return None
-    path = Path(raw)
-    if not path.is_absolute():
-        raise ValueError(f"STOWLY_BACKUP_DIR: '{raw}' ist kein absoluter Pfad (im Container: /backups).")
-    return path
 
 
 def _backup_recipients(env: Mapping[str, str]) -> tuple[str, ...]:
@@ -173,7 +426,7 @@ def _time_of_day(env: Mapping[str, str], name: str) -> str | None:
     if raw is None:
         return None
     if not (raw.isascii() and is_time_of_day(raw)):
-        raise ValueError(f"{name}: '{raw}' ist keine Uhrzeit HH:MM (00:00 bis 23:59).")
+        raise ValueError(f"{name}: Der Wert ist keine Uhrzeit HH:MM (00:00 bis 23:59).")
     return raw
 
 
@@ -226,7 +479,7 @@ def _ha_todo_entity(env: Mapping[str, str]) -> str | None:
     entity = _text(env, "STOWLY_HA_TODO_ENTITY")
     if entity is not None and not HA_TODO_ENTITY.fullmatch(entity):
         raise ValueError(
-            f"STOWLY_HA_TODO_ENTITY: '{entity}' ist keine To-do-Liste von Home Assistant "
+            "STOWLY_HA_TODO_ENTITY: Der Wert ist keine To-do-Liste von Home Assistant "
             "(Muster todo.<name>, etwa todo.zuhause)."
         )
     return entity
@@ -242,12 +495,12 @@ def _ha_ca(env: Mapping[str, str]) -> Path | None:
         with path.open("rb") as handle:
             handle.read(1)
     except OSError:
-        raise ValueError(f"STOWLY_HA_CA: Die Datei '{raw}' lässt sich nicht lesen.") from None
+        raise ValueError("STOWLY_HA_CA: Die Datei lässt sich nicht lesen.") from None
     try:
         # Was sich hier nicht laden lässt, taugt später auch nicht für die Verbindung zu HA.
         ssl.create_default_context(cafile=str(path))
     except (ssl.SSLError, OSError, ValueError):
-        raise ValueError(f"STOWLY_HA_CA: '{raw}' enthält kein Zertifikat im Format PEM.") from None
+        raise ValueError("STOWLY_HA_CA: Die Datei enthält kein Zertifikat im Format PEM.") from None
     return path
 
 
@@ -303,26 +556,6 @@ def _anthropic_api_key(env: Mapping[str, str]) -> str | None:
     return key
 
 
-def _anthropic_base_url(env: Mapping[str, str], dev: bool) -> str | None:
-    """``STOWLY_ANTHROPIC_BASE_URL``: nur im Entwicklungsmodus und nur ``http://127.0.0.1:<port>``, für die
-    nachgebildete Anthropic-API der e2e-Tests der App. Im Betrieb spricht Stowly nur mit api.anthropic.com."""
-    raw = _text(env, "STOWLY_ANTHROPIC_BASE_URL")
-    if raw is None:
-        return None
-    if not dev:
-        raise ValueError(
-            "STOWLY_ANTHROPIC_BASE_URL: nur im Entwicklungsmodus (--dev) erlaubt; im Betrieb spricht Stowly "
-            "immer mit https://api.anthropic.com."
-        )
-    match = _ANTHROPIC_DEV_URL.fullmatch(raw)
-    if match is None or not 1 <= int(match.group(1)) <= 65535:
-        raise ValueError(
-            "STOWLY_ANTHROPIC_BASE_URL: erwartet ist http://127.0.0.1:<port> (die nachgebildete API der "
-            "e2e-Tests)."
-        )
-    return f"http://127.0.0.1:{int(match.group(1))}"
-
-
 def _update_repo(env: Mapping[str, str]) -> str | None:
     """``STOWLY_UPDATE_REPO``: das GitHub-Repository der Releases, ``<konto>/<name>``."""
     repo = _text(env, "STOWLY_UPDATE_REPO")
@@ -330,97 +563,10 @@ def _update_repo(env: Mapping[str, str]) -> str | None:
         return None
     if not _UPDATE_REPO.fullmatch(repo) or repo.split("/", 1)[1] in {".", ".."}:
         raise ValueError(
-            f"STOWLY_UPDATE_REPO: '{repo}' ist kein GitHub-Repository (erwartet <konto>/<name>, "
+            "STOWLY_UPDATE_REPO: Der Wert ist kein GitHub-Repository (erwartet <konto>/<name>, "
             "etwa beispiel/stowly)."
         )
     return repo
-
-
-def _update_repo_default(env: Mapping[str, str]) -> str | None:
-    """``STOWLY_UPDATE_REPO_DEFAULT``: Vorgabe des Images für den Schalter in der App, kein Zwang.
-
-    Anders als ``STOWLY_UPDATE_REPO`` schaltet sie Updates nicht ein; sie nennt nur das Repository,
-    das der Schalter in der App einschaltet (docs/integrationen.md, Abschnitt 12).
-    """
-    repo = _text(env, "STOWLY_UPDATE_REPO_DEFAULT")
-    if repo is None:
-        return None
-    if not _UPDATE_REPO.fullmatch(repo) or repo.split("/", 1)[1] in {".", ".."}:
-        raise ValueError(
-            f"STOWLY_UPDATE_REPO_DEFAULT: '{repo}' ist kein GitHub-Repository (erwartet <konto>/<name>)."
-        )
-    return repo
-
-
-def _https_port(env: Mapping[str, str], http_port: int) -> int | None:
-    """``STOWLY_HTTPS_PORT``: Port des HTTPS-Listeners im Container; nicht gesetzt = kein HTTPS."""
-    raw = _text(env, "STOWLY_HTTPS_PORT")
-    if raw is None:
-        return None
-    try:
-        port = int(raw)
-    except ValueError:
-        raise ValueError(f"STOWLY_HTTPS_PORT: '{raw}' ist keine Zahl.") from None
-    if not 1 <= port <= 65535:
-        raise ValueError(f"STOWLY_HTTPS_PORT: {port} ist kein Port (1 bis 65535).")
-    if port == http_port:
-        raise ValueError(f"STOWLY_HTTPS_PORT: {port} ist schon der Port für HTTP (STOWLY_PORT).")
-    return port
-
-
-def _pi_bundle(env: Mapping[str, str]) -> Path | None:
-    """``STOWLY_PI_BUNDLE``: das Paket für den Pi im Image (pi-bundle.tar.gz).
-
-    Ohne Angabe baut ein Server aus dem Quell-Checkout das Paket selbst (server/stowly/pi_bundle.py),
-    einer aus site-packages hat keines (docs/sync-protokoll.md, 11.8).
-    """
-    raw = _text(env, "STOWLY_PI_BUNDLE")
-    if raw is None:
-        return None
-    path = Path(raw)
-    if not path.is_absolute():
-        raise ValueError(f"STOWLY_PI_BUNDLE: '{raw}' ist kein absoluter Pfad.")
-    return path
-
-
-# Ein Image ohne Tag und Digest: [registry[:port]/]pfad, alles klein (Docker-Referenz).
-_IMAGE_REF = re.compile(
-    r"(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?/)?[a-z0-9]+(?:[._-][a-z0-9]+)*"
-    r"(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
-)
-
-
-def _image_ref(env: Mapping[str, str]) -> str | None:
-    """``STOWLY_IMAGE_REF``: woher das Image stammt, ohne Tag (etwa docker.io/beispiel/stowly).
-
-    Damit setzt der Server den Befehl für den Updater-Container zusammen (docs/integrationen.md, 10.7).
-    """
-    ref = _text(env, "STOWLY_IMAGE_REF")
-    if ref is None:
-        return None
-    if len(ref) > 200 or not _IMAGE_REF.fullmatch(ref):
-        raise ValueError(
-            f"STOWLY_IMAGE_REF: '{ref}' ist keine Image-Referenz ohne Tag (etwa docker.io/beispiel/stowly)."
-        )
-    return ref
-
-
-# Ein Docker-Tag: bis 128 Zeichen, erstes Zeichen kein Punkt und kein Bindestrich.
-_IMAGE_TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
-
-
-def _image_tag(env: Mapping[str, str]) -> str | None:
-    """``STOWLY_IMAGE_TAG``: das Tag, unter dem das Image veröffentlicht wurde (etwa 0.3.1-rc.1).
-
-    Eine Vorabversion meldet sich mit der Nummer der fertigen Version, liegt aber unter ihrem eigenen
-    Tag. Der Befehl für den Updater-Container braucht das echte Tag (docs/integrationen.md, 10.7).
-    """
-    tag = _text(env, "STOWLY_IMAGE_TAG")
-    if tag is None:
-        return None
-    if not _IMAGE_TAG.fullmatch(tag):
-        raise ValueError(f"STOWLY_IMAGE_TAG: '{tag}' ist kein Docker-Tag (etwa 0.3.1 oder 0.3.1-rc.1).")
-    return tag
 
 
 def push_contact_valid(contact: str) -> bool:
@@ -482,23 +628,21 @@ class Settings:
     host: str
     port: int
     data_dir: Path
-    web_dir: Path | None  # gebaute Web-App; None = nur die API ausliefern
+    web_dir: Path  # die gebaute Web-App
     # Haushalts-Passwort aus STOWLY_PASSWORD, im Entwicklungsmodus ohne Angabe der Rückfall „stowly";
     # None = keins aus der Umgebung, dann gilt der Hash aus der App (auth.py). Nie in einer Ausgabe (repr).
     password: str | None = field(repr=False)
     dev: bool
     off_enabled: bool  # Open Food Facts abfragen
     off_url: str
-    off_contact: str | None  # optionaler Kontakt für den User-Agent, nie fest eingetragen
     log_level: str
     # Content-Security-Policy der Web-App; None = keine (STOWLY_CSP=off).
     csp: str | None = DEFAULT_CSP
     # Zeitzone für „heute" und alle Uhrzeiten (docs/integrationen.md, Abschnitt 2).
     timezone: str = DEFAULT_TIMEZONE
-    # Automatische Sicherung (docs/integrationen.md, Abschnitt 3): Ordner, öffentliche age-Schlüssel, Uhrzeit,
-    # je nur aus der Umgebung; None bzw. leer = nicht gesetzt. Wirksam sind die Werte aus
+    # Automatische Sicherung (docs/integrationen.md, Abschnitt 3): öffentliche age-Schlüssel und Uhrzeit, je
+    # nur aus der Umgebung; leer bzw. None = nicht gesetzt. Wirksam sind die Werte aus
     # ``serverconfig.backup_setup``, die auch die App, die Vorgaben und die Wahl des Ordners kennen.
-    backup_dir: Path | None = None
     backup_recipients: tuple[str, ...] = ()
     backup_time: str | None = None
     # Home Assistant und Bring! (Abschnitt 5) und der Sensor (Abschnitt 6). Tokens nie in einer Ausgabe.
@@ -509,18 +653,14 @@ class Settings:
     ha_summary_token: str | None = field(default=None, repr=False)
     # Absender für Web-Push (Abschnitt 4.1); None = kein Push.
     push_contact: str | None = None
-    # Updates über GitHub (Abschnitt 10): Repository „<konto>/<name>"; None = keine Prüfung.
+    # Updates über GitHub (Abschnitt 10): ein Repository „<konto>/<name>" aus STOWLY_UPDATE_REPO, das Updates
+    # fest einschaltet; None = der Schalter in der App entscheidet, mit ``UPDATE_REPO``.
     update_repo: str | None = None
-    # Vorgabe des Images für den Schalter „Nach Updates suchen" in der App (Abschnitt 12).
-    update_repo_default: str | None = None
     # HTTPS durch Stowly selbst (Abschnitt 11): Port des Listeners im Container; None = kein HTTPS.
     https_port: int | None = None
-    # Paket für den Pi (docs/sync-protokoll.md, 11.8); None = selbst bauen (Quell-Checkout) oder keins.
+    # Paket für den Pi (docs/sync-protokoll.md, 11.8): die Datei aus dem Bau des Images; None = der Server
+    # baut es im Quell-Checkout selbst.
     pi_bundle: Path | None = None
-    # Herkunft des Images ohne Tag, für den Befehl des Updater-Containers (Abschnitt 10.7).
-    image_ref: str | None = None
-    # Tag des veröffentlichten Images; None = die Version des Servers (Abschnitt 10.7).
-    image_tag: str | None = None
     # True: ``password`` ist der Rückfall des Entwicklungsmodus (DEV_PASSWORD). Er gilt wie STOWLY_PASSWORD,
     # wird aber nie als Hash gespeichert (docs/sync-protokoll.md, Abschnitt 5).
     password_fallback: bool = False
@@ -588,60 +728,56 @@ class Settings:
         return self.push_contact is not None
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str] | None = None, *, dev: bool | None = None) -> "Settings":
-        """Liest ``STOWLY_*``. ``dev`` übersteuert ``STOWLY_DEV``."""
+    def from_env(
+        cls,
+        env: Mapping[str, str] | None = None,
+        *,
+        dev: bool = False,
+        host: str | None = None,
+        port: int | None = None,
+        https_port: int | None = None,
+        data_dir: Path | None = None,
+        web_dir: Path | None = None,
+        off_url: str | None = None,
+        anthropic_base_url: str | None = None,
+    ) -> "Settings":
+        """Die Einstellungen dieses Servers: der Ort aus dem Code, dazu die Namen aus ``ENVIRONMENT`` (ohne
+        ``env`` aus der Umgebung des Prozesses).
+
+        Die Schlüsselwörter sind die Argumente von ``python -m stowly``, mit denen Entwicklung und Tests
+        den Ort verlegen; ohne sie gilt ``_place``. ``off_url`` und ``anthropic_base_url`` gibt es nur
+        zusammen mit ``dev``.
+        """
         env = os.environ if env is None else env
-        is_dev = _flag(env, "STOWLY_DEV", False) if dev is None else dev
-        source = _in_source_checkout()
-
-        data_dir = _text(env, "STOWLY_DATA_DIR")
-        if data_dir is not None:
-            data_path = Path(data_dir)
-        elif source:
-            # Nie vom Arbeitsverzeichnis abhängen: Die Vorschau startet den Server von außerhalb.
-            data_path = _REPO_ROOT / "data"
-        else:
-            data_path = Path("/data")
-
-        web_dir = _text(env, "STOWLY_WEB_DIR")
-        if web_dir is not None:
-            web_path: Path | None = Path(web_dir)
-        elif source:
-            web_path = _REPO_ROOT / "web" / "dist"
-        else:
-            web_path = None
+        place = _place()
+        http_port = place.port if port is None else _port("--port", port)
+        tls_port = place.https_port if https_port is None else _port("--https-port", https_port)
+        if tls_port == http_port:
+            raise ValueError("--port und --https-port: HTTP und HTTPS brauchen verschiedene Ports.")
 
         password = _text(env, "STOWLY_PASSWORD")
-        fallback = password is None and is_dev
+        fallback = password is None and dev
         if fallback:
             password = DEV_PASSWORD
-
-        port_raw = _text(env, "STOWLY_PORT")
-        try:
-            port = int(port_raw) if port_raw is not None else DEFAULT_PORT
-        except ValueError as exc:
-            raise ValueError(f"STOWLY_PORT: '{port_raw}' ist keine Zahl.") from exc
 
         log_level = (_text(env, "STOWLY_LOG_LEVEL") or "info").lower()
         if log_level not in LOG_LEVELS:
             raise ValueError(
-                f"STOWLY_LOG_LEVEL: '{log_level}' ist keine Stufe (erwartet {', '.join(LOG_LEVELS)})."
+                f"STOWLY_LOG_LEVEL: Der Wert ist keine Stufe (erwartet {', '.join(LOG_LEVELS)})."
             )
 
         return cls(
-            host=_text(env, "STOWLY_HOST") or "127.0.0.1",
-            port=port,
-            data_dir=data_path,
-            web_dir=web_path,
+            host=host or place.host,
+            port=http_port,
+            data_dir=place.data_dir if data_dir is None else data_dir,
+            web_dir=place.web_dir if web_dir is None else web_dir,
             password=password,
-            dev=is_dev,
-            off_enabled=_flag(env, "STOWLY_OFF_ENABLED", True),
-            off_url=(_text(env, "STOWLY_OFF_URL") or "https://world.openfoodfacts.org").rstrip("/"),
-            off_contact=_text(env, "STOWLY_OFF_CONTACT"),
+            dev=dev,
+            off_enabled=_off_enabled(env),
+            off_url=_local_url("--off-url", off_url, dev, OFF_URL) or OFF_URL,
             log_level=log_level,
             csp=_csp(env),
             timezone=_timezone(env),
-            backup_dir=_backup_dir(env),
             backup_recipients=_backup_recipients(env),
             backup_time=_time_of_day(env, "STOWLY_BACKUP_TIME"),
             ha_url=_ha_url(env),
@@ -651,14 +787,13 @@ class Settings:
             ha_summary_token=_ha_summary_token(env),
             push_contact=_push_contact(env),
             update_repo=_update_repo(env),
-            update_repo_default=_update_repo_default(env),
-            https_port=_https_port(env, port),
-            pi_bundle=_pi_bundle(env),
-            image_ref=_image_ref(env),
-            image_tag=_image_tag(env),
+            https_port=tls_port,
+            pi_bundle=place.pi_bundle,
             password_fallback=fallback,
             anthropic_api_key=_anthropic_api_key(env),
-            anthropic_base_url=_anthropic_base_url(env, is_dev),
+            anthropic_base_url=_local_url(
+                "--anthropic-url", anthropic_base_url, dev, "https://api.anthropic.com"
+            ),
         )
 
     @property

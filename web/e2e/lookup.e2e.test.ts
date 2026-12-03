@@ -3,7 +3,7 @@
  * des Servers bis zum Namen auf dem Gerät (docs/sync-protokoll.md, Abschnitt 10).
  *
  * Open Food Facts selbst wird nie angesprochen: Der Server fragt einen Ersatz unter
- * 127.0.0.1, den dieser Test stellt (STOWLY_OFF_URL). Ob der echte Dienst so antwortet wie
+ * 127.0.0.1, den dieser Test stellt (`--off-url`). Ob der echte Dienst so antwortet wie
  * der Ersatz, zeigt dieser Test deshalb nicht. Bilder holt der Server nur über https von
  * openfoodfacts.org; mit dem Ersatz bleibt `image` leer. Für das Setzen eines Produktbilds (seit
  * 0.5.0) legt der Test deshalb ein Bild selbst in die Datenbank des Servers, wie es das Nachschlagen täte.
@@ -51,7 +51,8 @@ beforeAll(async () => {
   });
   await new Promise<void>((resolve) => off.listen(0, "127.0.0.1", resolve));
   offUrl = `http://127.0.0.1:${(off.address() as AddressInfo).port}`;
-  server = await startServer({ env: { STOWLY_OFF_ENABLED: "1", STOWLY_OFF_URL: offUrl } });
+  // Mit einem Ersatz setzt server.ts kein STOWLY_OFF_ENABLED=0: Der Server schlägt nach, wie vorgegeben.
+  server = await startServer({ offUrl });
 });
 
 afterAll(async () => {
@@ -121,7 +122,7 @@ it("füllt Platzhalter aus dem Ergebnis, lässt Eingaben des Anwenders stehen un
   const asked = lookups.map((lookup) => lookup.path.split("?")[0]);
   expect([...asked].sort()).toEqual([oat, named, unknown].map((barcode) => `/api/v3/product/${barcode}`).sort());
   expect(lookups.every((lookup) => lookup.path.includes("fields=product_name_de,product_name,brands,quantity,image_front_small_url") && lookup.path.includes("lc=de"))).toBe(true);
-  // Der User-Agent nennt Stowly und, ohne STOWLY_OFF_CONTACT, keinen Kontakt.
+  // Der User-Agent nennt nur Stowly und seine Version, keinen Kontakt.
   expect(lookups.every((lookup) => /^Stowly\/[0-9.]+$/.test(lookup.userAgent))).toBe(true);
 
   // Ein späterer Anwender-Eintrag gewinnt weiter: Das Nachschlagen hat keine Uhr gestellt.

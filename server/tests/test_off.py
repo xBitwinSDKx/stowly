@@ -15,7 +15,7 @@ from datetime import timedelta
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from support import EAN_A, EAN_B, EAN_C, EAN_STORE, Device, ServerClock, events_of
+from support import EAN_A, EAN_B, EAN_C, EAN_STORE, TEST_PASSWORD, Device, ServerClock, events_of
 
 from stowly import __version__, db, off
 from stowly.app import create_app, prepare_database
@@ -327,15 +327,19 @@ def test_found_without_any_data_is_still_found(bench):
     assert log[-1]["data"] == {"barcode": EAN_A, "result": "found", "filled": []}
 
 
-def test_the_contact_appears_in_the_user_agent_only_if_configured(bench):
-    assert off.user_agent(None) == f"Stowly/{__version__}"
-    assert off.user_agent("betreiber@example.org") == f"Stowly/{__version__} (betreiber@example.org)"
-
-    with_contact = dataclasses.replace(bench.settings, off_contact="betreiber@example.org")
-    worker = off.OffWorker(with_contact, transport=httpx2.MockTransport(bench.service), clock=bench.clock)
+def test_the_user_agent_names_only_stowly_and_its_version(bench):
+    """Kein Betreiber und keine Adresse eines Menschen, auch wenn am Container noch ``STOWLY_OFF_CONTACT`` aus
+    einer älteren Version steht: Den Namen liest der Server nicht mehr."""
+    assert off.USER_AGENT == f"Stowly/{__version__}"
+    leftover = Settings.from_env(
+        {"STOWLY_PASSWORD": TEST_PASSWORD, "STOWLY_OFF_CONTACT": "betreiber@example.org"},
+        data_dir=bench.settings.data_dir,
+        web_dir=bench.settings.web_dir,
+    )
+    worker = off.OffWorker(leftover, transport=httpx2.MockTransport(bench.service), clock=bench.clock)
     bench.create(barcodes=[EAN_A])
     asyncio.run(worker.drain())
-    assert bench.service.calls[0][1].headers["user-agent"] == f"Stowly/{__version__} (betreiber@example.org)"
+    assert bench.service.calls[0][1].headers["user-agent"] == f"Stowly/{__version__}"
 
 
 # --- Nicht gefunden, Fehler, Wiederholungen ----------------------------------------------
@@ -943,12 +947,3 @@ def test_half_characters_from_open_food_facts_do_no_harm(bench):
     assert bench.lookup_row(EAN_A)["state"] == "found"
     assert bench.service.image_requests == []
     assert bench.drain() == 0
-
-
-def test_the_contact_is_made_safe_for_a_header():
-    assert off.user_agent("  ") == f"Stowly/{__version__}"
-    assert (
-        off.user_agent("büro@example.org\r\nX-Fremd: 1")
-        == f"Stowly/{__version__} (b ro@example.org X-Fremd: 1)"
-    )
-    assert len(off.user_agent("x" * 1000)) < 230

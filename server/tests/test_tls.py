@@ -55,10 +55,7 @@ class Clock:
 
 
 def make_settings(tmp_path: Path, *, https: bool = True) -> Settings:
-    env = {"STOWLY_DATA_DIR": str(tmp_path / "data")}
-    if https:
-        env["STOWLY_HTTPS_PORT"] = "8443"
-    return Settings.from_env(env, dev=False)
+    return Settings.from_env({}, data_dir=tmp_path / "data", https_port=8443 if https else None)
 
 
 @pytest.fixture

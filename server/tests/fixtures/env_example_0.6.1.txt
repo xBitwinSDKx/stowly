@@ -1,0 +1,19 @@
+# Die aktiven Zeilen der Vorlage .env.example von Stowly 0.6.1 (git show v0.6.1:.env.example), in
+# derselben Reihenfolge. Mit env_file oder einer alten Compose-Datei kamen sie so in den Container.
+STOWLY_PASSWORD=
+STOWLY_OFF_ENABLED=1
+STOWLY_OFF_CONTACT=
+STOWLY_ANTHROPIC_API_KEY=
+STOWLY_LOG_LEVEL=info
+STOWLY_TIMEZONE=Europe/Berlin
+STOWLY_BACKUP_DIR=
+STOWLY_BACKUP_RECIPIENTS=
+STOWLY_BACKUP_TIME=
+STOWLY_PUSH_CONTACT=
+STOWLY_HA_URL=
+STOWLY_HA_TOKEN=
+STOWLY_HA_TODO_ENTITY=
+STOWLY_HA_CA=
+STOWLY_HA_SUMMARY_TOKEN=
+STOWLY_CSP=
+STOWLY_UPDATE_REPO=

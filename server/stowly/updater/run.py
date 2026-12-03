@@ -3,7 +3,9 @@
 Alle ``HEARTBEAT_S`` Sekunden ein Durchgang (``Updater.tick``):
 
 1. **Herzschlag** in ``update/updater``: ``seen_at``, ``updater=2``, ``kind=container``, ``version`` (von
-   Stowly, aus der er stammt) und ``target``, der Name des Ziels.
+   Stowly, aus der er stammt) und ``target``, der Name des Ziels. Gehört das Ziel zu Docker Compose, schreibt
+   er keinen, denn dort aktualisiert das Skript auf dem Rechner (``updater/stowly-update.sh``); einen eigenen
+   von früher (``kind=container``) löscht er dann, den des Skripts (``kind=script``) lässt er liegen.
 2. **Ziel** ist der andere Container mit derselben Quelle für ``/data`` wie der Updater selbst (er läuft mit
    ``--volumes-from``). So übersteht die Zuordnung neue Container-IDs.
 3. **Journal** in ``update/journal``: Liegt eins da, brach ein Update mittendrin ab. Der Updater bringt es
@@ -112,7 +114,10 @@ NO_TARGET = (
     "Den Container von Stowly findet der Updater nicht (derselbe Ordner für /data). "
     "Bitte den Befehl aus der App erneut ausführen."
 )
-NO_REPOSITORY = "Woher das Image von Stowly stammt, ist unbekannt (STOWLY_IMAGE_REF)."
+NO_REPOSITORY = (
+    "Der Container von Stowly nennt sein Image nur mit der ID, nicht mit Namen; woher eine neue Version "
+    "kommt, ist unbekannt."
+)
 NOT_RUNNING_HINT = "Bitte auf dem Rechner nachsehen (update/log im Datenvolume)."
 FOREIGN_JOURNAL = (
     "Das Journal in update/ passt nicht zu den Containern von Stowly; der Updater fasst nichts an. "
@@ -463,6 +468,8 @@ def stamp(moment: datetime) -> str:
 class Target:
     id: str
     name: str
+    # Das Ziel gehört zu Docker Compose (Label ``COMPOSE_LABEL``): kein Herzschlag, kein Update (``beat``).
+    compose: bool = False
 
 
 def data_source(container: Mapping[str, Any]) -> tuple[str, str] | None:
@@ -543,15 +550,15 @@ class Updater:
         *,
         data_dir: Path = Path(DATA_MOUNT),
         own_id: str | None,
-        image_ref: str | None = None,
         clock: Clock | None = None,
     ) -> None:
         self.engine = engine
         self.data_dir = data_dir
         self.own_id = own_id
-        self.image_ref = image_ref
         self.clock = clock or Clock()
         self.target: Target | None = None
+        # Das Ziel mit Docker Compose, über das der Updater zuletzt ins Log schrieb (``beat``): einmal je Ziel.
+        self._compose_noted: str | None = None
         self._update: SafeFolder | None = None
         # Die ID des gelöschten Updaters, dessen Sperre dieser Durchgang übernommen hat (``_take_lock``).
         self.took_over: str | None = None
@@ -789,8 +796,15 @@ class Updater:
     # ------------------------------------------------------------------ Herzschlag und Ziel
 
     def beat(self) -> None:
-        """Schreibt ``update/updater`` (10.3), auch mitten in einem Update."""
+        """Schreibt ``update/updater`` (10.3), auch mitten in einem Update.
+
+        Nicht für ein Ziel mit Docker Compose: Dort aktualisiert das Skript auf dem Rechner, und die App soll
+        nicht diesen Updater für bereit halten (``_withdraw``).
+        """
         if self._update is None:
+            return
+        if self.target is not None and self.target.compose:
+            self._withdraw(self._update, self.target)
             return
         fields = {
             "seen_at": stamp(self.clock.now()),
@@ -803,6 +817,27 @@ class Updater:
             self._update.write(HEARTBEAT, format_fields(fields))
         except OSError as exc:
             log.warning("Der Herzschlag ließ sich nicht schreiben (%s).", exc)
+
+    def _withdraw(self, update: SafeFolder, target: Target) -> None:
+        """Ein Ziel mit Docker Compose: Ein Herzschlag eines Updater-Containers (``kind=container``) kommt weg,
+        denn er stammt von hier oder einem früheren; der des Skripts (``kind=script``) und alles andere
+        bleibt. Einem Symlink folgt der Updater auch hier nicht."""
+        if self._compose_noted != target.id:
+            self._compose_noted = target.id
+            log.info(
+                "Stowly (%s) läuft mit Docker Compose; dort aktualisiert updater/stowly-update.sh. Dieser "
+                "Updater meldet sich nicht bereit.",
+                target.name,
+            )
+        try:
+            fields = parse_fields(update.read(HEARTBEAT)) or {}
+        except (LinkFound, OSError):
+            return
+        if fields.get("kind") == KIND:
+            try:
+                update.unlink(HEARTBEAT)
+            except OSError as exc:
+                log.warning("Der alte Herzschlag ließ sich nicht löschen (%s).", exc)
 
     def find_target(self) -> Target | None:
         """Der andere Container mit derselben Quelle für ``/data``; ``None``, wenn keiner oder mehrere passen."""
@@ -825,7 +860,9 @@ class Updater:
         if len(candidates) != 1:
             return None
         item, name = candidates[0]
-        return Target(id=str(item["Id"]), name=name)
+        labels = item.get("Labels")
+        compose = isinstance(labels, Mapping) and COMPOSE_LABEL in labels
+        return Target(id=str(item["Id"]), name=name, compose=compose)
 
 
 # --- Ein Update ------------------------------------------------------------------------------------
@@ -1031,7 +1068,7 @@ class Run:
         config = info.get("Config") or {}
         if COMPOSE_LABEL in (config.get("Labels") or {}):
             return self.finish(FAILED, COMPOSE_REFUSED)
-        repository = clone.repository(config.get("Image")) or self.updater.image_ref
+        repository = clone.repository(config.get("Image"))
         if repository is None:
             return self.finish(FAILED, NO_REPOSITORY)
         try:
@@ -1365,7 +1402,7 @@ class Run:
 
         Nur lesende Aufrufe: Beide Container haben dieselbe Quelle für ``/data`` wie der Updater und sind
         nicht er selbst, der alte heißt ``<name>`` oder ``<name>-vorher``, und das Repository ist das eines
-        der beiden Container oder ``STOWLY_IMAGE_REF``.
+        der beiden Container.
         """
         own_id = self.updater.own_id
         own = self.engine.container(own_id) if own_id else None
@@ -1398,7 +1435,7 @@ class Run:
             clone.repository((container.get("Config") or {}).get("Image"))
             for container in (old, new)
             if container is not None
-        } | {self.updater.image_ref}
+        }
         allowed.discard(None)
         repository = journal.get("repository") or clone.repository(journal.get("image"))
         if repository not in allowed:
@@ -1410,15 +1447,15 @@ class Run:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """``python -m stowly.updater``: läuft, bis Docker den Container anhält."""
+    """``python -m stowly.updater``: läuft, bis Docker den Container anhält. Liest nichts aus der Umgebung: Die
+    Daten kommen mit ``--volumes-from`` aus dem Container von Stowly und liegen dort wie hier unter ``/data``."""
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s", stream=sys.stderr)
     own = own_container_id()
     if own is None:
         log.error(
             "Die eigene Container-ID fehlt (/proc/self/mountinfo); so findet der Updater sein Ziel nicht."
         )
-    data_dir = Path(os.environ.get("STOWLY_DATA_DIR") or DATA_MOUNT)
-    image_ref = (os.environ.get("STOWLY_IMAGE_REF") or "").strip() or None
+    data_dir = Path(DATA_MOUNT)
 
     def on_signal(_number: int, _frame: object) -> None:
         raise SystemExit(0)
@@ -1431,5 +1468,5 @@ def main(argv: list[str] | None = None) -> int:
         data_dir,
         own[:12] if own else "?",
     )
-    Updater(Engine(), data_dir=data_dir, own_id=own, image_ref=image_ref).run_forever()
+    Updater(Engine(), data_dir=data_dir, own_id=own).run_forever()
     return 0

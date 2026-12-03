@@ -171,20 +171,20 @@ Alles andere steht in der App; nichts ist dort mehr gesperrt. In DSM zeigt ein n
 
 - **Ein Skript,** `scripts/image_smoke.py`, nur Standardbibliothek.
   - **Es prüft den Kandidaten, nichts anderes:** Jede Stufe vergleicht die Image-ID des laufenden Containers mit der des Kandidaten, und nichts lädt nach (`up --pull never`). Sonst holte Compose für `xbitwinsdkx/stowly:latest` das veröffentlichte 0.6.1, und Grün bewiese nichts.
-  - **Bei jedem Push** auf `main` und `arbeit/**`: alle Stufen, rund 15 Minuten.
-  - **Im Release** zwischen Bau und Hochladen (heute ein Schritt, `release.yml:111-128`): die Stufen 1 bis 3 und das Update aus Stufe 5, dann derselbe Bau aus dem Cache und ein Vergleich der Image-ID. Bei Rot wird nichts veröffentlicht. Die Gegenproben prüfen Code, nicht den Bau, und bleiben dem Push. Frist 45 statt 30 Minuten.
-  - **Die alten Images** 0.5.1 und 0.6.1 kommen von `ghcr.io` mit dem Token des Laufs (`packages: read`; heute nur `contents: read`, `tests.yml:12-13`).
+  - **Bei jedem Push** auf `main` und `arbeit/**`: alle sieben Stufen, üblich gut 10 Minuten; der Job hat eine Frist von 50 Minuten, damit der Hinweis am Ende auch im schlechtesten Fall noch entsteht.
+  - **Im Release** zwischen Bau und Hochladen (heute ein Schritt, `release.yml:111-128`): die Stufen 1 bis 3 und das Update aus Stufe 5, dann derselbe Bau aus dem Cache und ein Vergleich der Image-ID. Bei Rot wird nichts veröffentlicht. Die Gegenproben (Stufe 7) prüfen Code, nicht den Bau, und bleiben dem Push. Frist 45 statt 30 Minuten. Dazu prüft `scripts/release.py --check` dort, dass `UPDATE_REPO` das Repository des Laufs nennt; ein Fork ohne eigenes `UPDATE_REPO` fragte sonst das Original nach neuen Versionen.
+  - **Die alten Images** 0.5.1 und 0.6.1 kommen von `ghcr.io` ohne Anmeldung (so in Runde 0 bewiesen), sonst von Docker Hub; der Lauf bleibt bei `contents: read`.
 - **Stufen:**
   1. **Abbild:** Die Umgebung hat genau die fünf Namen des Basis-Images, darunter `PYTHON_VERSION` und `PYTHON_SHA256`; die Probe ist die neue.
   2. **Compose:** `docker-compose.yml` unverändert, dazu einmal mit den freiwilligen Zeilen. Vom Runner aus, also von außen: `/api/health` über 8010, die Web-App, HTTPS über 8443, das Pi-Paket. Passwort setzen, `down` und `up`: Es gilt noch.
   3. **Reste:** das neue Image mit allen 13 alten Werten, altem Befehl und alter Probe, dazu mit der Vorlage von 0.6.1 als Umgebung: healthy, von außen erreichbar, das Log nennt die Reste.
-  4. **Verweigerter Start:** `STOWLY_BACKUP_RECIPIENTS` und `STOWLY_PORT=9000` enden mit Exit-Code 2 und nennen den Namen, nie den Wert. Ein Image ohne `index.html` endet mit Exit-Code 3.
+  4. **Verweigerter Start:** `STOWLY_PORT` allein und zusammen mit `STOWLY_DATA_DIR` enden mit Exit-Code 2 und nennen den Namen, nie den Wert; ab Runde 2 auch `STOWLY_BACKUP_RECIPIENTS`. Die Werte entstehen im Lauf, nie 9000, denn die Abhilfe nennt selbst „9000:8010“. Ein Image ohne `index.html` endet mit Exit-Code 3.
   5. **Dein Weg, mit echten Teilen:** eine Registry im Lauf mit dem veröffentlichten 0.6.1 und dem Kandidaten als 99.0.0 (ausgedacht), ein Container wie aus DSM (0.6.1, Umgebung von 0.4.0), der Updater aus dem Image 0.5.1.
      - Vorher über die Schnittstelle eingerichtet, was dein NAS nutzt: Passwort, Push-Kontakt, Sicherung, Update-Schalter, Home Assistant (Adresse, Token, Liste), Sensor-Token, API-Schlüssel. Alles Testwerte, die der Lauf selbst erzeugt.
      - **Das Update** endet mit `done`: healthy, von außen über HTTP und HTTPS erreichbar, die neue Probe. Alles Eingerichtete gilt weiter, „Jetzt sichern“ legt eine Datei in den Ordner, die Zertifizierungsstelle hat denselben Fingerabdruck, das Geräte-Token von vorher gilt.
-     - **Gegenproben:** Ein Image, das nur an 127.0.0.1 lauscht, und ein Container mit `STOWLY_PUSH_CONTACT` enden mit `failed`; 0.6.1 läuft wieder, healthy und von außen erreichbar.
      - Danach der Befehl aus der App, wörtlich, mit `sh` und `bash` (der Lauf verlinkt `/usr/local/bin/docker`, `updater/command.py:18`), ein Update durch den neuen Updater und der Rückweg von Hand auf 0.6.1.
   6. **Compose-Ziel:** der Befehl aus der App gegen den Container aus Stufe 2: kein Lebenszeichen.
+  7. **Gegenproben:** Ein Image, das nur an 127.0.0.1 lauscht, und ein Container mit einer verweigerten Variable (in Runde 1 `STOWLY_DEV=1`, solange der zweite Weg noch wirkt; ab Runde 2 `STOWLY_PUSH_CONTACT`) enden mit `failed`; 0.6.1 läuft wieder, healthy und von außen erreichbar. Eine eigene Stufe, weil ein Rot hier etwas anderes heißt: Ein Update kam durch, das scheitern muss.
 - **Suiten:** Server 2108 → rund 2060, Web-App 1479 → rund 1450, e2e 106 → rund 104 (nur lokal, vor jedem Tag). Kein Test hängt am Kalendertag.
 
 ## Umsetzung
@@ -208,13 +208,13 @@ Wie bisher, jetzt mit Fable 5.2 (dem Modell der Sitzung) und maximalem Aufwand; 
   - Fertig, wenn Stufe 2 (mit der Datei von Docker Hub) und das Update aus Stufe 5 gegen den unveränderten Stand grün sind; erst dann sagt ein Rot etwas über 0.7.0. Den Befehl aus der App gibt es dort noch nicht (`updater/command.py:57-58`); der Schritt beginnt mit Runde 1.
 - **Runde 1, das Image ohne Umgebung:** die Teile 3 und 4 und aus Teil 2 die Regel; der zweite Weg wirkt noch.
   - Vertrag und `web/src` fasst niemand an: Drei Beschreibungen (`contract/api.py:551, 698, 803`), der Hinweis mit `STOWLY_IMAGE_REF` (`UpdatesStep.tsx:180`) und der Befehl der Attrappe (`web/src/mock/core.ts:568-569`) bleiben eine Runde alt.
-  - Fertig, wenn das Dockerfile keine `ENV`-Zeile hat und die Stufen 1 bis 5 grün sind, soweit sie den zweiten Weg nicht brauchen.
+  - Fertig, wenn das Dockerfile keine `ENV`-Zeile hat und alle sieben Stufen grün sind; die Stufen 4 und 7 nehmen dafür Namen, die schon in Runde 1 verweigert werden.
 - **Runde 2, der zweite Weg entfällt, Compose zum Kopieren.**
   - Server, je Schritt pytest grün: Passwort; Push, Updates, Sicherung; Home Assistant und Sensor; KI-Schlüssel; zuletzt die ganze Abbruch-Liste.
   - Vertrag: vorab der Test gegen 0.6.1; der Wert `env` fällt erst am Ende, sonst scheiterte jeder noch nicht umgebaute Zweig (`serverconfig.py:171, 178, 369-380`). `test_contract.py` bleibt unberührt; es prüft keine Enum-Werte.
   - Web-App: kein Vergleich mit `"env"` bleibt. e2e: neu der Start mit gestrichener Variable und mit dem Rest `STOWLY_HOST=0.0.0.0`.
   - Doku 1: `web/src/features/settings/haSnippet.test.ts` liest jeden `yaml`-Block aus `betrieb.md`; kein neuer darf `rest:`, `template:` oder `recorder:` am Zeilenanfang haben.
-  - Fertig, wenn `config.py` genau fünf Namen liest, die Typprüfung der App ohne `env` durchläuft und alle sechs Stufen grün sind.
+  - Fertig, wenn `config.py` genau fünf Namen liest, die Typprüfung der App ohne `env` durchläuft und alle sieben Stufen grün sind.
 - **Runde 3, prüfen und Vorabversion:** alles aus „Verifikation“, zwei Gegenprüfer, nur lesend (Verhalten, Texte), `python scripts/release.py 0.7.0`. `v0.7.0-rc.1` kommt nur auf einen Commit, dessen voller Lauf auf dem Zweig grün war, und erst auf dein Wort; `latest` zeigt weiter auf 0.6.1.
 - **Runde 4, mit dir:** `v0.7.0` auf demselben Commit, wieder erst auf dein Wort. `main` schiebe ich erst danach, denn `dockerhub.yml` überträgt die Beschreibung sofort. Dann die Punkte der Einführung; die Ergebnisse kommen nach `docs/pruefliste.md`, Abschnitt Z.
 
@@ -255,7 +255,7 @@ Unverzichtbar sind 1 bis 4; 5 und 6 dürfen ein paar Tage warten.
 - **DSM legt beim „Bearbeiten“ aus dem alten `latest` neu an.** Die Falle besteht schon heute. Der Plan fängt sie nicht ab, er beugt vor: Punkt 4, der Satz in `betrieb.md` 19, keine Meldung lädt zum Bearbeiten ein.
 - **Der Runner ist nicht dein NAS:** neueres Docker, kein DSM, kein Aufgabenplaner. Der Prüfstand läuft deshalb zuerst gegen den heutigen Stand; scheitert der alte Updater schon dort, läuft Stufe 5 in `docker:20.10-dind` (ungeprüft). Den neuen Befehl prüft am NAS erst Punkt 5; scheitert schon die Abfrage, bleibt der alte Updater.
 - **Umstieg von der alten Compose-Datei:** Stehen die Schlüssel der Sicherung nur in der `.env`, sichert Stowly danach nicht mehr, ohne Meldung: der einzige Weg zu echtem Datenverlust im Plan. Dagegen steht nur die Reihenfolge unter „Von Hand“. Dich betrifft das nicht. Mit `docker-compose` 1.28.5 (DSM 6.2) ist die neue Datei zudem nie geprüft; freiwillig am NAS: `docker-compose config`.
-- **Umfang:** Der Image-Test ist der größte neue Baustein (ein Skript, sechs Stufen). Er ist Prüfcode, kein Teil von Stowly, und der einzige Beweis vor deinem NAS. Schlanker ginge es nur mit weniger Sicherheit beim Update per Knopf.
+- **Umfang:** Der Image-Test ist der größte neue Baustein (ein Skript, sieben Stufen). Er ist Prüfcode, kein Teil von Stowly, und der einzige Beweis vor deinem NAS. Schlanker ginge es nur mit weniger Sicherheit beim Update per Knopf.
 
 ## Nicht enthalten
 

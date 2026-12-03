@@ -6,6 +6,7 @@ Der letzte Teil koppelt den echten Pi-Teil (``stowly_print.pairing``) gegen dies
 """
 
 import contextlib
+import dataclasses
 import hashlib
 import http.server
 import ipaddress
@@ -142,16 +143,13 @@ def bundle_file(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def settings(tmp_path: Path, web_dir: Path, bundle_file: Path) -> Settings:
-    return Settings.from_env(
-        {
-            "STOWLY_DATA_DIR": str(tmp_path / "data"),
-            "STOWLY_WEB_DIR": str(web_dir),
-            "STOWLY_PASSWORD": TEST_PASSWORD,
-            "STOWLY_OFF_ENABLED": "0",
-            "STOWLY_PI_BUNDLE": str(bundle_file),
-        },
-        dev=False,
+    """Wie im Image: Das Paket für den Pi liegt fertig als Datei da (``Settings.pi_bundle``)."""
+    plain = Settings.from_env(
+        {"STOWLY_PASSWORD": TEST_PASSWORD, "STOWLY_OFF_ENABLED": "0"},
+        data_dir=tmp_path / "data",
+        web_dir=web_dir,
     )
+    return dataclasses.replace(plain, pi_bundle=bundle_file)
 
 
 @pytest.fixture
@@ -360,16 +358,7 @@ def test_without_a_bundle_or_a_usable_ca_there_is_no_code(client, device, settin
     client.app.state.tls = None
     assert create(client, device).status_code == 503
     client.app.state.tls = fake_tls
-    client.app.state.settings = Settings.from_env(
-        {
-            "STOWLY_DATA_DIR": str(settings.data_dir),
-            "STOWLY_WEB_DIR": str(settings.web_dir),
-            "STOWLY_PASSWORD": TEST_PASSWORD,
-            "STOWLY_OFF_ENABLED": "0",
-            "STOWLY_PI_BUNDLE": str(bundle_file.with_name("fehlt.tar.gz")),
-        },
-        dev=False,
-    )
+    client.app.state.settings = dataclasses.replace(settings, pi_bundle=bundle_file.with_name("fehlt.tar.gz"))
     response = create(client, device)
     assert response.status_code == 503
     assert "Paket" in response.json()["error"]["message"]
@@ -836,15 +825,7 @@ def test_a_host_that_is_no_address_gets_no_script(client, host):
 
 
 def test_without_a_bundle_both_answer_503(client, settings, bundle_file):
-    client.app.state.settings = Settings.from_env(
-        {
-            "STOWLY_DATA_DIR": str(settings.data_dir),
-            "STOWLY_PASSWORD": TEST_PASSWORD,
-            "STOWLY_OFF_ENABLED": "0",
-            "STOWLY_PI_BUNDLE": str(bundle_file.with_name("fehlt.tar.gz")),
-        },
-        dev=False,
-    )
+    client.app.state.settings = dataclasses.replace(settings, pi_bundle=bundle_file.with_name("fehlt.tar.gz"))
     assert client.get("/api/pi/install.sh", headers={"Host": PI_HOST}).status_code == 503
     assert client.get("/api/pi/bundle.tar.gz").status_code == 503
 
@@ -853,14 +834,11 @@ def test_in_the_source_checkout_the_server_builds_the_bundle(
     tmp_path, web_dir, fake_tls, http_origins, pi_clock
 ):
     settings = Settings.from_env(
-        {
-            "STOWLY_DATA_DIR": str(tmp_path / "data"),
-            "STOWLY_WEB_DIR": str(web_dir),
-            "STOWLY_PASSWORD": TEST_PASSWORD,
-            "STOWLY_OFF_ENABLED": "0",
-        },
-        dev=False,
+        {"STOWLY_PASSWORD": TEST_PASSWORD, "STOWLY_OFF_ENABLED": "0"},
+        data_dir=tmp_path / "data",
+        web_dir=web_dir,
     )
+    assert settings.pi_bundle is None  # der Ort des Quell-Checkouts: kein fertiges Paket
     with TestClient(create_app(settings)) as test_client:
         response = test_client.get("/api/pi/bundle.tar.gz")
         assert response.status_code == 200

@@ -1,8 +1,7 @@
 /**
  * Eine nachgebildete Anthropic-API als HTTP-Server unter 127.0.0.1, für die Tests der KI-Vorschläge
  * gegen den echten Stowly-Server (cook.e2e.test.ts). Der Server spricht sie über das SDK an, wenn er
- * mit `--dev` und `STOWLY_ANTHROPIC_BASE_URL=http://127.0.0.1:<port>` läuft; ein fremder Dienst wird
- * nie gefragt.
+ * mit `--dev --anthropic-url http://127.0.0.1:<port>` läuft; ein fremder Dienst wird nie gefragt.
  *
  * Sie kann, was Stowly von Anthropic braucht (server/stowly/claude.py):
  * - Den Schlüssel nimmt sie wie Anthropic als `x-api-key` oder als `Authorization: Bearer …` (so schickt

@@ -1,11 +1,18 @@
-"""Startet den Server: ``python -m stowly [--dev] [--host H] [--port P]``.
+"""Startet den Server: ``python -m stowly``.
 
-Ohne Angaben gelten die Umgebungsvariablen ``STOWLY_*`` (siehe .env.example).
+Im Image ohne jedes Argument: Wo Stowly lauscht und seine Dateien findet, steht im Code (``config.py``), und
+aus der Umgebung kommen nur die Namen in ``config.ENVIRONMENT``. Die Argumente verlegen den Ort für
+Entwicklung und Tests (``--dev``, ``--host``, ``--port``, ``--https-port``, ``--data-dir``, ``--web-dir``,
+``--off-url``, ``--anthropic-url``); ``--new-dataset`` und ``--check`` erledigen eine Aufgabe und enden.
 
-Zwei Listener in einer Ereignisschleife, dieselbe App (docs/integrationen.md, 11.4): HTTP auf
-``STOWLY_PORT`` und, mit ``STOWLY_HTTPS_PORT``, HTTPS mit der eigenen CA. Der Lebenszyklus der App
-umschließt beide: Die Dienste stehen, bevor ein Port aufgeht, und enden erst nach beiden Listenern.
-Ist ``/data`` nicht beschreibbar, zeigt statt des Servers eine Hilfeseite den Grund (``rescue.py``).
+Exit-Codes: 2 bei einem Konfigurationsfehler (ein Wert oder Argument taugt nicht, oder am Container steht
+noch eine Variable aus ``config.REFUSED``), 3, wenn der Installation etwas fehlt (``incomplete``) oder der
+Start scheiterte.
+
+Zwei Listener in einer Ereignisschleife, dieselbe App (docs/integrationen.md, 11.4): HTTP und, wo der Ort
+einen Port dafür nennt, HTTPS mit der eigenen CA. Der Lebenszyklus der App umschließt beide: Die Dienste
+stehen, bevor ein Port aufgeht, und enden erst nach beiden Listenern. Ist ``/data`` nicht beschreibbar,
+zeigt statt des Servers eine Hilfeseite den Grund (``rescue.py``).
 
 Vor ``create_app`` spielt ``restore.resume`` eine bereitgelegte Sicherung ein (docs/sync-protokoll.md,
 11.9). Nach dem Anwenden ruft die App ``request_restart``: Beide Listener enden sauber, dann ersetzt sich
@@ -15,7 +22,6 @@ der Prozess mit ``os.execv`` selbst (unter Windows startet er im selben Prozess 
 import argparse
 import asyncio
 import contextlib
-import dataclasses
 import logging
 import os
 import signal
@@ -24,19 +30,24 @@ import ssl
 import sys
 import threading
 from collections.abc import Callable
+from pathlib import Path
 from types import FrameType
 
 import uvicorn
 from fastapi import FastAPI
 from uvicorn.server import HANDLED_SIGNALS
 
-from stowly import __version__, db, rescue, restore
+from stowly import __version__, config, db, pi_bundle, rescue, restore
 from stowly.app import create_app, prepare_database, release_waiting
-from stowly.config import DEV_PASSWORD, Settings
+from stowly.config import DEV_PASSWORD, INSTALLED, Settings
 from stowly.tls import CaUnavailable, TlsManager
 
-# Exit-Code, wenn der Server nicht starten konnte (wie bei uvicorn.run, etwa Port belegt); ebenso, wenn
-# sich der Prozess nach einem Zurückspielen nicht ersetzen ließ: Dann startet Docker ihn neu.
+# Exit-Code bei einem Konfigurationsfehler: Ein Wert aus der Umgebung oder ein Argument taugt nicht, oder am
+# Container steht noch eine Variable, die es nicht mehr gibt (config.REFUSED).
+CONFIG_FAILURE = 2
+# Exit-Code, wenn der Installation etwas fehlt (``incomplete``) oder der Server nicht starten konnte (wie bei
+# uvicorn.run, etwa Port belegt); ebenso, wenn sich der Prozess nach einem Zurückspielen nicht ersetzen ließ:
+# Dann startet Docker ihn neu.
 STARTUP_FAILURE = 3
 # Unter POSIX ersetzt sich der Prozess nach einem Zurückspielen selbst (os.execv, die PID bleibt);
 # unter Windows (Entwicklung) gibt es kein echtes execv, dort beginnt main() im selben Prozess von vorn.
@@ -94,7 +105,7 @@ async def _serve(server: Server) -> BaseException | None:
 
 
 class Listeners:
-    """HTTP und, mit ``STOWLY_HTTPS_PORT``, HTTPS: zwei ``uvicorn.Server`` mit ``lifespan`` aus und ohne
+    """HTTP und, mit ``settings.https_port``, HTTPS: zwei ``uvicorn.Server`` mit ``lifespan`` aus und ohne
     Proxy-Kopfzeilen (ob eine Anfrage über HTTPS kam, sagt ``scope["scheme"]``)."""
 
     def __init__(self, app: FastAPI, settings: Settings) -> None:
@@ -262,17 +273,99 @@ def renew_dataset(settings: Settings) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="stowly", description="Stowly-Server")
+def _say(line: str) -> None:
+    """Eine Zeile sofort auf die Standardfehlerausgabe: Sie steht so im Log des Containers, auch wenn der
+    Prozess gleich danach endet und niemand die Ausgabe ungepuffert geschaltet hat."""
+    print(line, file=sys.stderr, flush=True)
+
+
+def _present(path: Path) -> bool:
+    """Eine lesbare Datei mit Inhalt."""
+    try:
+        return path.is_file() and os.access(path, os.R_OK) and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def incomplete(settings: Settings) -> str | None:
+    """Was der Installation fehlt: die gebaute Web-App oder das Paket für den Raspberry Pi. ``None``, wenn
+    beides da ist.
+
+    Im Image liegt beides an festen Stellen; fehlt etwas, ist das Image falsch gebaut, und Stowly startet
+    nicht. Im Quell-Checkout zählen ``index.html`` der gebauten Web-App und die Ordner ``pi/`` und ``print/``,
+    aus denen der Server das Paket selbst baut.
+    """
+    missing = []
+    index = settings.web_dir / "index.html"
+    if not _present(index):
+        missing.append(f"die Web-App ({index})")
+    if settings.pi_bundle is not None:
+        if not _present(settings.pi_bundle):
+            missing.append(f"das Paket für den Raspberry Pi ({settings.pi_bundle})")
+    elif not pi_bundle.in_source_checkout():
+        missing.append("das Paket für den Raspberry Pi (die Ordner pi/ und print/ des Repositorys)")
+    if not missing:
+        return None
+    verb = "fehlt" if len(missing) == 1 else "fehlen"
+    return f"Die Installation ist unvollständig: Es {verb} {' und '.join(missing)}."
+
+
+def _arguments() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="stowly",
+        description=(
+            "Stowly-Server. Im Image läuft er ohne Argumente; sie verlegen den Ort für Entwicklung und "
+            "Tests oder erledigen eine Aufgabe und enden."
+        ),
+    )
     parser.add_argument(
         "--dev",
         action="store_true",
         help=f"Entwicklungsmodus: Passwort '{DEV_PASSWORD}', API-Dokumentation unter /api/docs",
     )
     parser.add_argument(
-        "--host", help="Adresse, an die der Server bindet (Vorgabe: STOWLY_HOST oder 127.0.0.1)"
+        "--host",
+        metavar="ADRESSE",
+        help=(
+            f"Adresse, an die der Server bindet (Vorgabe: im Image {INSTALLED.host}, im Quell-Checkout "
+            "127.0.0.1)"
+        ),
     )
-    parser.add_argument("--port", type=int, help="Port (Vorgabe: STOWLY_PORT oder 8010)")
+    parser.add_argument("--port", type=int, metavar="N", help=f"Port für HTTP (Vorgabe: {INSTALLED.port})")
+    parser.add_argument(
+        "--https-port",
+        type=int,
+        metavar="N",
+        help=f"Port für HTTPS (Vorgabe: im Image {INSTALLED.https_port}, im Quell-Checkout kein HTTPS)",
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        metavar="ORDNER",
+        help=(
+            f"Datenordner (Vorgabe: im Image {INSTALLED.data_dir.as_posix()}, im Quell-Checkout data/ im "
+            "Repository)"
+        ),
+    )
+    parser.add_argument(
+        "--web-dir",
+        type=Path,
+        metavar="ORDNER",
+        help=(
+            f"Ordner der gebauten Web-App (Vorgabe: im Image {INSTALLED.web_dir.as_posix()}, im "
+            "Quell-Checkout web/dist)"
+        ),
+    )
+    parser.add_argument(
+        "--off-url",
+        metavar="URL",
+        help="Nur mit --dev: ein Ersatz für Open Food Facts auf diesem Rechner, http://127.0.0.1:<port>",
+    )
+    parser.add_argument(
+        "--anthropic-url",
+        metavar="URL",
+        help="Nur mit --dev: ein Ersatz für die Anthropic-API auf diesem Rechner, http://127.0.0.1:<port>",
+    )
     parser.add_argument(
         "--new-dataset",
         action="store_true",
@@ -282,33 +375,73 @@ def main(argv: list[str] | None = None) -> int:
             "Sicherung der App stammt: Erst dann holen alle Geräte den Bestand vollständig neu."
         ),
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help=(
+            "Prüft nur, ob die Installation vollständig ist (die gebaute Web-App und das Paket für den "
+            "Raspberry Pi), und endet mit Exit-Code 0, sonst 3. Startet nichts und braucht keinen "
+            "Datenordner."
+        ),
+    )
     parser.add_argument("--version", action="version", version=f"stowly {__version__}")
-    args = parser.parse_args(argv)
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    args = _arguments().parse_args(argv)
+    if args.check:
+        # Die Prüfung fragt nur den Ort: keine Umgebung, kein Datenordner.
+        problem = incomplete(Settings.from_env({}, web_dir=args.web_dir))
+        if problem is not None:
+            _say(problem)
+            return STARTUP_FAILURE
+        return 0
+
+    # Erst alles ansehen, dann melden: Wer vor den Einstellungen seines Containers sitzt, bekommt jeden Fund
+    # auf einmal, zuerst die Hinweise und zuletzt, woran der Start scheitert.
+    found = config.leftovers()
+    errors = list(found.errors)
+    settings: Settings | None = None
     try:
-        settings = Settings.from_env(dev=True if args.dev else None)
+        settings = Settings.from_env(
+            dev=args.dev,
+            host=args.host,
+            port=args.port,
+            https_port=args.https_port,
+            data_dir=args.data_dir,
+            web_dir=args.web_dir,
+            off_url=args.off_url,
+            anthropic_base_url=args.anthropic_url,
+        )
     except ValueError as exc:
-        print(f"Konfigurationsfehler: {exc}", file=sys.stderr)
-        return 2
-    if args.host:
-        settings = dataclasses.replace(settings, host=args.host)
-    if args.port:
-        settings = dataclasses.replace(settings, port=args.port)
+        errors.append(f"{config.CONFIG_ERROR}{exc}")
+    if not args.new_dataset:
+        for line in found.notes:
+            _say(line)
+    for line in errors:
+        _say(line)
+    if settings is None or errors:
+        return CONFIG_FAILURE
 
     if args.new_dataset:
         return renew_dataset(settings)
 
+    source = config._in_source_checkout()
+    if not source:
+        problem = incomplete(settings)
+        if problem is not None:
+            _say(f"{problem} Stowly startet nicht.")
+            return STARTUP_FAILURE
+
     configure_logging(settings.log_level)
-    # Vor allem anderen: Lässt sich /data nicht beschreiben, gibt es statt eines Absturzes (und einer
+    # Bevor irgendetwas schreibt: Lässt sich /data nicht beschreiben, gibt es statt eines Absturzes (und einer
     # Neustart-Schleife des Containers) eine Hilfeseite, bis der Ordner beschreibbar ist.
     problem = rescue.data_dir_problem(settings.data_dir)
     if problem is not None:
         return rescue.run(settings, problem)
-    if settings.web_dir is None or not (settings.web_dir / "index.html").is_file():
-        print(
-            "Hinweis: Die Web-App ist nicht gebaut; es antwortet nur die Schnittstelle unter /api.",
-            file=sys.stderr,
-        )
+    if source and not _present(settings.web_dir / "index.html"):
+        _say("Hinweis: Die Web-App ist nicht gebaut; es antwortet nur die Schnittstelle unter /api.")
 
     while True:
         # Bevor irgendetwas die Datenbank öffnet: eine bereitgelegte Sicherung einspielen (wirft nie).

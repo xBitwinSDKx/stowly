@@ -20,6 +20,6 @@ def test_health_carries_the_marker_and_is_never_cached(client):
 def test_health_reports_a_missing_password(tmp_path):
     from fastapi.testclient import TestClient
 
-    settings = Settings.from_env({"STOWLY_DATA_DIR": str(tmp_path / "data")}, dev=False)
+    settings = Settings.from_env({}, data_dir=tmp_path / "data")
     with TestClient(create_app(settings)) as client:
         assert client.get("/api/health").json()["configured"] is False

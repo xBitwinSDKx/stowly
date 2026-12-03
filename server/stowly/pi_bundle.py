@@ -10,7 +10,8 @@ uid und gid 0 ohne Namen, tragen eine feste Zeit und feste Rechte (Skripte 0755,
 auch der gzip-Kopf hat keine Zeit. Schlüssel und Zertifikate (``*.key``, ``*.pem``, ``*.crt`` …) kommen
 nie hinein, auch wenn jemand sie in ``pi/`` abgelegt hat: Das Paket ist ohne Anmeldung abrufbar.
 
-Im Image entsteht das Paket in einer eigenen Bau-Stufe; ``STOWLY_PI_BUNDLE`` nennt die Datei::
+Im Image entsteht das Paket in einer eigenen Bau-Stufe, als Datei an der festen Stelle aus ``config.INSTALLED``
+(``/app/pi-bundle.tar.gz``)::
 
     python pi_bundle.py <repository> <ziel.tar.gz>
 
@@ -143,7 +144,8 @@ def in_source_checkout(repo: Path = _REPO_ROOT) -> bool:
 
 
 def load(configured: Path | None, *, repo: Path = _REPO_ROOT) -> Bundle | None:
-    """Das Paket: die Datei aus ``STOWLY_PI_BUNDLE``, sonst im Quell-Checkout im Speicher gebaut.
+    """Das Paket: die Datei ``configured`` aus dem Bau des Images (``Settings.pi_bundle``), sonst im
+    Quell-Checkout im Speicher gebaut.
 
     Einmal gelesen bzw. gebaut, bleibt es im Speicher. ``None``, wenn es keins gibt (der Server antwortet
     dann mit 503); warum, steht im Log.

@@ -20,13 +20,16 @@ from test_updates import SIX_HOURS, GitHub, StepClock
 
 from stowly import daily, db, scheduler, serverconfig, updates
 from stowly.app import create_app
-from stowly.config import Settings
+from stowly.config import UPDATE_REPO, Settings
 from stowly.contract.api import UPDATE_CHECK_FIRST_S, IntegrationStatus, ServerConfig, UpdateStatus
 
 CONTACT = "mailto:betrieb@example.org"
 OTHER = "https://stowly.example/kontakt"
 REPO = "beispiel/stowly"
-API = f"https://api.github.com/repos/{REPO}/releases/latest"
+# Die Releases von Stowly: Dort fragt der Server, sobald der Schalter in der App an ist.
+API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
+# Der Schalter, solange ihn niemand umgelegt hat: aus, aber wirksam.
+SWITCH_OFF = {"enabled": False, "repo": UPDATE_REPO, "source": "default", "available": True}
 FCM = "https://fcm.googleapis.com/fcm/send/abc123"
 # Die Tagesnachricht am 14.11.2026 um 17:00 in Berlin (16:00 UTC), in ihrem Fenster.
 RUN = datetime(2026, 11, 14, 16, 0, tzinfo=UTC)
@@ -75,14 +78,8 @@ def no_backup(settings: Settings) -> dict:
 
 
 @pytest.fixture
-def with_default(settings) -> Settings:
-    """Wie das veröffentlichte Image: Es kennt das Repository für den Schalter."""
-    return dataclasses.replace(settings, update_repo_default=REPO)
-
-
-@pytest.fixture
-def bench(with_default) -> Iterator[tuple[TestClient, Device]]:
-    with TestClient(create_app(with_default)) as client:
+def bench(settings) -> Iterator[tuple[TestClient, Device]]:
+    with TestClient(create_app(settings)) as client:
         yield client, Device(client, "Handy")
 
 
@@ -93,27 +90,22 @@ def test_the_defaults(client, settings):
     device = Device(client, "Handy")
     assert read(client, device) == {
         "push": {"contact": None, "source": "default"},
-        "update": {"enabled": False, "repo": None, "source": "default", "available": False},
+        "update": SWITCH_OFF,
         "backup": no_backup(settings),
     }
     assert client.get("/api/server-config").status_code == 401
     assert client.patch("/api/server-config", json={"update_enabled": True}).status_code == 401
 
 
-def test_an_image_with_a_repository_offers_the_switch(bench):
+def test_every_server_offers_the_switch_for_the_releases_of_stowly(bench):
+    """Das Repository der Releases steht im Code; keine Variable am Container muss es nennen."""
     client, device = bench
-    assert read(client, device)["update"] == {
-        "enabled": False,
-        "repo": REPO,
-        "source": "default",
-        "available": True,
-    }
+    assert UPDATE_REPO == "xBitwinSDKx/stowly"
+    assert read(client, device)["update"] == SWITCH_OFF
 
 
 def test_the_environment_goes_first_and_cannot_be_changed(settings):
-    fixed = dataclasses.replace(
-        settings, push_contact=CONTACT, update_repo=REPO, update_repo_default="beispiel/anderes"
-    )
+    fixed = dataclasses.replace(settings, push_contact=CONTACT, update_repo=REPO)
     with TestClient(create_app(fixed)) as client:
         device = Device(client, "Handy")
         assert read(client, device) == {
@@ -200,7 +192,7 @@ def test_a_broken_value_in_the_table_counts_as_none(client, settings):
     device = Device(client, "Handy")
     assert read(client, device) == {
         "push": {"contact": None, "source": "default"},
-        "update": {"enabled": False, "repo": None, "source": "default", "available": False},
+        "update": SWITCH_OFF,
         "backup": no_backup(settings),
     }
 
@@ -208,37 +200,34 @@ def test_a_broken_value_in_the_table_counts_as_none(client, settings):
 # --- Der Schalter „Nach Updates suchen" ---------------------------------------------------------
 
 
-def test_the_switch_needs_a_repository_of_the_image(client, settings):
-    device = Device(client, "Handy")
-    response = patch(client, device, update_enabled=True)
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "conflict"
-    assert stored(settings) == {}
-
-
-def test_switching_updates_on_and_off(bench, with_default):
+def test_switching_updates_on_and_off(bench, settings):
     client, device = bench
     response = patch(client, device, update_enabled=True)
     assert response.status_code == 200, response.text
-    assert response.json()["update"] == {"enabled": True, "repo": REPO, "source": "app", "available": True}
-    assert stored(with_default) == {"update_enabled": (True, device.id)}
+    assert response.json()["update"] == {
+        "enabled": True,
+        "repo": UPDATE_REPO,
+        "source": "app",
+        "available": True,
+    }
+    assert stored(settings) == {"update_enabled": (True, device.id)}
     update = client.get("/api/integrations", headers=device.headers).json()["update"]
     UpdateStatus.model_validate(update)
-    assert (update["configured"], update["repo"]) == (True, REPO)
+    assert (update["configured"], update["repo"]) == (True, UPDATE_REPO)
 
     off = patch(client, device, update_enabled=False).json()["update"]
-    assert off == {"enabled": False, "repo": REPO, "source": "app", "available": True}
+    assert off == {"enabled": False, "repo": UPDATE_REPO, "source": "app", "available": True}
     update = client.get("/api/integrations", headers=device.headers).json()["update"]
     assert (update["configured"], update["repo"]) == (False, None)
     for path, body in (("/api/update/check", None), ("/api/update/install", {"version": "9.9.9"})):
         assert client.post(path, json=body, headers=device.headers).status_code == 503
 
 
-def test_a_rejected_field_changes_nothing(bench, with_default):
+def test_a_rejected_field_changes_nothing(bench, settings):
     client, device = bench
     response = patch(client, device, push_contact="kein Kontakt", update_enabled=True)
     assert response.status_code == 422
-    assert stored(with_default) == {}
+    assert stored(settings) == {}
 
 
 def test_only_a_change_of_the_switch_wakes_the_checker(bench, monkeypatch):
@@ -253,15 +242,15 @@ def test_only_a_change_of_the_switch_wakes_the_checker(bench, monkeypatch):
     assert calls == ["geweckt"] * 2
 
 
-def test_the_checker_asks_github_after_switching_on_and_never_while_off(with_default):
+def test_the_checker_asks_github_after_switching_on_and_never_while_off(settings):
     """Die Schleife schläft ohne Updates; ``reconfigure`` weckt sie, und die erste Abfrage kommt nach
     ``UPDATE_CHECK_FIRST_S``. Ausgeschaltet fragt sie nie, auch nicht nach Stunden."""
-    create_app(with_default)  # legt die Datenbank an
+    create_app(settings)  # legt die Datenbank an
     github, clock = GitHub(), StepClock()
-    checker = updates.UpdateChecker(with_default, transport=httpx2.MockTransport(github.handle), clock=clock)
+    checker = updates.UpdateChecker(settings, transport=httpx2.MockTransport(github.handle), clock=clock)
 
     def switch(on: bool) -> None:
-        con = db.connect(with_default.database_path)
+        con = db.connect(settings.database_path)
         try:
             with db.transaction(con):
                 serverconfig.put(

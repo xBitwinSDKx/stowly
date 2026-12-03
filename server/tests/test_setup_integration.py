@@ -5,6 +5,7 @@ erstes Passwort, Lernen der Adresse, ``TlsManager``, ``wizard`` und die Kopplung
 ein frischer Container sie erlebt: ohne Passwort, mit HTTPS-Listener und Paket für den Pi.
 """
 
+import dataclasses
 import ipaddress
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -34,16 +35,11 @@ TOKEN = "druck-token-0123456789abcdef"
 def settings(tmp_path: Path, web_dir: Path) -> Settings:
     bundle = tmp_path / "pi-bundle.tar.gz"
     bundle.write_bytes(b"ein-paket")
-    return Settings.from_env(
-        {
-            "STOWLY_DATA_DIR": str(tmp_path / "data"),
-            "STOWLY_WEB_DIR": str(web_dir),
-            "STOWLY_OFF_ENABLED": "0",
-            "STOWLY_HTTPS_PORT": "8443",
-            "STOWLY_PI_BUNDLE": str(bundle),
-        },
-        dev=False,
+    # Wie das Image: HTTPS auf 8443 und das Paket für den Pi als fertige Datei.
+    plain = Settings.from_env(
+        {"STOWLY_OFF_ENABLED": "0"}, data_dir=tmp_path / "data", web_dir=web_dir, https_port=8443
     )
+    return dataclasses.replace(plain, pi_bundle=bundle)
 
 
 @pytest.fixture

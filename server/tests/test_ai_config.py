@@ -4,8 +4,8 @@
 Die Umgebung geht vor (409), ein Schlüssel in falscher Form ist 422 ohne seinen Wert, ein Merker ohne Datei
 heißt „fehlt nach dem Zurückspielen“, das Modell ist wählbar, das Ereignis nennt nur Schlüsselnamen. Die
 Prüfung hat ihre eigene Bremse und zählt nicht. Der Schlüssel steht nie in einer Antwort, im Log, in der
-Datenbank oder einer Sicherung; in ``server_config`` stehen nur drei Schlüssel. Dazu die Variablen
-STOWLY_ANTHROPIC_API_KEY und STOWLY_ANTHROPIC_BASE_URL.
+Datenbank oder einer Sicherung; in ``server_config`` stehen nur drei Schlüssel. Dazu die Variable
+STOWLY_ANTHROPIC_API_KEY und das Argument ``--anthropic-url``.
 """
 
 import dataclasses
@@ -448,9 +448,8 @@ def test_the_key_from_the_environment_is_checked_like_the_one_from_the_app():
 
 
 def test_a_wrong_key_in_the_environment_ends_the_start(monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("STOWLY_DATA_DIR", str(tmp_path / "daten"))
     monkeypatch.setenv("STOWLY_ANTHROPIC_API_KEY", "sk-ant-admin01-geheimnis")
-    assert main([]) == 2
+    assert main(["--data-dir", str(tmp_path / "daten")]) == 2
     error = capsys.readouterr().err
     assert "Konfigurationsfehler: STOWLY_ANTHROPIC_API_KEY" in error and "geheimnis" not in error
     assert not (tmp_path / "daten").exists()
@@ -461,10 +460,13 @@ def test_the_base_url_is_only_for_development():
         ("http://127.0.0.1:4010", "http://127.0.0.1:4010"),
         (" http://127.0.0.1:4010/ ", "http://127.0.0.1:4010"),
     ):
-        assert Settings.from_env({"STOWLY_ANTHROPIC_BASE_URL": raw}, dev=True).anthropic_base_url == expected
+        assert Settings.from_env({}, dev=True, anthropic_base_url=raw).anthropic_base_url == expected
     assert Settings.from_env({}, dev=True).anthropic_base_url is None
-    with pytest.raises(ValueError, match="nur im Entwicklungsmodus"):
-        Settings.from_env({"STOWLY_ANTHROPIC_BASE_URL": "http://127.0.0.1:4010"}, dev=False)
+    with pytest.raises(ValueError, match="--anthropic-url: nur zusammen mit --dev erlaubt"):
+        Settings.from_env({}, dev=False, anthropic_base_url="http://127.0.0.1:4010")
+    # Keine Variable lenkt die Anfragen um, auch nicht im Entwicklungsmodus.
+    from_environment = Settings.from_env({"STOWLY_ANTHROPIC_BASE_URL": "http://127.0.0.1:4010"}, dev=True)
+    assert from_environment.anthropic_base_url is None
     for raw in (
         "http://localhost:4010",
         "https://127.0.0.1:4010",
@@ -477,8 +479,12 @@ def test_the_base_url_is_only_for_development():
         "http://127.0.0.1.example:4010",
         "https://api.anthropic.com",
     ):
-        with pytest.raises(ValueError, match="STOWLY_ANTHROPIC_BASE_URL: erwartet"):
-            Settings.from_env({"STOWLY_ANTHROPIC_BASE_URL": raw}, dev=True)
+        with pytest.raises(ValueError) as error:
+            Settings.from_env({}, dev=True, anthropic_base_url=raw)
+        # Immer derselbe Satz: Er nennt die erwartete Form, nie den abgelehnten Wert.
+        assert str(error.value) == (
+            "--anthropic-url: Erwartet ist http://127.0.0.1:<port> (ein nachgebildeter Dienst der Tests)."
+        )
 
 
 # --- Nie in Datenbank, Sicherung, Log oder Antwort ---------------------------------------------

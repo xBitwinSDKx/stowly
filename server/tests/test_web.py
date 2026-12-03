@@ -77,11 +77,6 @@ def test_without_a_built_app_the_server_says_so(settings, tmp_path):
         assert "npm run build" in response.text
         assert client.get("/api/health").status_code == 200
 
-    api_only = dataclasses.replace(settings, web_dir=None)
-    with TestClient(create_app(api_only)) as client:
-        assert client.get("/").status_code == 503
-        assert client.get("/api/health").status_code == 200
-
 
 def test_sounds_and_fonts_get_a_type_a_browser_accepts(settings):
     for name, expected in {
@@ -168,31 +163,29 @@ def test_default_policy_allows_what_the_app_needs_and_nothing_inline():
 
 
 def test_policy_can_be_switched_off_or_replaced(settings):
-    off = Settings.from_env({**_env(settings), "STOWLY_CSP": "off"}, dev=False)
+    off = _with_env(settings, STOWLY_CSP="off")
     assert off.csp is None
     with TestClient(create_app(off)) as client:
         assert "content-security-policy" not in client.get("/").headers
 
-    own = Settings.from_env(
-        {**_env(settings), "STOWLY_CSP": "  default-src 'self';\n  img-src *  "}, dev=False
-    )
+    own = _with_env(settings, STOWLY_CSP="  default-src 'self';\n  img-src *  ")
     assert own.csp == "default-src 'self'; img-src *"
     with TestClient(create_app(own)) as client:
         assert client.get("/zonen").headers["content-security-policy"] == "default-src 'self'; img-src *"
 
     for unset in ({}, {"STOWLY_CSP": ""}, {"STOWLY_CSP": "   "}):
-        assert Settings.from_env({**_env(settings), **unset}, dev=False).csp == DEFAULT_CSP
+        assert _with_env(settings, **unset).csp == DEFAULT_CSP
     with pytest.raises(ValueError, match="STOWLY_CSP"):
-        Settings.from_env({**_env(settings), "STOWLY_CSP": "default-src 'self' ä"}, dev=False)
+        _with_env(settings, STOWLY_CSP="default-src 'self' ä")
 
 
-def _env(settings: Settings) -> dict[str, str]:
-    return {
-        "STOWLY_DATA_DIR": str(settings.data_dir),
-        "STOWLY_WEB_DIR": str(settings.web_dir),
-        "STOWLY_PASSWORD": "x",
-        "STOWLY_OFF_ENABLED": "0",
-    }
+def _with_env(settings: Settings, **env: str) -> Settings:
+    """Dieselben Ordner wie ``settings``, dazu ``env`` als Umgebung."""
+    return Settings.from_env(
+        {"STOWLY_PASSWORD": "x", "STOWLY_OFF_ENABLED": "0", **env},
+        data_dir=settings.data_dir,
+        web_dir=settings.web_dir,
+    )
 
 
 # --- /favicon.ico ------------------------------------------------------------------------

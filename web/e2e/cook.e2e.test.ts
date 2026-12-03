@@ -36,9 +36,9 @@ async function anthropic(): Promise<FakeAnthropic> {
   return fake;
 }
 
-/** Ein Server, der statt api.anthropic.com die Nachbildung fragt (nur mit `--dev` erlaubt). */
+/** Ein Server, der statt api.anthropic.com die Nachbildung fragt (`--anthropic-url`, nur mit `--dev` erlaubt). */
 async function server(fake: FakeAnthropic, options: ServerOptions = {}): Promise<ServerHandle> {
-  const handle = await startServer({ ...options, env: { STOWLY_ANTHROPIC_BASE_URL: fake.url, ...options.env } });
+  const handle = await startServer({ ...options, anthropicUrl: fake.url });
   servers.push(handle);
   return handle;
 }

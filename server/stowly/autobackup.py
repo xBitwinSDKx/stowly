@@ -325,7 +325,7 @@ def create(settings: Settings, now: datetime, setup: serverconfig.BackupSetup) -
     directory = setup.folder.path
     if not setup.keys:
         raise BackupError(FAILED)
-    # Den Ordner aus der Umgebung legt der Server nicht an (serverconfig.backup_folder).
+    # /backups legt der Server nie an, den Ordner im Datenordner schon vorher (serverconfig.backup_folder).
     if not directory.is_dir():
         raise BackupError(MISSING_DIR)
     if os.name == "posix" and not os.access(directory, os.W_OK | os.X_OK):

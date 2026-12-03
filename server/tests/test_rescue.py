@@ -96,7 +96,7 @@ def test_a_database_that_cannot_be_written(tmp_path):
 
 
 def test_the_page_names_cause_and_remedy(tmp_path):
-    settings = Settings.from_env({"STOWLY_DATA_DIR": str(blocked(tmp_path))}, dev=False)
+    settings = Settings.from_env({}, data_dir=blocked(tmp_path))
     page = rescue.page(settings, "Kaputt <script>alert(1)</script>")
     assert "Kaputt &lt;script&gt;" in page and "<script>" not in page
     assert "Jeder" in page and "Lesen/Schreiben" in page
@@ -109,7 +109,7 @@ def test_the_page_names_cause_and_remedy(tmp_path):
 
 def test_the_rescue_server_answers_and_ends_once_the_folder_is_writable(tmp_path):
     folder = blocked(tmp_path)
-    settings = dataclasses.replace(Settings.from_env({"STOWLY_DATA_DIR": str(folder)}, dev=False), port=0)
+    settings = dataclasses.replace(Settings.from_env({}, data_dir=folder), port=0)
     problem = rescue.data_dir_problem(folder)
     assert problem is not None
     server = rescue.RescueServer(settings, problem, interval_s=0.1)
@@ -142,7 +142,6 @@ def test_the_rescue_server_answers_and_ends_once_the_folder_is_writable(tmp_path
 
 
 def test_main_shows_the_help_page_instead_of_starting(tmp_path, monkeypatch):
-    monkeypatch.setenv("STOWLY_DATA_DIR", str(blocked(tmp_path)))
     monkeypatch.setattr(entry, "configure_logging", lambda level: None)  # das Logging der Tests bleibt
 
     def never(*_args, **_kwargs):
@@ -151,5 +150,5 @@ def test_main_shows_the_help_page_instead_of_starting(tmp_path, monkeypatch):
     seen: list[str] = []
     monkeypatch.setattr(entry, "create_app", never)
     monkeypatch.setattr(rescue, "run", lambda settings, problem: seen.append(problem) or 3)
-    assert entry.main([]) == 3
+    assert entry.main(["--data-dir", str(blocked(tmp_path))]) == 3
     assert len(seen) == 1 and "lässt sich nicht anlegen" in seen[0]

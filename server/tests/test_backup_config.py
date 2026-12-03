@@ -1,7 +1,7 @@
 """Sicherung aus der App (docs/plan-einrichtung-b.md, Abschnitt 1; docs/integrationen.md, Abschnitte 3 und 12).
 
-Schlüssel, Uhrzeit und Schalter kommen aus der Umgebung oder der App, der Ordner aus ``STOWLY_BACKUP_DIR``,
-einem eingebundenen ``/backups`` oder dem Datenordner. Der Zeitplan liest das bei jedem Takt; eine Änderung
+Schlüssel, Uhrzeit und Schalter kommen aus der Umgebung oder der App, der Ordner aus einem eingebundenen
+``/backups`` oder dem Datenordner. Der Zeitplan liest das bei jedem Takt; eine Änderung
 weckt ihn. „Jetzt sichern" legt dieselbe Sicherung in den Ordner, herunterladen lassen sich nur eigene
 Dateien. Die Schlüsselpaare stammen aus ``docs/vectors.json`` (pyrage).
 """
@@ -20,7 +20,7 @@ from pathlib import Path
 import pyrage
 import pytest
 from fastapi.testclient import TestClient
-from support import TEST_PASSWORD, Device, events_of
+from support import TEST_PASSWORD, Device, events_of, mount_backups
 
 from stowly import autobackup, db, scheduler, serverconfig
 from stowly.api import backup as backup_api
@@ -219,12 +219,11 @@ def test_time_and_switch_from_the_app(bench, settings, pairs):
         assert patch(client, device, **body).status_code == 422, body
 
 
-def test_the_environment_goes_first(settings, pairs, tmp_path):
+def test_the_environment_goes_first(settings, pairs, tmp_path, monkeypatch):
     folder = tmp_path / "eigener-ordner"
     folder.mkdir()
-    fixed = dataclasses.replace(
-        settings, backup_recipients=(pairs[0]["public"],), backup_time="02:15", backup_dir=folder
-    )
+    mount_backups(monkeypatch, folder)
+    fixed = dataclasses.replace(settings, backup_recipients=(pairs[0]["public"],), backup_time="02:15")
     with server(fixed) as client:
         device = Device(client, "Handy")
         # Was in der App steht, zählt nicht, solange die Umgebung etwas sagt.
@@ -258,7 +257,7 @@ def test_the_environment_goes_first(settings, pairs, tmp_path):
             "time": "02:15",
             "time_source": "env",
             "folder": str(folder),
-            "folder_source": "env",
+            "folder_source": "mounted",
             "folder_problem": None,
             "folder_hint": None,
         }
@@ -448,10 +447,16 @@ def test_a_mounted_folder_that_uid_10001_cannot_write_falls_back(settings, tmp_p
         mounted.chmod(0o700)
 
 
-def test_the_folder_from_the_environment_is_never_created(settings, tmp_path):
+def test_the_mounted_folder_is_never_created(settings, tmp_path, monkeypatch):
+    """Fehlt ``/backups`` trotz Eintrag in ``mountinfo``, legt Stowly ihn auch vor einem Lauf nicht an: Er
+    läge sonst im Container statt auf dem Laufwerk. Die Sicherung geht in den Datenordner."""
+    settings.data_dir.mkdir(parents=True)
     missing = tmp_path / "fehlt"
-    folder = serverconfig.backup_folder(dataclasses.replace(settings, backup_dir=missing), create=True)
-    assert (folder.source, folder.problem) == ("env", serverconfig.BACKUP_MISSING_DIR)
+    monkeypatch.setattr(serverconfig, "MOUNTED_BACKUPS", missing)
+    monkeypatch.setattr(serverconfig, "MOUNTINFO", mountinfo(tmp_path, missing.as_posix()))
+    folder = serverconfig.backup_folder(settings, create=True)
+    assert (folder.path, folder.source, folder.problem) == (settings.data_dir / "backups", "data", None)
+    assert folder.path.is_dir()
     assert not missing.exists()
 
 
@@ -469,21 +474,28 @@ def test_the_data_folder_is_created_on_first_use_only(settings, pairs):
 
 
 @pytest.mark.skipif(not POSIX or ROOT, reason="Rechte eines Ordners gibt es so nur unter POSIX, ohne root")
-def test_a_folder_from_the_environment_that_is_not_writable(settings, pairs, tmp_path):
+def test_a_mounted_folder_that_is_not_writable_is_named_and_left_alone(
+    settings, pairs, tmp_path, monkeypatch
+):
+    """Die App nennt den Grund (``folder_hint``), und „Jetzt sichern" schreibt in den Datenordner."""
     folder = tmp_path / "nur-lesen"
     folder.mkdir()
     folder.chmod(0o500)
     try:
-        fixed = dataclasses.replace(settings, backup_dir=folder)
-        with server(fixed) as client:
+        mount_backups(monkeypatch, folder)
+        monkeypatch.setattr(serverconfig, "_warned", set())
+        with server(settings) as client:
             device = Device(client, "Handy")
             patch(client, device, backup_recipients=[pairs[0]["public"]])
-            assert read(client, device)["folder_problem"] == serverconfig.BACKUP_NOT_WRITABLE
-            response = client.post("/api/backup/run", headers=device.headers)
-            assert (response.status_code, response.json()["error"]["message"]) == (
-                503,
-                serverconfig.BACKUP_NOT_WRITABLE,
+            backup = read(client, device)
+            assert (backup["folder_source"], backup["folder_problem"]) == ("data", None)
+            assert backup["folder_hint"] == serverconfig.BACKUP_MOUNTED_UNUSABLE.format(
+                folder=folder.as_posix(), problem=serverconfig.BACKUP_NOT_WRITABLE
             )
+            response = client.post("/api/backup/run", headers=device.headers)
+            assert response.status_code == 200, response.text
+            assert (settings.data_dir / "backups" / response.json()["name"]).is_file()
+            assert list(folder.iterdir()) == []
     finally:
         folder.chmod(0o700)
 
@@ -586,16 +598,16 @@ def test_backup_now_writes_the_same_backup_and_counts_for_the_day(bench, setting
     assert (status["last_file"], status["last_size"]) == (path.name, body["size"])
 
 
-def test_backup_now_needs_a_key_and_a_folder(bench, settings, pairs, tmp_path):
+def test_backup_now_needs_a_key_and_a_folder(bench, settings, pairs):
     client, device = bench
     response = client.post("/api/backup/run", headers=device.headers)
     assert (response.status_code, response.json()["error"]) == (
         503,
         {"code": "not_configured", "message": NO_KEY, "details": None},
     )
-    missing = dataclasses.replace(
-        settings, backup_dir=tmp_path / "fehlt", backup_recipients=(pairs[0]["public"],)
-    )
+    # Der Ordner im Datenordner lässt sich nicht anlegen: Dort liegt schon eine Datei.
+    (settings.data_dir / "backups").write_bytes(b"")
+    missing = dataclasses.replace(settings, backup_recipients=(pairs[0]["public"],))
     with server(missing) as other:
         phone = Device(other, "Handy")
         response = other.post("/api/backup/run", headers=phone.headers)

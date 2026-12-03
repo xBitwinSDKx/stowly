@@ -199,7 +199,7 @@ def report_configuration(settings: Settings) -> None:
         log.warning("KI-Vorschläge: %s", ai.problem)
     if settings.anthropic_base_url is not None:
         log.warning(
-            "KI-Vorschläge gehen an %s statt an Anthropic (STOWLY_ANTHROPIC_BASE_URL, nur zum Entwickeln).",
+            "KI-Vorschläge gehen an %s statt an Anthropic (--anthropic-url, nur zum Entwickeln).",
             settings.anthropic_base_url,
         )
     if repo is not None:

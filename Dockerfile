@@ -20,7 +20,7 @@ RUN npm run build
 
 # ---------------------------------------------------------------- Paket für den Raspberry Pi
 # pi/ und der Druckdienst aus print/ als immer gleiches tar.gz (server/stowly/pi_bundle.py, nur
-# Standardbibliothek, ohne installiertes Stowly). Der Server liefert es aus STOWLY_PI_BUNDLE aus
+# Standardbibliothek, ohne installiertes Stowly). Der Server liefert es aus /app/pi-bundle.tar.gz aus
 # (docs/sync-protokoll.md, 11.8).
 FROM python:3.12-slim AS pi-bundle
 
@@ -31,12 +31,11 @@ COPY server/stowly/pi_bundle.py /build/pi_bundle.py
 RUN python -I /build/pi_bundle.py /src /out/pi-bundle.tar.gz
 
 # ---------------------------------------------------------------- Server
+# Das Image setzt keine Umgebungsvariable, es hat keine ENV-Zeile: Adresse, Ports und Ordner stehen im
+# Code (server/stowly/config.py), und ein Container zeigt unter „Umgebung" nur, was das Basis-Image
+# mitbringt. Was allein der Bau braucht, ist ein ARG: Es gilt für die RUN-Zeilen nach ihm in dieser Stufe
+# und steht in keinem Container.
 FROM python:3.12-slim
-
-ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # Für den Druck: die Schriften der Etiketten als Rückfall (DejaVu; der Druckdienst bringt sie in
 # seinem Paket selbst mit, docs/etiketten.md 3.4) und libusb für einen Brother-Drucker am USB
@@ -58,7 +57,10 @@ RUN apt-get update \
 # Installiert wird nach site-packages; die Quellen bleiben nicht im Image. Seit Stufe 2 sind darunter
 # cryptography mit cffi (Web-Push, seit 0.3.0 auch die CA), pyrage (Sicherungen im Format age) und
 # tzdata (Zeitzonen, denn das schlanke Image bringt keine eigenen mit): alle als fertige Wheels, ohne
-# Compiler im Image.
+# Compiler im Image. Die beiden Schalter für pip gelten nur für diesen Bau: kein Zwischenspeicher im
+# Image, keine Frage nach einer neueren Version von pip.
+ARG PIP_NO_CACHE_DIR=1
+ARG PIP_DISABLE_PIP_VERSION_CHECK=1
 ARG STOWLY_BROTHER=1
 COPY print/ /src/print/
 COPY server/ /src/server/
@@ -71,46 +73,36 @@ RUN pip install --no-deps --require-hashes --only-binary=:all: -r /src/server/re
     && pip check \
     && rm -rf /src
 
+# Die gebaute Web-App und das Paket für den Raspberry Pi, genau dort, wo der Server sie sucht: /app/web
+# und /app/pi-bundle.tar.gz stehen fest im Code.
 WORKDIR /app
 COPY --from=web /src/web/dist ./web
 COPY --from=pi-bundle /out/pi-bundle.tar.gz ./pi-bundle.tar.gz
 
 # Eigener Benutzer ohne Rechte; Datenbank, Auftragsspeicher, Etikett-Bilder und die CA liegen im
 # Volume /data (/data/stowly.sqlite3, /data/print/, /data/tls/). Den Ordner der automatischen
-# Sicherungen (/backups) legt das Image absichtlich nicht an, und es setzt auch kein STOWLY_BACKUP_DIR
-# (DSM übernähme die Variable sonst als „Umgebung" und sperrte den Ordner in der App): Bindet
-# docker-compose.yml oder DSM dort einen Ordner ein, den uid 10001 beschreiben darf, gehen die
-# Sicherungen dorthin; sonst nach /data/backups im Volume, nie in den Container selbst
-# (docs/plan-einrichtung-b.md, Abschnitt 1). Ein Ordner, den DSM über die Oberfläche anlegt, ist für
-# uid 10001 beschreibbar (docs/plan-einrichtung.md, Abschnitt 5).
+# Sicherungen (/backups) legt das Image absichtlich nicht an: Bindet docker-compose.yml oder DSM dort
+# einen Ordner ein, den uid 10001 beschreiben darf, gehen die Sicherungen dorthin; sonst nach
+# /data/backups im Volume, nie in den Container selbst (docs/plan-einrichtung-b.md, Abschnitt 1). Ein
+# Ordner, den DSM über die Oberfläche anlegt, ist für uid 10001 beschreibbar (docs/plan-einrichtung.md,
+# Abschnitt 5).
 RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin stowly \
     && mkdir -p /data \
     && chown stowly:stowly /data
 USER stowly
 
-# Woher das Image stammt (ohne Tag), unter welchem Tag es erscheint (bei einer Vorabversion etwa
-# 0.3.1-rc.1, obwohl sich der Server als 0.3.1 meldet) und das Repository der Releases für den Schalter
-# „Nach Updates suchen" in der App. Das veröffentlichte Image setzt alle drei
-# (.github/workflows/release.yml); bei einem eigenen Bau bleiben sie leer, und leer heißt: nicht gesetzt.
-ARG STOWLY_IMAGE_REF=""
-ARG STOWLY_IMAGE_TAG=""
-ARG STOWLY_UPDATE_REPO_DEFAULT=""
-
-ENV STOWLY_HOST=0.0.0.0 \
-    STOWLY_PORT=8010 \
-    STOWLY_HTTPS_PORT=8443 \
-    STOWLY_DATA_DIR=/data \
-    STOWLY_WEB_DIR=/app/web \
-    STOWLY_PI_BUNDLE=/app/pi-bundle.tar.gz \
-    STOWLY_IMAGE_REF=${STOWLY_IMAGE_REF} \
-    STOWLY_IMAGE_TAG=${STOWLY_IMAGE_TAG} \
-    STOWLY_UPDATE_REPO_DEFAULT=${STOWLY_UPDATE_REPO_DEFAULT}
+# Fehlt der Installation etwas, etwa die Web-App oder das Paket für den Raspberry Pi, bricht der Bau hier
+# ab (Exit-Code 3), statt ein Image zu liefern, das nicht startet: dieselbe Prüfung wie bei jedem Start,
+# als der Benutzer, unter dem der Server läuft. Sie startet nichts und braucht keinen Datenordner.
+RUN python -m stowly --check
 
 VOLUME ["/data"]
 EXPOSE 8010 8443
 
-# Fragt denselben Endpunkt ab wie die App (docs/sync-protokoll.md, 9.5), über HTTP.
+# Die Probe (server/stowly/healthcheck.py) fragt denselben Endpunkt ab wie die App (docs/sync-protokoll.md,
+# 9.5), über HTTP auf Port 8010 und über die eigene Netzadresse des Containers, ohne Netz über 127.0.0.1.
+# Ein Server, der nur an 127.0.0.1 lauscht, wird so nicht healthy.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % os.environ.get('STOWLY_PORT', '8010'), timeout=3)"]
+    CMD ["python", "-m", "stowly.healthcheck"]
 
 CMD ["python", "-m", "stowly"]

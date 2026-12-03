@@ -365,7 +365,7 @@ def test_without_a_valid_token_401(scanner):
 
 
 def test_the_address_of_open_food_facts_is_fixed(scanner):
-    """Gefragt wird nur die feste Adresse von Open Food Facts (``STOWLY_OFF_URL``), nie eine aus der Anfrage."""
+    """Gefragt wird nur die feste Adresse von Open Food Facts (``config.OFF_URL``), nie eine aus der Anfrage."""
     scanner.service.products[EAN_A] = found(product_name="Reis")
     response = scanner.client.post(
         f"/api/lookup/{EAN_A}/refresh?wait=8&url=https://fremd.example",

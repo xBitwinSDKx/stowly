@@ -579,14 +579,14 @@ def test_the_environment_is_adopted_only_when_it_changes(settings):
 
 
 def test_the_development_fallback_is_never_stored(tmp_path):
-    dev = Settings.from_env({"STOWLY_DATA_DIR": str(tmp_path / "data")}, dev=True)
+    dev = Settings.from_env({}, dev=True, data_dir=tmp_path / "data")
     assert dev.password_fallback is True
     with TestClient(create_app(dev)) as client:
         assert login(client, password="stowly").status_code == 200
     assert stored_hash(dev) is None
     assert server_events(dev) == []
     # Ohne Entwicklungsmodus ist der Server danach offen für das erste Passwort.
-    plain = Settings.from_env({"STOWLY_DATA_DIR": str(tmp_path / "data")}, dev=False)
+    plain = Settings.from_env({}, data_dir=tmp_path / "data")
     with TestClient(create_app(plain)) as client:
         assert client.get("/api/health").json()["configured"] is False
         assert login(client, password="stowly").status_code == 503

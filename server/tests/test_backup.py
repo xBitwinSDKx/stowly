@@ -86,9 +86,8 @@ def test_a_raw_copy_needs_a_new_dataset_id_and_there_is_a_command_for_it(
         leftover.unlink(missing_ok=True)
     shutil.copyfile(snapshot, database)
 
-    monkeypatch.setenv("STOWLY_DATA_DIR", str(settings.data_dir))
     monkeypatch.setenv("STOWLY_OFF_ENABLED", "0")
-    assert main(["--new-dataset"]) == 0
+    assert main(["--data-dir", str(settings.data_dir), "--new-dataset"]) == 0
     assert "Neue Kennung des Datenbestands" in capsys.readouterr().out
 
     with TestClient(create_app(settings)) as client:
@@ -99,8 +98,7 @@ def test_a_raw_copy_needs_a_new_dataset_id_and_there_is_a_command_for_it(
         assert later not in device.packages and len(device.packages) == 1
 
 
-def test_new_dataset_refuses_to_create_a_database(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("STOWLY_DATA_DIR", str(tmp_path / "leer"))
-    assert main(["--new-dataset"]) == 1
+def test_new_dataset_refuses_to_create_a_database(tmp_path, capsys):
+    assert main(["--data-dir", str(tmp_path / "leer"), "--new-dataset"]) == 1
     assert not (tmp_path / "leer").exists()
     assert "gibt es nicht" in capsys.readouterr().err

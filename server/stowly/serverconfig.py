@@ -8,12 +8,12 @@ Abschnitt 12; docs/sync-protokoll.md, 11.6 und 11.7).
   ``PATCH`` antwortet dann mit 409.
 
   - Push-Kontakt: ``STOWLY_PUSH_CONTACT``, sonst der Kontakt aus der App, sonst keiner.
-  - Updates: ``STOWLY_UPDATE_REPO`` (immer an), sonst der Schalter in der App mit dem Repository aus
-    ``STOWLY_UPDATE_REPO_DEFAULT``, sonst aus.
+  - Updates: ``STOWLY_UPDATE_REPO`` (immer an), sonst der Schalter in der App mit dem Repository der
+    Releases (``config.UPDATE_REPO``), sonst aus.
   - Sicherung (``backup_setup``, docs/plan-einrichtung-b.md, Abschnitt 1): Schlüssel aus
     ``STOWLY_BACKUP_RECIPIENTS`` vor der Liste aus der App; Uhrzeit ``STOWLY_BACKUP_TIME``, sonst App,
-    sonst 03:30; fest an mit Schlüsseln aus der Umgebung, sonst der Schalter (Vorgabe an); Ordner
-    ``STOWLY_BACKUP_DIR``, sonst ``/backups`` als eigener, beschreibbarer Ordner, sonst ``/data/backups``.
+    sonst 03:30; fest an mit Schlüsseln aus der Umgebung, sonst der Schalter (Vorgabe an). Den Ordner wählt
+    der Server selbst: ``/backups`` als eigener, beschreibbarer Ordner, sonst ``/data/backups``.
 * **Ohne Neustart:** Wer einen Wert braucht (Versand von Push, Tagesnachricht, Abfrage bei GitHub,
   Sicherung), liest ihn erst beim Einsatz hier.
 
@@ -33,7 +33,7 @@ from typing import Any
 import pyrage
 
 from stowly import db, events, safefile
-from stowly.config import Settings, push_contact_valid
+from stowly.config import UPDATE_REPO, Settings, push_contact_valid
 from stowly.contract.api import (
     BACKUP_TIME_DEFAULT,
     BackupFolderSource,
@@ -68,7 +68,6 @@ PUSH_FROM_ENVIRONMENT = "Der Kontakt für die Push-Dienste steht in der Umgebung
 UPDATES_FROM_ENVIRONMENT = (
     "Updates sind über STOWLY_UPDATE_REPO fest eingeschaltet; das lässt sich nur dort ändern."
 )
-UPDATES_UNAVAILABLE = "Dieses Image kennt kein Repository für Updates (STOWLY_UPDATE_REPO_DEFAULT); der Schalter wirkt hier nicht."
 INVALID_CONTACT = "Erwartet ist eine E-Mail-Adresse (mailto:) oder eine https-Adresse."
 BACKUP_RECIPIENTS_FROM_ENVIRONMENT = (
     "Die öffentlichen Schlüssel der Sicherung stehen in der Umgebung (STOWLY_BACKUP_RECIPIENTS) und lassen "
@@ -177,12 +176,11 @@ def _update(settings: Settings, con: sqlite3.Connection) -> dict[str, Any]:
     if settings.update_repo is not None:
         return {"enabled": True, "repo": settings.update_repo, "source": ConfigSource.ENV, "available": False}
     switch = get(con, UPDATE_ENABLED)
-    available = settings.update_repo_default is not None
     return {
-        "enabled": switch is True and available,
-        "repo": settings.update_repo_default,
+        "enabled": switch is True,
+        "repo": UPDATE_REPO,
         "source": ConfigSource.APP if isinstance(switch, bool) else ConfigSource.DEFAULT,
-        "available": available,
+        "available": True,
     }
 
 
@@ -190,9 +188,7 @@ def update_repo(settings: Settings, con: sqlite3.Connection) -> str | None:
     """Das wirksame Repository der Releases; ``None`` = Updates sind aus."""
     if settings.update_repo is not None:
         return settings.update_repo
-    if settings.update_repo_default is not None and get(con, UPDATE_ENABLED) is True:
-        return settings.update_repo_default
-    return None
+    return UPDATE_REPO if get(con, UPDATE_ENABLED) is True else None
 
 
 # --- Sicherung (docs/plan-einrichtung-b.md, Abschnitt 1) ---------------------------------------
@@ -244,8 +240,8 @@ class BackupSetup:
     time: str
     time_source: ConfigSource
     folder: BackupFolder
-    # Etwas ist eingestellt (Ordner oder Uhrzeit aus der Umgebung, Schalter oder Uhrzeit aus der App):
-    # Dann nennt ``problem`` auch einen fehlenden Schlüssel.
+    # Etwas ist eingestellt (Uhrzeit aus der Umgebung, Schalter oder Uhrzeit aus der App): Dann nennt
+    # ``problem`` auch einen fehlenden Schlüssel.
     mentioned: bool
 
     @property
@@ -318,15 +314,13 @@ def _warn_once(message: str) -> None:
 
 
 def backup_folder(settings: Settings, *, create: bool = False) -> BackupFolder:
-    """Der Ordner der Sicherungen: ``STOWLY_BACKUP_DIR``; sonst ``/backups``, wenn er in ``mountinfo`` als
-    Einhängepunkt steht und beschreibbar ist; sonst ``<data>/backups``.
+    """Der Ordner der Sicherungen: ``/backups``, wenn er in ``mountinfo`` als Einhängepunkt steht und
+    beschreibbar ist; sonst ``<data>/backups``.
 
-    Den Ordner aus der Umgebung legt Stowly nie an (er läge sonst womöglich im Container statt auf dem
-    Laufwerk), den im Datenordner schon (0700), aber erst mit ``create`` (vor einem Lauf); bis dahin gilt
-    er als brauchbar, denn der Datenordner ist beschreibbar.
+    ``/backups`` legt Stowly nie an (der Ordner läge sonst im Container statt auf dem Laufwerk), den im
+    Datenordner schon (0700), aber erst mit ``create`` (vor einem Lauf); bis dahin gilt er als brauchbar,
+    denn der Datenordner ist beschreibbar.
     """
-    if settings.backup_dir is not None:
-        return BackupFolder(settings.backup_dir, BackupFolderSource.ENV, folder_problem(settings.backup_dir))
     mounted = MOUNTED_BACKUPS
     hint = None
     if mounted.as_posix() in mount_points(MOUNTINFO):
@@ -392,9 +386,7 @@ def backup_setup(settings: Settings, con: sqlite3.Connection, *, create_folder: 
         time=time,
         time_source=time_source,
         folder=backup_folder(settings, create=create_folder),
-        mentioned=settings.backup_dir is not None
-        or settings.backup_time is not None
-        or ConfigSource.APP in (enabled_source, time_source),
+        mentioned=settings.backup_time is not None or ConfigSource.APP in (enabled_source, time_source),
     )
 
 
@@ -449,8 +441,8 @@ def change(
 ) -> list[str]:
     """Übernimmt die vorhandenen Felder und liefert die Schlüssel, die sich wirklich geändert haben.
 
-    ``ApiError`` 409, wenn ein Feld aus der Umgebung kommt oder das Image kein Repository für den Schalter
-    kennt; 422, wenn der Kontakt oder ein Schlüssel der Sicherung nicht taugt. Dann ändert sich nichts.
+    ``ApiError`` 409, wenn ein Feld aus der Umgebung kommt; 422, wenn der Kontakt oder ein Schlüssel der
+    Sicherung nicht taugt. Dann ändert sich nichts.
 
     Kommt mit ``backup_recipients`` ein öffentlicher Schlüssel hinzu, braucht es das Haushalts-Passwort
     (``current_password``): Wer einen Schlüssel hinzufügt, kann jede künftige Sicherung lesen, samt
@@ -461,11 +453,8 @@ def change(
     fields = changes.model_fields_set
     if PUSH_CONTACT in fields and settings.push_contact is not None:
         raise ApiError(409, ErrorCode.CONFLICT, PUSH_FROM_ENVIRONMENT)
-    if UPDATE_ENABLED in fields:
-        if settings.update_repo is not None:
-            raise ApiError(409, ErrorCode.CONFLICT, UPDATES_FROM_ENVIRONMENT)
-        if settings.update_repo_default is None:
-            raise ApiError(409, ErrorCode.CONFLICT, UPDATES_UNAVAILABLE)
+    if UPDATE_ENABLED in fields and settings.update_repo is not None:
+        raise ApiError(409, ErrorCode.CONFLICT, UPDATES_FROM_ENVIRONMENT)
     if BACKUP_RECIPIENTS in fields and settings.backup_recipients:
         raise ApiError(409, ErrorCode.CONFLICT, BACKUP_RECIPIENTS_FROM_ENVIRONMENT)
     if BACKUP_ENABLED in fields and settings.backup_recipients:

@@ -472,7 +472,7 @@ def status(settings: Settings, con: sqlite3.Connection, now: datetime) -> dict[s
         "updater_seen_at": None if seen is None else format_timestamp(seen),
         "updater_kind": None if seen is None else _updater_kind(files.updater),
         "updater_version": _updater_version(files.updater),
-        "updater_command": updater_command(settings),
+        "updater_command": updater_command(),
         **update_state(files, now, updater_ready=ready),
     }
 

@@ -142,7 +142,7 @@ async def refresh_lookup(
     else:
         worker: off.OffWorker | None = request.app.state.off_worker
         if worker is not None:
-            # Fragt nur der Ablauf selbst, an die feste Adresse von Open Food Facts (STOWLY_OFF_URL).
+            # Fragt nur der Ablauf selbst, an die feste Adresse von Open Food Facts (config.OFF_URL).
             answer = await worker.refresh(barcode, wait)
         else:
             # Der Ablauf läuft nicht (mehr): nicht neu gefragt, der gespeicherte Stand.

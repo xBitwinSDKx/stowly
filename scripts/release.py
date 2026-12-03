@@ -2,7 +2,8 @@
 
     python scripts/release.py 0.3.0           Nummer überall setzen (CHANGELOG.md braucht "## 0.3.0"),
                                               danach die Vertragsdateien neu erzeugen (docs/openapi.json)
-    python scripts/release.py --check 0.3.0   prüfen, dass überall 0.3.0 steht (für GitHub Actions)
+    python scripts/release.py --check 0.3.0   prüfen, dass überall 0.3.0 steht (für GitHub Actions; dort
+                                              auch, dass UPDATE_REPO das Repository des Laufs ist)
     python scripts/release.py --notes 0.3.0   den Abschnitt "## 0.3.0" aus CHANGELOG.md ausgeben
 
 Die Nummer steht an sechs Stellen: server/stowly/__init__.py, print/stowly_print/__init__.py (der Pi
@@ -13,14 +14,18 @@ Vorabversion derselben Nummer. Nur Standardbibliothek.
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+$")
 CHANGELOG = ROOT / "CHANGELOG.md"
+# Wo der Server nach neuen Versionen fragt, steht fest im Code (UPDATE_REPO), nicht im Image.
+CONFIG = ROOT / "server" / "stowly" / "config.py"
 INIT = ROOT / "server" / "stowly" / "__init__.py"
 PRINT_INIT = ROOT / "print" / "stowly_print" / "__init__.py"
 INITS = (INIT, PRINT_INIT)
@@ -32,6 +37,7 @@ _INIT_LINE = re.compile(r'^__version__ = "([^"]*)"$', re.MULTILINE)
 _PYPROJECT_LINE = re.compile(r'^version = "([^"]*)"$', re.MULTILINE)
 _JSON_LINE = re.compile(r'^(  "version": ")([^"]*)(",?)$', re.MULTILINE)
 _LOCK_ROOT = re.compile(r'^(    "": \{\n(?:      .*\n)*?      "version": ")([^"]*)(",?)$', re.MULTILINE)
+_UPDATE_REPO_LINE = re.compile(r'^UPDATE_REPO = "([^"]*)"$', re.MULTILINE)
 
 
 def _read(path: Path) -> str:
@@ -70,6 +76,33 @@ def notes(version: str) -> str | None:
                     break
                 body.append(following)
             return "\n".join(body).strip() + "\n"
+    return None
+
+
+def update_repo_problem(env: Mapping[str, str] | None = None) -> str | None:
+    """Fragt der Server dort nach neuen Versionen, wo dieses Release entsteht? ``UPDATE_REPO`` in
+    server/stowly/config.py muss das Repository sein, in dem GitHub Actions läuft (``GITHUB_REPOSITORY``,
+    ohne ``env`` aus der Umgebung des Prozesses). Groß- und Kleinschreibung zählen dabei nicht, wie bei
+    GitHub. Außerhalb von GitHub Actions gibt es nichts zu vergleichen.
+
+    Liefert die Meldung für den Betreiber, sonst ``None``. Sie nennt beide nur beim Namen.
+    """
+    env = os.environ if env is None else env
+    if env.get("GITHUB_ACTIONS") != "true":
+        return None
+    place = CONFIG.relative_to(ROOT).as_posix()
+    match = _UPDATE_REPO_LINE.search(_read(CONFIG))
+    if match is None:
+        return f'{place}: Zeile UPDATE_REPO = "…" nicht gefunden.'
+    repository = env.get("GITHUB_REPOSITORY", "").strip()
+    if not repository:
+        return "GITHUB_REPOSITORY ist nicht gesetzt; UPDATE_REPO lässt sich nicht prüfen."
+    if match.group(1).strip().casefold() != repository.casefold():
+        return (
+            f"{place}: UPDATE_REPO nennt ein anderes Repository als GITHUB_REPOSITORY. Ein Server aus diesem "
+            "Release fragte dort nach neuen Versionen und nicht hier. UPDATE_REPO auf dieses Repository setzen "
+            "(Besitzer/Name)."
+        )
     return None
 
 
@@ -122,7 +155,11 @@ def main(argv: list[str] | None = None) -> int:
         wrong = {place: number for place, number in found().items() if number != version}
         for place, number in wrong.items():
             print(f"{place}: {number} statt {version}", file=sys.stderr)
-        return 1 if wrong else 0
+        problem = update_repo_problem()
+        if problem is not None:
+            # Das gibt es nur in GitHub Actions: als Annotation am Lauf, die GitHub auch ohne Anmeldung zeigt.
+            print(f"::error title=Release::{problem}", flush=True)
+        return 1 if wrong or problem is not None else 0
 
     set_version(version)
     for place, number in found().items():

@@ -19,9 +19,9 @@ from pathlib import Path
 import pyrage
 import pytest
 from fastapi.testclient import TestClient
-from support import TEST_PASSWORD, Device
+from support import TEST_PASSWORD, Device, mount_backups
 
-from stowly import autobackup, db, scheduler
+from stowly import autobackup, db, scheduler, serverconfig
 from stowly.app import create_app
 from stowly.config import Settings
 from stowly.contract import ids
@@ -48,18 +48,25 @@ def folder(tmp_path) -> Path:
 
 
 @pytest.fixture
-def backup_settings(tmp_path, web_dir, folder, identities) -> Settings:
+def backup_settings(tmp_path, web_dir, folder, identities, monkeypatch) -> Settings:
+    """Sicherung mit zwei Schlüsseln aus der Umgebung; ``folder`` ist als ``/backups`` eingebunden."""
+    mount_backups(monkeypatch, folder)
     return Settings.from_env(
         {
-            "STOWLY_DATA_DIR": str(tmp_path / "data"),
-            "STOWLY_WEB_DIR": str(web_dir),
             "STOWLY_PASSWORD": TEST_PASSWORD,
             "STOWLY_OFF_ENABLED": "0",
-            "STOWLY_BACKUP_DIR": str(folder),
             "STOWLY_BACKUP_RECIPIENTS": ",".join(str(identity.to_public()) for identity in identities),
         },
-        dev=False,
+        data_dir=tmp_path / "data",
+        web_dir=web_dir,
     )
+
+
+@pytest.fixture
+def data_backups(backup_settings, tmp_path, monkeypatch) -> Path:
+    """Kein eingebundener Ordner: Die Sicherungen gehen in den Datenordner. Liefert den Ordner dort."""
+    monkeypatch.setattr(serverconfig, "MOUNTINFO", tmp_path / "keine-mountinfo")
+    return backup_settings.data_dir / "backups"
 
 
 @pytest.fixture
@@ -220,11 +227,19 @@ def test_leftover_temporary_files_of_our_own_are_swept_first(backup_settings, ho
     assert all(path.exists() for path in foreign)
 
 
-def test_a_missing_folder_is_reported_and_never_created(backup_settings, household, folder):
-    folder.rmdir()
+def test_a_folder_that_cannot_be_created_is_reported(backup_settings, household, data_backups):
+    data_backups.write_bytes(b"im Weg")  # wo der Ordner hingehört, liegt eine Datei
     assert autobackup.run_backup(backup_settings, utc(2026, 11, 14, 2, 30)) is False
-    assert not folder.exists()
+    assert data_backups.read_bytes() == b"im Weg"
     assert job_run(backup_settings).last_error == "Der Ordner für Sicherungen fehlt."
+
+
+def test_a_mounted_folder_that_is_gone_is_never_created(backup_settings, household, folder):
+    folder.rmdir()
+    assert autobackup.run_backup(backup_settings, utc(2026, 11, 14, 2, 30)) is True
+    assert not folder.exists()
+    # Die Sicherung liegt stattdessen im Datenordner.
+    assert names(backup_settings.data_dir / "backups") == {"stowly-2026-11-14-0330.sqlite3.gz.age"}
 
 
 def test_a_folder_that_is_not_writable_is_reported(backup_settings, household, folder, monkeypatch):
@@ -247,13 +262,16 @@ def test_a_folder_that_is_not_writable_is_reported(backup_settings, household, f
 @pytest.mark.skipif(
     sys.platform == "win32" or getattr(os, "geteuid", lambda: 0)() == 0, reason="nur POSIX ohne root"
 )
-def test_a_read_only_folder_on_posix(backup_settings, household, folder):
+def test_a_read_only_mounted_folder_on_posix(backup_settings, household, folder):
+    """Darf Stowly in den eingebundenen Ordner nicht schreiben, geht die Sicherung in den Datenordner."""
     folder.chmod(0o500)
     try:
-        assert autobackup.run_backup(backup_settings, utc(2026, 11, 14, 2, 30)) is False
+        assert autobackup.run_backup(backup_settings, utc(2026, 11, 14, 2, 30)) is True
     finally:
         folder.chmod(0o700)
-    assert job_run(backup_settings).last_error == autobackup.NOT_WRITABLE
+    assert names(folder) == set()
+    assert names(backup_settings.data_dir / "backups") == {"stowly-2026-11-14-0330.sqlite3.gz.age"}
+    assert job_run(backup_settings).last_error is None
 
 
 def test_a_broken_database_is_not_backed_up(backup_settings, household, folder, monkeypatch):
@@ -369,10 +387,10 @@ def test_rotation_only_after_a_successful_backup(backup_settings, household, fol
     def broken(*_args):
         raise pyrage.EncryptError("kaputt")
 
-    monkeypatch.setattr(autobackup.pyrage, "encrypt", broken)
-    assert autobackup.run_backup(backup_settings, utc(2026, 11, 14, 2, 30)) is False
+    with monkeypatch.context() as patch:  # nur das Verschlüsseln; ``folder`` bleibt als /backups eingebunden
+        patch.setattr(autobackup.pyrage, "encrypt", broken)
+        assert autobackup.run_backup(backup_settings, utc(2026, 11, 14, 2, 30)) is False
     assert names(folder) == before
-    monkeypatch.undo()
     assert autobackup.run_backup(backup_settings, utc(2026, 11, 14, 3, 30)) is True
     assert len(names(folder)) < len(before)
     assert "stowly-2026-11-14-0430.sqlite3.gz.age" in names(folder)
@@ -428,22 +446,22 @@ def test_the_backup_on_the_days_of_the_time_change(backup_settings, household, f
     assert "stowly-2026-10-25-0230.sqlite3.gz.age" in names(folder)
 
 
-def test_a_failed_backup_is_retried_an_hour_later(backup_settings, household, folder):
+def test_a_failed_backup_is_retried_an_hour_later(backup_settings, household, data_backups):
     clock = FakeClock(utc(2026, 11, 14, 2, 30))
     jobs = scheduler.Scheduler(
         backup_settings.database_path, [autobackup.BackupJob(backup_settings)], clock=clock
     )
-    folder.rmdir()
+    data_backups.write_bytes(b"im Weg")  # der Ordner lässt sich nicht anlegen
     assert asyncio.run(jobs.run_once()) == ["backup"]
     assert job_run(backup_settings).last_error == autobackup.MISSING_DIR
-    folder.mkdir()
+    data_backups.unlink()
     clock.value = utc(2026, 11, 14, 3, 29)
     assert asyncio.run(jobs.run_once()) == []
     clock.value = utc(2026, 11, 14, 3, 30)
     assert asyncio.run(jobs.run_once()) == ["backup"]
     run = job_run(backup_settings)
     assert (run.last_error, run.last_date) == (None, "2026-11-14")
-    assert names(folder) == {"stowly-2026-11-14-0430.sqlite3.gz.age"}
+    assert names(data_backups) == {"stowly-2026-11-14-0430.sqlite3.gz.age"}
     clock.value = utc(2026, 11, 14, 22, 0)
     assert asyncio.run(jobs.run_once()) == []
 
@@ -463,14 +481,13 @@ def test_after_an_outage_the_server_catches_up_at_start(backup_settings, househo
     assert status["last_ok_at"] == "2026-11-14T20:15:00.000Z"
 
 
-def test_the_backup_job_rests_without_keys_and_needs_no_folder_from_the_environment(backup_settings):
+def test_the_backup_job_rests_without_keys_and_needs_no_mounted_folder(backup_settings, data_backups):
     db.initialise(backup_settings.database_path)
     noon = utc(2026, 11, 14, 12, 0)
     no_keys = dataclasses.replace(backup_settings, backup_recipients=())
     assert not autobackup.BackupJob(no_keys).due(scheduler.JobRun("backup"), noon)
-    # Ohne STOWLY_BACKUP_DIR gehen die Sicherungen in den Datenordner (serverconfig.backup_folder).
-    no_dir = dataclasses.replace(backup_settings, backup_dir=None)
-    assert autobackup.BackupJob(no_dir).due(scheduler.JobRun("backup"), noon)
+    # Ohne eingebundenen Ordner gehen die Sicherungen in den Datenordner (serverconfig.backup_folder).
+    assert autobackup.BackupJob(backup_settings).due(scheduler.JobRun("backup"), noon)
 
 
 # --- Zustand für die App (3.6) -------------------------------------------------------------
@@ -481,12 +498,12 @@ def state_of(settings: Settings, run: scheduler.JobRun, now: datetime) -> dict:
     return autobackup.status(settings, run, now)
 
 
-def test_the_status_of_a_backup_that_is_not_set_up(backup_settings):
-    off = dataclasses.replace(backup_settings, backup_dir=None, backup_recipients=())
+def test_the_status_of_a_backup_that_is_not_set_up(backup_settings, data_backups):
+    off = dataclasses.replace(backup_settings, backup_recipients=())
     status = state_of(off, scheduler.JobRun("backup"), utc(2026, 11, 14, 12, 0))
     assert status == {
         "configured": False,
-        "folder": str(off.data_dir / "backups"),
+        "folder": str(data_backups),
         "files": [],
         "problem": None,
         "time": None,
@@ -499,7 +516,8 @@ def test_the_status_of_a_backup_that_is_not_set_up(backup_settings):
         "next_at": None,
         "warning": False,
     }
-    half = dataclasses.replace(backup_settings, backup_recipients=())
+    # Halb eingerichtet: eine Uhrzeit, aber kein Schlüssel.
+    half = dataclasses.replace(backup_settings, backup_recipients=(), backup_time="03:30")
     status = state_of(half, scheduler.JobRun("backup"), utc(2026, 11, 14, 12, 0))
     assert (status["configured"], status["problem"], status["time"], status["next_at"]) == (
         False,

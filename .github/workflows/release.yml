@@ -16,10 +16,10 @@
 # Kurzbeschreibung und Übersicht auf Docker Hub setzt dockerhub.yml aus docs/dockerhub.md; dafür braucht
 # der Token das Recht zum Ändern.
 #
-# Das Image bekommt per Build-Argument, woher es stammt (STOWLY_IMAGE_REF: Docker Hub, sonst ghcr.io),
-# sein Tag (STOWLY_IMAGE_TAG, bei einer Vorabversion etwa 0.3.1-rc.1; aus beidem entsteht der Befehl für
-# den Updater-Container) und das Repository für den Schalter „Nach Updates suchen"
-# (STOWLY_UPDATE_REPO_DEFAULT, dieses Repository).
+# Das einzige Build-Argument ist STOWLY_BROTHER=0. Woher ein Image stammt und unter welchem Tag es
+# erscheint, steht nicht in ihm: Der Befehl für den Updater-Container fragt Docker nach dem Image des
+# laufenden Containers (server/stowly/updater/command.py), und das Repository der Releases für den Schalter
+# „Nach Updates suchen" steht im Code (UPDATE_REPO in server/stowly/config.py).
 name: Release
 
 on:
@@ -114,9 +114,6 @@ jobs:
           platforms: linux/amd64
           build-args: |
             STOWLY_BROTHER=0
-            STOWLY_IMAGE_REF=${{ steps.version.outputs.image_ref }}
-            STOWLY_IMAGE_TAG=${{ steps.version.outputs.version }}
-            STOWLY_UPDATE_REPO_DEFAULT=${{ github.repository }}
           push: true
           tags: ${{ steps.version.outputs.tags }}
           labels: |

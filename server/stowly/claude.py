@@ -7,7 +7,7 @@
   ``DefaultAsyncHttpxClient`` (``transport`` ist der Ersatz für Tests). Je Aufruf gibt es einen eigenen
   ``AsyncAnthropic`` mit dem Schlüssel von jetzt, nie als ``async with``: Das schlösse den geteilten Client.
 * **Nichts aus der Umgebung:** Schlüssel und Rechner stehen immer ausdrücklich da (``https://api.anthropic.com``,
-  nur mit ``--dev`` auch ``STOWLY_ANTHROPIC_BASE_URL``). Die Variablen ``ANTHROPIC_*`` lenken nichts um: weder
+  nur mit ``--dev`` auch ``--anthropic-url``). Die Variablen ``ANTHROPIC_*`` lenken nichts um: weder
   Schlüssel noch Rechner noch Kopfzeilen (``ANTHROPIC_CUSTOM_HEADERS``), keine Spuren (OpenTelemetry) und kein
   Log (``ANTHROPIC_LOG``). Einer Weiterleitung folgt der Client nicht.
 * **Aufruf der Vorschläge:** strukturierte Ausgabe nach einem Pydantic-Schema (``output_config.format``, so

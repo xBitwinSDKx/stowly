@@ -10,7 +10,8 @@
 * **Zertifikat des Servers:** für die Adressen aus ``wizard`` (ohne bekannte vorläufig ``localhost`` und
   ``127.0.0.1``), neu ausgestellt bei geänderten Adressen, gewechselter CA oder weniger als
   ``SERVER_CERT_RENEW_DAYS`` Tagen Rest; das prüft auch ``TlsRenewJob`` einmal am Tag. Nur mit HTTPS
-  (``STOWLY_HTTPS_PORT``); die CA entsteht immer, denn das Koppeln eines Pi braucht sie auch ohne.
+  (``Settings.https_port``: im Image 8443, im Quell-Checkout nur mit ``--https-port``); die CA entsteht
+  immer, denn das Koppeln eines Pi braucht sie auch ohne.
 * **Listener:** ``context`` liefert den SSL-Kontext für uvicorn. Ein neues Zertifikat lädt ``reload`` in
   denselben Kontext, aber nur in der Ereignisschleife und nach einer Probe in einem eigenen Kontext:
   OpenSSL setzt zuerst das Zertifikat und verwirft dabei den alten Schlüssel; dazwischen taugt der
@@ -249,7 +250,7 @@ class TlsManager:
 
     @property
     def https(self) -> bool:
-        """Stowly hat einen HTTPS-Listener (``STOWLY_HTTPS_PORT``)."""
+        """Stowly hat einen HTTPS-Listener (``Settings.https_port``)."""
         return self.settings.https_port is not None
 
     @property

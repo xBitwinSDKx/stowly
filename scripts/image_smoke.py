@@ -1,23 +1,38 @@
 """Prüfstand für das gebaute Docker-Image von Stowly (docs/plan-0.7.md, Abschnitt 5).
 
-    python3 scripts/image_smoke.py --image stowly:kandidat --stages 2,5 --compose docs/dockerhub.md
+    python3 scripts/image_smoke.py --image stowly:kandidat --stages 1,2,3,4,5,6,7 --compose docs/dockerhub.md
 
 Das Skript startet den Kandidaten wirklich und sieht von außen nach, über die veröffentlichten Ports. In
 jeder Stufe vergleicht es die Image-ID des laufenden Containers mit der des Kandidaten, und nichts lädt das
 veröffentlichte Image nach: Sonst bewiese ein grüner Lauf nichts.
 
-Stufen (jede ist eine Funktion in ``STAGES``; weitere kommen dazu):
+Stufen (jede ist eine Funktion in ``STAGES``):
 
+    1  Abbild: keine eigene Umgebung, die neue Probe mit den alten Zeiten, Befehl, Benutzer, Ports und
+       Volume wie in 0.6.1, python -m stowly --check im Image, ein Start ohne jede Variable und wie lange
+       die Probe braucht
     2  Compose: die Compose-Datei zum Kopieren, unverändert, dazu einmal mit den freiwilligen
        Härtungszeilen
+    3  Reste: der Kandidat mit allem, was von 0.6.1 kleben kann (die 13 Werte des alten Images, sein Befehl
+       und seine Probe), und mit den Zeilen der alten Vorlage .env.example; das Log nennt die Reste
+    4  Verweigerter Start: Namen der Abbruch-Liste enden mit Exit-Code 2, ohne ihren Wert zu nennen, eine
+       Installation ohne Web-App mit 3
     5  Dein Weg, mit echten Teilen: ein Container wie aus DSM mit dem veröffentlichten 0.6.1, der Updater
-       aus dem Image 0.5.1 und ein Update auf den Kandidaten aus einer Registry im Lauf
+       aus dem Image 0.5.1 und ein Update auf den Kandidaten aus einer Registry im Lauf; danach der Updater
+       aus dem Befehl der App (sh und bash), ein zweites Update durch ihn und der Weg zurück auf 0.6.1
+    6  Compose-Ziel: Der Updater neben einem Container aus Docker Compose läuft, meldet sich aber nicht
+       bereit
+    7  Gegenproben: zwei Updates, die scheitern müssen (ein Server nur an 127.0.0.1, ein Rest der
+       Abbruch-Liste am Container); 0.6.1 läuft danach wieder
+
+Der Befehl der App für den Updater ruft Docker unter /usr/local/bin/docker auf, wie auf dem NAS; dort muss
+es auch auf diesem Rechner liegen (im Workflow ein Link).
 
 Was das Skript anlegt, löscht es am Ende wieder, auch nach einem Fehler: Container, ein Volume, ein Netz,
-Image-Namen und seine Ordner. Es fasst nie etwas an, das es nicht selbst angelegt hat: Gibt es beim Start
-schon etwas unter einem seiner Namen oder auf einem seiner Ports, bricht es ab, ohne etwas zu löschen.
-Geladene Images (registry:2 und die beiden veröffentlichten von Stowly) bleiben liegen. Außerhalb von
-GitHub Actions läuft es nur mit ``--local``.
+Image-Namen, die Images, die es selbst gebaut hat, und seine Ordner. Es fasst nie etwas an, das es nicht
+selbst angelegt hat: Gibt es beim Start schon etwas unter einem seiner Namen oder auf einem seiner Ports,
+bricht es ab, ohne etwas zu löschen. Geladene Images (registry:2 und die beiden veröffentlichten von Stowly)
+bleiben liegen. Außerhalb von GitHub Actions läuft es nur mit ``--local``.
 
 Ausgabe: ein lesbares Log, dazu in GitHub Actions Annotationen, die GitHub auch ohne Anmeldung herausgibt:
 je gescheiterter Prüfung ein Fehler mit Erwartung, Befund und Diagnose, am Ende ein Hinweis mit den
@@ -35,6 +50,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -45,8 +61,9 @@ import tarfile
 import tempfile
 import time
 import traceback
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, TextIO
 from urllib.parse import quote, urlsplit
@@ -67,6 +84,8 @@ RELEASED = "ghcr.io/xbitwinsdkx/stowly"
 OLD_VERSION = "0.6.1"  # läuft beim Anwender
 UPDATER_VERSION = "0.5.1"  # aus diesem Image stammt sein Updater
 NEW_VERSION = "99.0.0"  # ausgedacht: Unter dieser Nummer liegt der Kandidat in der Registry des Laufs.
+NEXT_VERSION = "99.1.0"  # Stufe 5: noch einmal der Kandidat, für das zweite Update durch den neuen Updater
+DERIVED_VERSION = "99.2.0"  # Stufe 7: das abgeleitete Image, dessen Server nur an 127.0.0.1 lauscht
 # Der Rest aus dem Profil von DSM: der eine Wert, der noch vom Container mit 0.4.0 stammt.
 LEFTOVER_NAME, LEFTOVER_VALUE = "STOWLY_IMAGE_TAG", "0.4.0"
 VERSION_LABEL = "org.opencontainers.image.version"
@@ -76,9 +95,131 @@ SERVER = "stowly"
 UPDATER = "stowly-updater"
 PREVIOUS = "stowly-vorher"  # so heißt der alte Container, solange der Updater arbeitet
 REGISTRY = "stowly-image-test-registry"
+CHECKER = "stowly-image-test-pruefung"  # Stufe 1: python -m stowly --check
+REFUSER = "stowly-image-test-verweigert"  # Stufe 4: ein Start, der nicht gelingen darf
+DERIVER = "stowly-image-test-ableitung"  # Stufe 7: die Grundlage des abgeleiteten Images
+DEMO = "stowly-image-test-gegenprobe"  # Stufe 7: das abgeleitete Image, mit beiden Proben gefragt
+CONTAINERS = frozenset({SERVER, UPDATER, PREVIOUS, REGISTRY, CHECKER, REFUSER, DERIVER, DEMO})
 VOLUME = "stowly-data"
 PROJECT = "stowly-image-test"
 NETWORK = f"{PROJECT}_default"
+# So ruft der Befehl der App Docker auf (server/stowly/updater/command.py), wie auf dem NAS.
+DOCKER_PATH = "/usr/local/bin/docker"
+SHELLS = ("sh", "bash")
+
+# --- Das Image -------------------------------------------------------------------------------------
+
+# Das Basis-Image (python:3.12-slim) bringt genau diese Variablen mit; das Image von Stowly setzt keine dazu.
+BASE_ENV = ("PATH", "LANG", "GPG_KEY", "PYTHON_VERSION", "PYTHON_SHA256")
+# Die Probe des Images (HEALTHCHECK im Dockerfile) und ihre Zeiten, wie Docker sie führt (Nanosekunden):
+# dieselben wie bis 0.6.1.
+PROBE = ("CMD", "python", "-m", "stowly.healthcheck")
+SECOND_NS = 1_000_000_000
+PROBE_TIMES = {
+    "Interval": 30 * SECOND_NS,
+    "Timeout": 5 * SECOND_NS,
+    "StartPeriod": 20 * SECOND_NS,
+    "Retries": 3,
+}
+# Befehl, Benutzer, Arbeitsordner, Ports und Volume, wie das Image 0.6.1 sie hatte.
+IMAGE_CMD = ("python", "-m", "stowly")
+IMAGE_USER = "stowly"
+IMAGE_WORKDIR = "/app"
+IMAGE_PORTS = ("8010/tcp", "8443/tcp")
+IMAGE_VOLUMES = ("/data",)
+# Die Probe bis 0.6.1: Sie fragt 127.0.0.1, wo auch ein Server antwortet, den von außen niemand erreicht.
+OLD_PROBE = (
+    "CMD",
+    "python",
+    "-c",
+    "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/api/health' % "
+    "os.environ.get('STOWLY_PORT', '8010'), timeout=3)",
+)
+# Was das Image 0.6.1 selbst setzte (ENV im Dockerfile, mit den Werten seines Releases). Bei DSM steht das als
+# Profil am Container; kennt die Klonregel das alte Image nicht, klebt es ganz (docs/plan-0.7.md, Abschnitt 3).
+OLD_ENV = (
+    "PYTHONDONTWRITEBYTECODE=1",
+    "PYTHONUNBUFFERED=1",
+    "PIP_NO_CACHE_DIR=1",
+    "PIP_DISABLE_PIP_VERSION_CHECK=1",
+    "STOWLY_HOST=0.0.0.0",
+    "STOWLY_PORT=8010",
+    "STOWLY_HTTPS_PORT=8443",
+    "STOWLY_DATA_DIR=/data",
+    "STOWLY_WEB_DIR=/app/web",
+    "STOWLY_PI_BUNDLE=/app/pi-bundle.tar.gz",
+    "STOWLY_IMAGE_REF=docker.io/xbitwinsdkx/stowly",
+    f"STOWLY_IMAGE_TAG={OLD_VERSION}",
+    "STOWLY_UPDATE_REPO_DEFAULT=xBitwinSDKx/stowly",
+)
+# Die aktiven Zeilen der Vorlage .env.example von 0.6.1, in ihrer Reihenfolge: Mit env_file oder einer alten
+# Compose-Datei kamen sie so in den Container, fast alle leer.
+TEMPLATE_ENV = (
+    "STOWLY_PASSWORD=",
+    "STOWLY_OFF_ENABLED=1",
+    "STOWLY_OFF_CONTACT=",
+    "STOWLY_ANTHROPIC_API_KEY=",
+    "STOWLY_LOG_LEVEL=info",
+    "STOWLY_TIMEZONE=Europe/Berlin",
+    "STOWLY_BACKUP_DIR=",
+    "STOWLY_BACKUP_RECIPIENTS=",
+    "STOWLY_BACKUP_TIME=",
+    "STOWLY_PUSH_CONTACT=",
+    "STOWLY_HA_URL=",
+    "STOWLY_HA_TOKEN=",
+    "STOWLY_HA_TODO_ENTITY=",
+    "STOWLY_HA_CA=",
+    "STOWLY_HA_SUMMARY_TOKEN=",
+    "STOWLY_CSP=",
+    "STOWLY_UPDATE_REPO=",
+)
+
+# --- Was python -m stowly beim Start sagt (server/stowly/config.py, server/stowly/__main__.py) ------
+
+# So beginnen die Zeilen zur Umgebung, je eine auf der Standardfehlerausgabe.
+CONFIG_ERROR = "Konfigurationsfehler: "
+NO_EFFECT = "Ohne Wirkung, nichts zu tun: "
+UNKNOWN = "Unbekannt, ohne Wirkung: "
+START_PREFIXES = (CONFIG_ERROR, NO_EFFECT, UNKNOWN)
+# Exit-Codes: ein Konfigurationsfehler; eine unvollständige Installation oder ein gescheiterter Start.
+CONFIG_FAILURE = 2
+STARTUP_FAILURE = 3
+
+
+@dataclass(frozen=True)
+class LeftoverPass:
+    """Ein Durchgang der Stufe 3: was am Container klebt und was der Start dazu nennen muss."""
+
+    label: str
+    env: tuple[str, ...]
+    # Mit dem Befehl und der Probe von 0.6.1 (wie ein Klon, an dem alles klebt); sonst die des Images.
+    old_probe: bool
+    # Die Namen in der Zeile „Ohne Wirkung, nichts zu tun: …"; leer heißt: keine Zeile zur Umgebung.
+    obsolete: tuple[str, ...]
+
+
+LEFTOVER_PASSES = (
+    LeftoverPass(
+        "alles klebt: ",
+        OLD_ENV,
+        old_probe=True,
+        obsolete=tuple(sorted(entry.split("=", 1)[0] for entry in OLD_ENV if entry.startswith("STOWLY_"))),
+    ),
+    # Leer heißt nicht gesetzt; die drei Zeilen mit Wert liest Stowly noch.
+    LeftoverPass(".env.example: ", TEMPLATE_ENV, old_probe=False, obsolete=()),
+)
+# Stufe 4: Starts mit Namen der Abbruch-Liste (config.REFUSED), je Fall die Namen. Die Werte entstehen im Lauf
+# (``refused_value``), nie der harmlose alte. Ein weiterer Fall ist eine Zeile.
+REFUSED_STARTS: tuple[tuple[str, ...], ...] = (
+    ("STOWLY_PORT",),
+    ("STOWLY_PORT", "STOWLY_DATA_DIR"),
+)
+# Stufe 7: ein Image, vom Kandidaten abgeleitet, dessen Server nur an 127.0.0.1 lauscht, und ein Rest der
+# Abbruch-Liste am Container wie aus DSM, an dem der Start des Kandidaten scheitert.
+DERIVED_CMD = ("python", "-m", "stowly", "--host", "127.0.0.1")
+COUNTER_ENV = "STOWLY_DEV=1"
+# So nennt der Updater eine Version, die er nicht lesen kann (server/stowly/updater/run.py).
+UNKNOWN_VERSION = "unbekannt"
 
 # --- Testwerte ohne Geheimnis ----------------------------------------------------------------------
 
@@ -115,11 +256,25 @@ UPDATE_POLL_S = 2.0
 PORT_FREE_S = 20.0
 BACKUP_TRIES = 5
 BACKUP_PAUSE_S = 3.0
+# Stufe 1: So oft fragt der Lauf die Probe im Container ab. Docker bricht sie nach 5 Sekunden ab; schon ab 3
+# Sekunden ist sie weit über dem Üblichen (einige Zehntelsekunden).
+PROBE_RUNS = 3
+PROBE_SLOW_S = 3.0
+# Stufe 4: So lange darf ein Start höchstens brauchen, der gleich wieder enden muss.
+EXIT_WAIT_S = 60.0
+# Stufe 6: So lange sieht der Lauf zu, ob sich der Updater doch meldet: zwei Herzschläge und etwas mehr.
+SILENT_WAIT_S = 35.0
+SILENT_POLL_S = 5.0
+# Stufe 7: So lange darf der Server im abgeleiteten Image bis zur ersten Antwort brauchen.
+DEMO_WAIT_S = 60.0
+# So viel Log liest der Lauf, wenn er nach den Zeilen zur Umgebung sucht.
+START_LOG_LINES = 400
 # Alle Stufen zusammen, und danach je Stufe das Aufräumen mit eigener Frist. Zusammen mit dem Bau des Images
 # muss das in die Frist des Jobs passen (timeout-minutes in .github/workflows/tests.yml): Sonst bräche GitHub
-# den Lauf ab, bevor der Hinweis am Ende geschrieben ist. Ein Test hält das fest.
-TOTAL_S = 18 * 60.0
-CLEANUP_S = 240.0
+# den Lauf ab, bevor der Hinweis am Ende geschrieben ist. Ein Test hält das fest. Üblich sind gut zehn Minuten;
+# am längsten warten die Gegenproben, je bis der Updater aufgibt (bis zu 180 Sekunden).
+TOTAL_S = 25 * 60.0
+CLEANUP_S = 120.0
 
 BODY_MAX = 32 * 1024 * 1024
 READ_SIZE = 256 * 1024
@@ -326,38 +481,32 @@ class Report:
         return not self.aborted and bool(self.stages) and not any(stage.failed for stage in self.stages)
 
     def summary(self, seconds: float, facts: str = "") -> str:
-        """Der Text für den Hinweis am Ende: je Stufe die bestandenen Prüfungen und die Dauer.
+        """Der Text für den Hinweis am Ende: je Stufe die Zahlen, die Dauer, die gescheiterten Prüfungen und die
+        bestandenen mit dem, was sie gemessen haben (etwa „healthy (nach 6 s)"). Das Log, in dem es sonst
+        steht, sieht ohne Anmeldung niemand.
 
-        Mit den Notizen der Prüfungen (etwa „healthy (nach 6 s)"), solange alles in eine Annotation passt:
-        Das Log, in dem sie sonst stehen, sieht ohne Anmeldung niemand. Sonst ohne sie, sonst nur die Zahlen.
+        Passt nicht alles in eine Annotation, wird Stufe um Stufe kürzer, zuerst die ausführlichste (bei
+        Gleichstand die mit der längsten Zeile): erst ohne die Notizen, die nicht wichtig sind (``key``), dann
+        nur noch die wichtigen Prüfungen, zuletzt nur die Zahlen (``StageReport.line``). So fällt zuerst weg,
+        was am wenigsten sagt. Die gescheiterten Prüfungen stehen immer da.
         """
+        levels = [StageReport.FULL] * len(self.stages)
+        last = fit(f"Gesamt {duration(seconds)}." + (f" {facts}" if facts else ""), ANNOTATION_MAX // 3)
 
-        def lines(names: bool, notes: bool) -> list[str]:
-            result = []
-            for stage in self.stages:
-                total = len(stage.passed) + len(stage.failed)
-                text = (
-                    f"Stufe {stage.number} ({stage.title}): {len(stage.passed)} von {total} Prüfungen "
-                    f"bestanden in {duration(stage.seconds)}"
-                )
-                if stage.failed:
-                    text += f"; gescheitert: {grouped(stage.failed)}"
-                if names and stage.passed:
-                    shown = [
-                        f"{name} ({note})" if notes and note else name
-                        for name, note in zip(stage.passed, stage.notes, strict=True)
-                    ]
-                    text += f". Bestanden: {grouped(shown)}"
-                result.append(f"{text}.")
-            result.append(f"Gesamt {duration(seconds)}." + (f" {facts}" if facts else ""))
-            return result
+        def stages() -> str:
+            return "\n".join(stage.line(level) for stage, level in zip(self.stages, levels, strict=True))
 
-        text = ""
-        for names, notes in ((True, True), (True, False), (False, False)):
-            text = "\n".join(lines(names, notes))
-            if len(text) <= ANNOTATION_MAX:
-                break
-        return text
+        room = ANNOTATION_MAX - len(last) - 1
+        found = stages()
+        while len(found) > room and any(levels):
+            index = max(
+                range(len(levels)), key=lambda at: (levels[at], len(self.stages[at].line(levels[at])))
+            )
+            levels[index] -= 1
+            found = stages()
+        # Reicht auch das nicht (sehr viele gescheiterte Prüfungen, jede steht schon als Fehler da), wird
+        # gekürzt; die Zeile „Gesamt" bleibt die letzte.
+        return f"{fit(found, room)}\n{last}"
 
     def finish(self, seconds: float, facts: str = "") -> None:
         """Am Ende: der gebündelte Rest der Fehler und der Hinweis mit dem Ergebnis."""
@@ -376,23 +525,53 @@ class Report:
 class StageReport:
     """Die Prüfungen einer Stufe: Jede steht im Log, jede gescheiterte dazu als Fehler am Lauf."""
 
+    # Wie ausführlich die Zeile der Stufe im Hinweis am Ende ist (``line``).
+    COUNTS, KEYS, NAMES, FULL = range(4)
+
     def __init__(self, report: Report, number: int, title: str) -> None:
         self.report = report
         self.number = number
         self.title = title
         self.passed: list[str] = []
-        # Je bestandener Prüfung, was sie dabei gemessen hat (leer: nichts).
+        # Je bestandener Prüfung, was sie dabei gemessen hat (leer: nichts), und ob sie zu den wichtigen gehört.
         self.notes: list[str] = []
+        self.keys: list[bool] = []
         self.failed: list[str] = []
         self.seconds = 0.0
 
-    def ok(self, name: str, note: str = "") -> bool:
+    def ok(self, name: str, note: str = "", *, key: bool = False) -> bool:
+        """Eine bestandene Prüfung. ``key``: Sie und ihre Notiz (etwa „healthy (nach 6 s)") bleiben im
+        Hinweis am Ende, solange dort überhaupt Prüfungen stehen."""
         # Die Notiz ist oft fremder Text (eine Version, die Ausgabe von docker): entschärft, eine Zeile, kurz.
         note = fit(" ".join(self.report.mask.hide(clean(note)).split()), NOTE_MAX)
         self.passed.append(name)
         self.notes.append(note)
+        self.keys.append(key)
         self.report.line(f"  ok     {name}" + (f" ({note})" if note else ""))
         return True
+
+    def line(self, level: int) -> str:
+        """Die Zeile der Stufe im Hinweis am Ende: die Zahlen, die Dauer und immer die gescheiterten
+        Prüfungen. Dazu bei ``FULL`` alle bestandenen mit ihren Notizen, bei ``NAMES`` alle, aber nur die
+        wichtigen mit Notiz, bei ``KEYS`` nur die wichtigen, bei ``COUNTS`` keine."""
+        total = len(self.passed) + len(self.failed)
+        text = (
+            f"Stufe {self.number} ({self.title}): {len(self.passed)} von {total} Prüfungen "
+            f"bestanden in {duration(self.seconds)}"
+        )
+        if self.failed:
+            text += f"; gescheitert: {grouped(self.failed)}"
+        checks = list(zip(self.passed, self.notes, self.keys, strict=True))
+        if level >= self.KEYS:
+            shown = [
+                f"{name} ({note})" if note and (key or level == self.FULL) else name
+                for name, note, key in checks
+                if key or level >= self.NAMES
+            ]
+            if shown:
+                head = "Bestanden" if len(shown) == len(checks) else "Bestanden unter anderem"
+                text += f". {head}: {grouped(shown)}"
+        return f"{text}."
 
     def fail(self, name: str, *, expected: str, got: str, diagnosis: str = "") -> bool:
         """Eine gescheiterte Prüfung: was erwartet war, was kam, und die Diagnose. Liefert ``False``."""
@@ -418,10 +597,11 @@ class StageReport:
         got: object,
         diagnosis: Callable[[], str] | str = "",
         note: str = "",
+        key: bool = False,
     ) -> bool:
         """Besteht die Prüfung? Die Diagnose (etwa das Log eines Containers) entsteht nur, wenn nicht."""
         if condition:
-            return self.ok(name, note)
+            return self.ok(name, note, key=key)
         try:
             text = diagnosis() if callable(diagnosis) else diagnosis
         except Exception as error:
@@ -747,6 +927,8 @@ class Owned:
     volumes: list[str] = field(default_factory=list)
     networks: list[str] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
+    # Images, die der Lauf selbst gebaut hat (docker commit), mit ihrer ID: Sie gehen ganz.
+    images: list[str] = field(default_factory=list)
     # Ordner, in die ein Container geschrieben hat: Darin liegen Dateien von root und von uid 10001.
     data_folders: list[Path] = field(default_factory=list)
     folders: list[Path] = field(default_factory=list)
@@ -757,7 +939,17 @@ class Owned:
                 kind.append(name)
 
     def __bool__(self) -> bool:
-        return any((self.containers, self.volumes, self.networks, self.tags, self.data_folders, self.folders))
+        return any(
+            (
+                self.containers,
+                self.volumes,
+                self.networks,
+                self.tags,
+                self.images,
+                self.data_folders,
+                self.folders,
+            )
+        )
 
 
 class Run:
@@ -771,6 +963,7 @@ class Run:
         report: Report,
         site: Site | None = None,
         docker: Callable[..., Done] | None = None,
+        shell: Callable[..., Done] | None = None,
         clock: Clock | None = None,
         total_s: float = TOTAL_S,
     ) -> None:
@@ -786,6 +979,7 @@ class Run:
         self.candidate: dict[str, Any] = {}
         self.facts = ""
         self._docker = docker or Program()
+        self._shell = shell
 
     # ------------------------------------------------------------------ Werkzeuge
 
@@ -804,6 +998,20 @@ class Run:
             self.report.line(f"$ docker {' '.join(args) if show is None else show}")
         done = self._docker(*args, timeout_s=limit, merge=merge)
         if not quiet and not done.ok:
+            self.report.line(f"  endet mit {done.code}")
+            self.report.quote(done.text, lines=12)
+        return done
+
+    def shell(self, binary: str, command: str, *, timeout_s: float = DOCKER_S) -> Done:
+        """Ein Befehl, wie ihn jemand in die Shell dieses Rechners kopiert (``sh -c`` oder ``bash -c``),
+        höchstens bis zur Gesamtfrist; er steht im Log."""
+        limit = self.deadline.within(timeout_s)
+        self.report.line(f"$ {binary} -c {shlex.quote(command)}")
+        if self._shell is not None:
+            done = self._shell(binary, command, timeout_s=limit)
+        else:
+            done = Program(binary)("-c", command, timeout_s=limit)
+        if not done.ok:
             self.report.line(f"  endet mit {done.code}")
             self.report.quote(done.text, lines=12)
         return done
@@ -952,12 +1160,13 @@ def occupied(run: Run) -> list[str]:
     Geprüft wird alles, gleich welche Stufen laufen. ``Problem``, wenn Docker nicht antwortet.
     """
     site = run.site
-    found = [
-        f"Container {name}" for name in sorted(run.container_names() & {SERVER, UPDATER, PREVIOUS, REGISTRY})
-    ]
+    found = [f"Container {name}" for name in sorted(run.container_names() & CONTAINERS)]
     found += [f"Volume {name}" for name in sorted(run.volumes() & {VOLUME})]
     found += [f"Netz {name}" for name in sorted(run.networks() & {NETWORK})]
-    names = {f"{site.repository}:{OLD_VERSION}", f"{site.repository}:{NEW_VERSION}"}
+    names = {
+        f"{site.repository}:{version}"
+        for version in (OLD_VERSION, NEW_VERSION, NEXT_VERSION, DERIVED_VERSION)
+    }
     if familiar(run.image) != PUBLISHED_IMAGE:
         names.add(PUBLISHED_IMAGE)
     found += [f"Image-Name {name}" for name in sorted(run.tags() & names)]
@@ -1006,6 +1215,9 @@ def cleanup(run: Run) -> None:
             run.docker("network", "rm", name, quiet=True)
         for name in owned.tags:
             untag(run, name)
+        # Ein Image, das der Lauf gebaut hat, hat nur Namen aus diesem Lauf: Es geht samt ihnen.
+        for image in owned.images:
+            run.docker("image", "rm", "--force", image, quiet=True)
         for folder in owned.data_folders:
             # Die Dateien gehören root (Updater) und uid 10001 (Server): Ein Container löscht sie als root.
             run.docker(
@@ -1022,6 +1234,7 @@ def cleanup(run: Run) -> None:
         left += [f"Volume {name}" for name in sorted(run.volumes() & set(owned.volumes))]
         left += [f"Netz {name}" for name in sorted(run.networks() & set(owned.networks))]
         left += [f"Image-Name {name}" for name in sorted(run.tags() & {familiar(tag) for tag in owned.tags})]
+        left += [f"Image {short(image)}" for image in owned.images if run.image_info(image) is not None]
     except Problem as problem:
         left.append(f"unklar, was noch da ist ({problem})")
     except Exception as error:  # Aufräumen darf den Lauf nicht mit einem zweiten Fehler beenden
@@ -1263,7 +1476,136 @@ def expect_healthy(run: Run, s: StageReport, name: str) -> bool:
         got=f"{status} {waited.after}",
         diagnosis=lambda: containers_report(run, SERVER),
         note=waited.after,
+        key=True,
     )
+
+
+def probe_matches(health: Mapping[str, Any], test: Sequence[str]) -> bool:
+    """Ist das genau diese Probe, mit den Zeiten aus ``PROBE_TIMES`` und ohne start-interval?"""
+    return (
+        list(health.get("Test") or []) == list(test)
+        and all(health.get(key) == value for key, value in PROBE_TIMES.items())
+        and not health.get("StartInterval")
+    )
+
+
+def describe_probe(health: Mapping[str, Any] | None) -> str:
+    """Eine Probe in einer Zeile, wie ``inspect`` sie führt: der Befehl und die Zeiten in Sekunden."""
+    if not health or not health.get("Test"):
+        return "keine Probe"
+    parts = [json.dumps(health.get("Test"), ensure_ascii=False)]
+    for key in ("Interval", "Timeout", "StartPeriod", "StartInterval"):
+        value = health.get(key)
+        if isinstance(value, int | float) and value:
+            parts.append(f"{key} {value / SECOND_NS:g} s")
+    if health.get("Retries"):
+        parts.append(f"Retries {health['Retries']}")
+    return ", ".join(parts)
+
+
+def shape_problems(config: Mapping[str, Any]) -> list[str]:
+    """Was an der Konfiguration eines Images anders ist als bei 0.6.1: Befehl, Entrypoint, Benutzer,
+    Arbeitsordner, Ports, Volume. Leer heißt: wie dort."""
+    found = []
+    if list(config.get("Cmd") or []) != list(IMAGE_CMD):
+        found.append(f"Cmd {json.dumps(config.get('Cmd'), ensure_ascii=False)}")
+    if config.get("Entrypoint"):
+        found.append(f"Entrypoint {json.dumps(config.get('Entrypoint'), ensure_ascii=False)}")
+    if config.get("User") != IMAGE_USER:
+        found.append(f"Benutzer {config.get('User')!r}")
+    if config.get("WorkingDir") != IMAGE_WORKDIR:
+        found.append(f"Arbeitsordner {config.get('WorkingDir')!r}")
+    ports = sorted(config.get("ExposedPorts") or {})
+    if ports != sorted(IMAGE_PORTS):
+        found.append(f"Ports {', '.join(ports) or 'keine'}")
+    volumes = sorted(config.get("Volumes") or {})
+    if volumes != sorted(IMAGE_VOLUMES):
+        found.append(f"Volumes {', '.join(volumes) or 'keine'}")
+    return found
+
+
+# --- Was der Kandidat beim Start sagt ------------------------------------------------------------------
+
+# Ein Name aus der Umgebung, wie eine Zeile zur Umgebung ihn nennt (``_shown`` in server/stowly/config.py).
+_ENV_NAME = re.compile(r"STOWLY_[A-Za-z0-9_?]*")
+
+
+def start_lines(text: str) -> list[str]:
+    """Die Zeilen zur Umgebung in einem Log: jede, die mit einem der Anfänge aus ``START_PREFIXES``
+    beginnt."""
+    return [line.rstrip() for line in clean(text).split("\n") if line.startswith(START_PREFIXES)]
+
+
+def names_of(line: str, prefix: str) -> list[str]:
+    """Die Namen einer Zeile „Ohne Wirkung" oder „Unbekannt": hinter dem Anfang, mit Komma getrennt, bis zum
+    Satz in Klammern."""
+    listed = line.removeprefix(prefix).split(" (", 1)[0]
+    return [name.strip() for name in listed.split(",") if name.strip()]
+
+
+def names_in(line: str, prefix: str, name: str) -> bool:
+    """Beginnt die Zeile mit ``prefix`` und genau diesem Namen (nicht nur einem, der so anfängt)?"""
+    return re.match(rf"{re.escape(prefix + name)}(?![A-Za-z0-9_])", line) is not None
+
+
+def outline(lines: Sequence[str]) -> str:
+    """Zeilen zur Umgebung für einen Befund: je Zeile der Anfang und die Namen darin, nie ein Wert."""
+    shown = []
+    for line in lines:
+        prefix = next((prefix for prefix in START_PREFIXES if line.startswith(prefix)), "")
+        shown.append(f"{prefix}{', '.join(_ENV_NAME.findall(line)) or '(ohne Namen)'}")
+    return " | ".join(shown) or "keine Zeile zur Umgebung"
+
+
+def values_shown(text: str, entries: Iterable[str]) -> list[str]:
+    """Die Namen aus ``entries`` (``NAME=Wert``), deren Wert in ``text`` steht. Namen von Variablen im Text
+    zählen dabei nicht mit, leere Werte auch nicht."""
+    rest = _ENV_NAME.sub(" ", text)
+    found: list[str] = []
+    for entry in entries:
+        name, _separator, value = entry.partition("=")
+        if value.strip() and value.strip() in rest and name not in found:
+            found.append(name)
+    return found
+
+
+def redacted(text: str, entries: Iterable[str]) -> str:
+    """``text`` ohne die Werte aus ``entries`` (``NAME=Wert``), für eine Diagnose aus einem Log, in dem kein
+    Wert stehen darf. Nur Werte ab vier Zeichen: Ein kürzerer stünde auch in Wörtern, die nichts mit ihm zu
+    tun haben."""
+    pairs = sorted(
+        ((name, value.strip()) for name, _separator, value in (entry.partition("=") for entry in entries)),
+        key=lambda pair: len(pair[1]),
+        reverse=True,
+    )
+    for name, value in pairs:
+        if len(value) >= 4:
+            text = text.replace(value, f"<Wert von {name}>")
+    return text
+
+
+def updater_command(container_id: str) -> str:
+    """Der Befehl, den die App für den Updater-Container zeigt (``build`` in server/stowly/updater/command.py;
+    docs/integrationen.md, 10.7), für den Container mit dieser ID. Ein Test hält beide gleich."""
+    return (
+        f"img=$({DOCKER_PATH} inspect --format '{{{{.Image}}}}' {container_id}) && "
+        f"{{ {DOCKER_PATH} rm -f {UPDATER}; "
+        f"{DOCKER_PATH} run -d --name {UPDATER} --restart unless-stopped --user 0:0 --network none --read-only "
+        "--tmpfs /tmp --no-healthcheck -v /var/run/docker.sock:/var/run/docker.sock "
+        f'--volumes-from {container_id} "$img" python -m stowly.updater; }}'
+    )
+
+
+_STAMP = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\.[0-9]+)?Z")
+
+
+def parse_stamp(text: object) -> datetime | None:
+    """Ein Zeitpunkt in UTC, auf die Sekunde: aus update/updater (``2026-12-03T10:00:00Z``) oder von Docker
+    (``2026-12-03T10:00:00.123456789Z``). ``None`` bei jeder anderen Form."""
+    match = _STAMP.fullmatch(str(text or ""))
+    if match is None:
+        return None
+    return datetime.strptime(match.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=UTC)
 
 
 # --- Prüfungen von außen: über die veröffentlichten Ports, wie ein Gerät im Heimnetz -------------------
@@ -1438,6 +1780,140 @@ def login(run: Run, s: StageReport, name: str, password: str) -> bool:
     )
 
 
+# --- Stufe 1: Abbild -------------------------------------------------------------------------------
+
+
+def stage_image(run: Run, s: StageReport) -> None:
+    """Stufe 1: das Image selbst, und ein Start ohne jede Variable.
+
+    Das Image bringt keine eigene Umgebung mit, nur die des Basis-Images: Was es setzte, klebte bei DSM am
+    Container und überstimmte jedes spätere Image (docs/plan-0.7.md, Abschnitt 3). Seine Probe fragt den
+    Server dort, wo ihn ein Gerät erreicht, mit den Zeiten von 0.6.1; Befehl, Benutzer, Arbeitsordner, Ports
+    und Volume sind die von 0.6.1, denn auch sie stehen bei DSM am Container. ``python -m stowly --check``
+    findet die Web-App und das Pi-Paket im Image. Gestartet ohne jede Variable wird der Kandidat healthy,
+    antwortet über den Port und sagt nichts zur Umgebung. Wie lange die Probe im Container braucht, steht im
+    Hinweis am Ende; zu langsam ist sie erst ab ``PROBE_SLOW_S``.
+    """
+    config = dig(run.candidate, "Config") or {}
+    names = env_names(str(entry) for entry in config.get("Env") or [])
+    extra = [name for name in names if name not in BASE_ENV]
+    missing = [name for name in BASE_ENV if name not in names]
+    s.expect(
+        "keine eigene Umgebung",
+        not extra and not missing,
+        expected=f"genau die Variablen des Basis-Images: {', '.join(BASE_ENV)}",
+        got="; ".join(
+            [
+                *([f"dazu {', '.join(extra)}"] if extra else []),
+                *([f"es fehlt {', '.join(missing)}"] if missing else []),
+            ]
+        ),
+        key=True,
+    )
+    health = config.get("Healthcheck") or {}
+    s.expect(
+        "Probe: python -m stowly.healthcheck, Zeiten wie in 0.6.1",
+        probe_matches(health, PROBE),
+        expected=describe_probe({"Test": list(PROBE), **PROBE_TIMES}),
+        got=describe_probe(health),
+        key=True,
+    )
+    shape = shape_problems(config)
+    s.expect(
+        "Befehl, Benutzer, Arbeitsordner, Ports und Volume wie in 0.6.1",
+        not shape,
+        expected=(
+            f"Cmd {json.dumps(list(IMAGE_CMD))}, kein Entrypoint, Benutzer {IMAGE_USER}, Arbeitsordner "
+            f"{IMAGE_WORKDIR}, Ports {', '.join(IMAGE_PORTS)}, Volume {', '.join(IMAGE_VOLUMES)}"
+        ),
+        got="; ".join(shape),
+    )
+    run.owned.add(run.owned.containers, CHECKER)
+    checked = run.docker(
+        *(
+            "run",
+            "--rm",
+            "--name",
+            CHECKER,
+            "--network",
+            "none",
+            run.image,
+            "python",
+            "-m",
+            "stowly",
+            "--check",
+        ),
+        merge=True,
+    )
+    s.expect(
+        "python -m stowly --check im Image endet mit 0",
+        checked.ok,
+        expected="Exit-Code 0: Web-App und Pi-Paket liegen im Image",
+        got=f"Exit-Code {checked.code}: {run.text(checked.text, 4)}",
+    )
+    started_bare(run, s)
+
+
+def started_bare(run: Run, s: StageReport) -> None:
+    """Der Kandidat ohne jede Variable und ohne Argument, nur mit den Ports: healthy, über den Port
+    erreichbar, kein Wort zur Umgebung im Log; dazu die Dauer der Probe."""
+    site = run.site
+    run.owned.add(run.owned.containers, SERVER)
+    try:
+        started = run.docker(
+            *("run", "--detach", "--name", SERVER),
+            *("--publish", f"{site.http_port}:8010", "--publish", f"{site.https_port}:8443", run.image),
+        )
+        if not s.expect(
+            "Start ohne jede Variable",
+            started.ok,
+            expected="docker run endet mit 0",
+            got=f"Exit-Code {started.code}: {run.text(started.text, 3)}",
+        ):
+            return
+        if not runs_image(run, s, "es läuft der Kandidat (Image-ID)", run.candidate, "der Kandidat"):
+            return
+        healthy = expect_healthy(run, s, "healthy")
+        logged = run.docker("logs", "--tail", str(START_LOG_LINES), SERVER, quiet=True, merge=True)
+        lines = start_lines(logged.out)
+        s.expect(
+            "kein Wort zur Umgebung im Log",
+            logged.ok and not lines,
+            expected="keine Zeile „Ohne Wirkung“, „Unbekannt“ oder „Konfigurationsfehler“",
+            got=outline(lines) if logged.ok else f"docker logs endet mit {logged.code}",
+        )
+        if not healthy:
+            return
+        check_health(run, s, f"/api/health über {site.http_port}")
+        probe_speed(run, s)
+    finally:
+        run.docker("rm", "--force", "--volumes", SERVER, quiet=True)
+
+
+def probe_speed(run: Run, s: StageReport) -> bool:
+    """Die Probe des Images, ``PROBE_RUNS``-mal im laufenden Container aufgerufen; die Zeit von
+    ``docker exec`` zählt mit. Docker bricht die Probe nach 5 Sekunden ab, auf einem NAS startet Python
+    langsamer als hier: Zu langsam ist sie deshalb schon ab ``PROBE_SLOW_S``."""
+    took: list[float] = []
+    failed: list[str] = []
+    for _attempt in range(PROBE_RUNS):
+        started = run.clock.monotonic()
+        done = run.docker("exec", SERVER, *PROBE[1:], quiet=True, merge=True)
+        took.append(run.clock.monotonic() - started)
+        if not done.ok:
+            failed.append(f"Exit-Code {done.code}: {run.text(done.text, 2)}")
+    slowest = max(took)
+    return s.expect(
+        "Probe im Container antwortet schnell",
+        not failed and slowest < PROBE_SLOW_S,
+        expected=f"{PROBE_RUNS}-mal Exit-Code 0, jede in weniger als {PROBE_SLOW_S:g} s (mit docker exec)",
+        got=", ".join(f"{seconds:.1f} s" for seconds in took) + (f"; {'; '.join(failed)}" if failed else ""),
+        diagnosis=lambda: containers_report(run, SERVER, logs=4),
+        note=f"höchstens {slowest:.1f} s, mit docker exec",
+        key=True,
+    )
+
+
 # --- Stufe 2: Compose ------------------------------------------------------------------------------
 
 
@@ -1592,6 +2068,263 @@ def restart_keeps_password(run: Run, s: StageReport, file: Path) -> None:
     )
 
 
+# --- Stufe 3: Reste --------------------------------------------------------------------------------
+
+
+def stage_leftovers(run: Run, s: StageReport) -> None:
+    """Stufe 3: der Kandidat mit dem, was von 0.6.1 am Container kleben kann (``LEFTOVER_PASSES``).
+
+    Erst alles, was ein Klon bei DSM behalten kann, wenn die Klonregel das alte Image nicht kennt: die 13
+    Werte des Images 0.6.1, sein Befehl und seine Probe, die nur 127.0.0.1 fragt. Dann die Zeilen der alten
+    Vorlage .env.example, wie env_file sie in den Container brachte. Jedes Mal wird der Kandidat healthy und
+    ist von außen erreichbar, und sein Log nennt die Reste beim Namen, nie mit Wert.
+    """
+    for leftover in LEFTOVER_PASSES:
+        leftover_pass(run, s, leftover)
+
+
+def env_names(entries: Iterable[str]) -> list[str]:
+    """Die Namen aus Einträgen ``NAME=Wert``."""
+    return [entry.split("=", 1)[0] for entry in entries]
+
+
+def health_flags(test: Sequence[str]) -> list[str]:
+    """Eine Probe als Argumente für ``docker run``, mit den Zeiten aus ``PROBE_TIMES``. Docker führt sie dann
+    als ``CMD-SHELL`` am Container (``clinging_probe``)."""
+    return [
+        *("--health-cmd", shlex.join(test[1:])),
+        *("--health-interval", f"{PROBE_TIMES['Interval'] // SECOND_NS}s"),
+        *("--health-timeout", f"{PROBE_TIMES['Timeout'] // SECOND_NS}s"),
+        *("--health-start-period", f"{PROBE_TIMES['StartPeriod'] // SECOND_NS}s"),
+        *("--health-retries", str(PROBE_TIMES["Retries"])),
+    ]
+
+
+def clinging_probe(test: Sequence[str]) -> list[str]:
+    """Wie ``inspect`` eine Probe aus ``health_flags`` am Container zeigt."""
+    return ["CMD-SHELL", shlex.join(test[1:])]
+
+
+def leftover_pass(run: Run, s: StageReport, leftover: LeftoverPass) -> None:
+    """Ein Durchgang der Stufe 3: der Kandidat mit diesen Resten, von außen geprüft, wieder weg samt Volume."""
+    site = run.site
+    label = leftover.label
+    args = ["run", "--detach", "--name", SERVER]
+    args += ["--publish", f"{site.http_port}:8010", "--publish", f"{site.https_port}:8443"]
+    for entry in leftover.env:
+        args += ["--env", entry]
+    shown = (
+        f"run --detach --name {SERVER} --publish … ({len(leftover.env)} Variablen: "
+        f"{', '.join(env_names(leftover.env))})"
+    )
+    if leftover.old_probe:
+        args += health_flags(OLD_PROBE)
+        shown += f" --health-cmd <die Probe von {OLD_VERSION}> (Zeiten wie dort)"
+    # Klebt alles, dann auch der Befehl, wie er am alten Container steht: ausdrücklich, nicht aus dem Image.
+    tail = [run.image, *(IMAGE_CMD if leftover.old_probe else ())]
+    args += tail
+    shown += f" {' '.join(tail)}"
+    run.owned.add(run.owned.containers, SERVER)
+    try:
+        started = run.docker(*args, show=shown)
+        if not s.expect(
+            f"{label}angelegt",
+            started.ok,
+            expected="docker run endet mit 0",
+            got=f"Exit-Code {started.code}: {run.text(started.text, 3)}",
+        ):
+            return
+        if leftover.old_probe:
+            clings(run, s, f"{label}alles klebt am Container (Umgebung, Befehl, alte Probe)")
+        if not runs_image(run, s, f"{label}es läuft der Kandidat (Image-ID)", run.candidate, "der Kandidat"):
+            return
+        healthy = expect_healthy(run, s, f"{label}healthy")
+        names_leftovers(run, s, leftover)
+        if healthy:
+            checks_from_outside(run, s, label)
+    finally:
+        run.docker("rm", "--force", "--volumes", SERVER, quiet=True)
+
+
+def clings(run: Run, s: StageReport, name: str) -> bool:
+    """Steht am Container wirklich, was der Durchgang kleben lässt? Sonst prüfte er weniger, als er sagt."""
+    config = dig(run.container(SERVER), "Config") or {}
+    env = {str(entry) for entry in config.get("Env") or []}
+    health = config.get("Healthcheck") or {}
+    found = []
+    missing = [entry.split("=", 1)[0] for entry in OLD_ENV if entry not in env]
+    if missing:
+        found.append(f"es fehlt {', '.join(missing)}")
+    if list(config.get("Cmd") or []) != list(IMAGE_CMD):
+        found.append(f"Cmd {json.dumps(config.get('Cmd'), ensure_ascii=False)}")
+    if not probe_matches(health, clinging_probe(OLD_PROBE)):
+        found.append(f"Probe {describe_probe(health)}")
+    return s.expect(
+        name,
+        not found,
+        expected=f"die {len(OLD_ENV)} Werte des Images {OLD_VERSION}, Cmd {json.dumps(list(IMAGE_CMD))} und "
+        f"die Probe von {OLD_VERSION} mit ihren Zeiten",
+        got="; ".join(found),
+    )
+
+
+def names_leftovers(run: Run, s: StageReport, leftover: LeftoverPass) -> None:
+    """Was das Log des Kandidaten zu den Resten sagt: genau eine Zeile „Ohne Wirkung, nichts zu tun" mit den
+    Namen aus ``leftover.obsolete``, oder keine Zeile, wenn dort keiner steht; und in keiner Zeile ein Wert."""
+    label = leftover.label
+    logged = run.docker("logs", "--tail", str(START_LOG_LINES), SERVER, quiet=True, merge=True)
+    lines = start_lines(logged.out)
+    got = outline(lines) if logged.ok else f"docker logs endet mit {logged.code}"
+    if leftover.obsolete:
+        named = names_of(lines[0], NO_EFFECT) if len(lines) == 1 and lines[0].startswith(NO_EFFECT) else []
+        s.expect(
+            f"{label}das Log nennt die Reste",
+            logged.ok and named == list(leftover.obsolete),
+            expected=f"genau eine Zeile zur Umgebung: {NO_EFFECT}{', '.join(leftover.obsolete)} (…)",
+            got=got,
+            note=f"{len(named)} Namen",
+            key=True,
+        )
+    else:
+        s.expect(
+            f"{label}das Log nennt nichts",
+            logged.ok and not lines,
+            expected="keine Zeile zur Umgebung: Leer heißt nicht gesetzt, und den Rest liest Stowly noch",
+            got=got,
+        )
+    shown = values_shown("\n".join(lines), [entry for entry in leftover.env if entry.startswith("STOWLY_")])
+    s.expect(
+        f"{label}kein Wert im Log",
+        not shown,
+        expected="die Zeilen zur Umgebung nennen nur Namen",
+        got=f"der Wert von {', '.join(shown)} steht darin",
+    )
+
+
+# --- Stufe 4: Verweigerter Start -------------------------------------------------------------------
+
+
+def refused_value(name: str) -> str:
+    """Ein Wert für einen Namen der Abbruch-Liste: nie der harmlose alte, und in jedem Lauf ein anderer, so
+    dass er in keinem Log zufällig steht. Ein Port für ``…_PORT``, ein Ordner für ``…_DIR``, sonst ein Wort."""
+    if name.endswith("_PORT"):
+        return str(20000 + secrets.randbelow(40000))
+    if name.endswith("_DIR"):
+        return f"/srv/stowly-{secrets.token_hex(4)}"
+    return f"wert-{secrets.token_hex(4)}"
+
+
+@dataclass(frozen=True)
+class Ended:
+    """Ein Start, der wieder enden muss (``start_once``): sein Exit-Code (``None``: Er endete nicht), sein Log
+    und wie es ihm zuletzt ging."""
+
+    code: int | None
+    log: str
+    state: str
+
+
+def start_once(run: Run, env: Sequence[str] = (), volumes: Sequence[str] = ()) -> Ended:
+    """Startet den Kandidaten einmal, ohne Ports, ohne Netz und ohne Neustart-Regel, und wartet bis zu
+    ``EXIT_WAIT_S``, bis er endet. Wird er stattdessen healthy, endet das Warten auch. Im Log des Laufs stehen
+    von ``env`` nur die Namen."""
+    args = ["run", "--detach", "--name", REFUSER, "--network", "none"]
+    for entry in env:
+        args += ["--env", entry]
+    for volume in volumes:
+        args += ["--volume", volume]
+    shown = " ".join(
+        [
+            *args[:6],
+            *(f"--env {name}=…" for name in env_names(env)),
+            *(f"--volume {volume}" for volume in volumes),
+            run.image,
+        ]
+    )
+    run.owned.add(run.owned.containers, REFUSER)
+    try:
+        started = run.docker(*args, run.image, show=shown)
+        if not started.ok:
+            return Ended(
+                None, "", f"docker run endet mit {started.code}: {run.text(redacted(started.text, env), 2)}"
+            )
+        last = "fehlt"
+
+        def ended() -> bool | None:
+            nonlocal last
+            last = health_of(run.container(REFUSER))
+            return True if last in ("exited", "dead", "fehlt", "healthy") else None
+
+        waited = run.wait(ended, timeout_s=EXIT_WAIT_S, interval_s=1.0)
+        info = run.container(REFUSER)
+        code = dig(info, "State", "ExitCode")
+        stopped = dig(info, "State", "Status") in ("exited", "dead") and isinstance(code, int)
+        logged = run.docker("logs", "--tail", "200", REFUSER, quiet=True, merge=True)
+        state = f"Exit-Code {code} {waited.after}" if stopped else f"{last} {waited.after}"
+        return Ended(code if stopped else None, logged.out, state)
+    finally:
+        run.docker("rm", "--force", "--volumes", REFUSER, quiet=True)
+
+
+def stage_refused(run: Run, s: StageReport) -> None:
+    """Stufe 4: Starts, die nicht gelingen dürfen.
+
+    Steht ein Name der Abbruch-Liste mit einem anderen als dem harmlosen alten Wert am Container, endet der
+    Start mit Exit-Code 2, und je Name nennt eine Zeile „Konfigurationsfehler" ihn, nie seinen Wert; mit
+    mehreren Namen stehen alle da. Ein Image ohne Web-App (hier ein leerer Ordner über /app/web) startet nicht
+    und endet mit 3. Die Werte entstehen im Lauf (``refused_value``) und stehen in keiner Ausgabe.
+    """
+    for names in REFUSED_STARTS:
+        refused_start(run, s, f"{' und '.join(names)}: ", [f"{name}={refused_value(name)}" for name in names])
+    empty = run.new_folder("stowly-image-test-leer-")
+    os.chmod(empty, 0o755)
+    ended = start_once(run, volumes=[f"{empty}:/app/web:ro"])
+    s.expect(
+        f"ohne Web-App: endet mit Exit-Code {STARTUP_FAILURE}",
+        ended.code == STARTUP_FAILURE,
+        expected=f"Exit-Code {STARTUP_FAILURE}: Ein leerer Ordner über /app/web ist keine vollständige Installation",
+        got=f"{ended.state}; {run.text(ended.log, 1) or 'kein Log'}",
+        diagnosis=lambda: run.text(ended.log, 8, 200),
+    )
+
+
+def refused_start(run: Run, s: StageReport, label: str, entries: Sequence[str]) -> None:
+    """Ein Start mit diesen Namen der Abbruch-Liste und ihren Werten (``NAME=Wert``)."""
+    names = env_names(entries)
+    ended = start_once(run, entries)
+    lines = start_lines(ended.log)
+    errors = [line for line in lines if line.startswith(CONFIG_ERROR)]
+
+    def diagnosis() -> str:
+        # Das Log des Containers, ohne die Werte: Steht einer darin, ist das ein Befund, aber kein Grund, ihn
+        # weiterzugeben.
+        return run.text(redacted(ended.log, entries), 8, 200)
+
+    s.expect(
+        f"{label}endet mit Exit-Code {CONFIG_FAILURE}",
+        ended.code == CONFIG_FAILURE,
+        expected=f"Exit-Code {CONFIG_FAILURE} nach höchstens {EXIT_WAIT_S:.0f} s",
+        got=ended.state,
+        diagnosis=diagnosis,
+    )
+    each = all(sum(names_in(line, CONFIG_ERROR, name) for line in errors) == 1 for name in names)
+    s.expect(
+        f"{label}je Name eine Zeile „Konfigurationsfehler“",
+        each and len(errors) == len(names),
+        expected=" | ".join(f"{CONFIG_ERROR}{name} …" for name in names),
+        got=outline(lines),
+        diagnosis=diagnosis,
+    )
+    shown = values_shown(ended.log, entries)
+    s.expect(
+        f"{label}kein Wert im Log",
+        not shown,
+        expected="das Log nennt die Namen, nie ihren Wert",
+        got=f"der Wert von {', '.join(shown)} steht darin",
+        diagnosis=diagnosis,
+    )
+
+
 # --- Stufe 5: Dein Weg, mit echten Teilen --------------------------------------------------------------
 
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+")
@@ -1648,11 +2381,14 @@ def dsm_env(image: Mapping[str, Any]) -> list[str]:
     return [leftover if entry.startswith(f"{LEFTOVER_NAME}=") else entry for entry in entries]
 
 
-def dsm_run_args(image: Mapping[str, Any], reference: str, data: Path | str, site: Site) -> list[str]:
+def dsm_run_args(
+    image: Mapping[str, Any], reference: str, data: Path | str, site: Site, extra: Sequence[str] = ()
+) -> list[str]:
     """``docker run`` für einen Container, wie DSM 6.2 ihn per Mausklick anlegt
     (server/tests/fixtures/dsm_container_inspect.json): Name und Hostname ``stowly``, Terminal und offene
     Eingabe, Netz ``bridge``, ``restart always``, CPU-Priorität 50, die Ports, ein Ordner des Rechners als
-    ``/data`` und die ganze Umgebung des Images ausdrücklich.
+    ``/data`` und die ganze Umgebung des Images ausdrücklich; ``extra``: weitere Variablen, die der
+    Anwender in DSM eingetragen hat.
 
     Alles andere (Befehl, Benutzer, Healthcheck, Labels) übernimmt Docker aus dem Image; ``inspect`` zeigt es
     dann wie bei DSM am Container.
@@ -1667,7 +2403,7 @@ def dsm_run_args(image: Mapping[str, Any], reference: str, data: Path | str, sit
     args += ["--network", "bridge", "--restart", "always", "--cpu-shares", "50"]
     args += ["--publish", f"{site.http_port}:8010", "--publish", f"{site.https_port}:8443"]
     args += ["--volume", f"{data}:/data:rw"]
-    for entry in dsm_env(image):
+    for entry in [*dsm_env(image), *extra]:
         args += ["--env", entry]
     return [*args, reference]
 
@@ -1764,10 +2500,16 @@ def update_report(run: Run, data: Path) -> str:
 
 
 def wait_for_update(
-    run: Run, data: Path, timeout_s: float = UPDATE_WAIT_S
+    run: Run,
+    data: Path,
+    timeout_s: float = UPDATE_WAIT_S,
+    *,
+    version: str | None = None,
+    watch: Callable[[], None] | None = None,
 ) -> tuple[dict[str, str], Waited[bool]]:
-    """Wartet, bis ``update/state`` ``done`` oder ``failed`` meldet; liefert den letzten Stand und wie das
-    Warten endete. Jeder neue Stand steht im Log."""
+    """Wartet, bis ``update/state`` ``done`` oder ``failed`` meldet, mit ``version`` für genau diese Version
+    (sonst stünde während eines zweiten Updates noch das Ende des ersten da); liefert den letzten Stand und
+    wie das Warten endete. Jeder neue Stand steht im Log. ``watch`` läuft bei jedem Nachsehen mit."""
     started = run.clock.monotonic()
     seen: dict[str, str] = {}
     shown = ""
@@ -1783,7 +2525,10 @@ def wait_for_update(
         if now != shown:
             shown = now
             run.report.line(f"  update/state nach {run.clock.monotonic() - started:.0f} s: {now}")
-        return True if seen.get("state") in ("done", "failed") else None
+        if watch is not None:
+            watch()
+        finished = seen.get("state") in ("done", "failed")
+        return True if finished and (version is None or seen.get("version") == version) else None
 
     waited = run.wait(probe, timeout_s=timeout_s, interval_s=UPDATE_POLL_S)
     return seen, waited
@@ -2026,6 +2771,46 @@ def into_registry(run: Run, source: str, target: str) -> Done:
     return run.docker("push", target, timeout_s=PUSH_S) if tagged.ok else tagged
 
 
+@dataclass(frozen=True)
+class Released:
+    """Die veröffentlichten Images, lokal geladen: 0.6.1 und 0.5.1, aus dem der Updater beim Anwender stammt;
+    je die Beschreibung (``inspect``) und der Name, unter dem es lokal liegt."""
+
+    old: dict[str, Any]
+    old_name: str
+    updater: dict[str, Any]
+    updater_name: str
+
+
+def load_released(run: Run, s: StageReport) -> Released | None:
+    """Lädt 0.6.1 und 0.5.1 (``pull_released``); ``None``, wenn eines von keiner Seite kam."""
+    old_name, old, old_trouble = pull_released(run, OLD_VERSION)
+    updater_name, updater, updater_trouble = pull_released(run, UPDATER_VERSION)
+    trouble = "; ".join([*old_trouble, *updater_trouble])
+    if not s.expect(
+        f"veröffentlichte Images {OLD_VERSION} und {UPDATER_VERSION} geladen",
+        old is not None and updater is not None,
+        expected=f"docker pull endet mit 0 (von {RELEASED}, sonst von Docker Hub), beide Images liegen lokal",
+        got=trouble,
+        note=f"{old_name} und {updater_name}",
+    ):
+        return None
+    assert old is not None and updater is not None
+    if trouble:
+        run.report.warning(
+            f"{TITLE}, Stufe {s.number}",
+            f"{RELEASED} gab ein veröffentlichtes Image nicht heraus (der Lauf fragt ohne Anmeldung); "
+            f"dasselbe kam von Docker Hub ({HUB}). {trouble}",
+        )
+    return Released(old, old_name, updater, updater_name)
+
+
+def image_user(image: Mapping[str, Any]) -> list[str]:
+    """``--user`` für ``docker exec``: der Benutzer, als der der Server in diesem Image läuft."""
+    user = dig(image, "Config", "User")
+    return ["--user", str(user)] if user else []
+
+
 def stage_update(run: Run, s: StageReport) -> None:
     """Stufe 5: der Weg des Anwenders, mit echten Teilen.
 
@@ -2033,43 +2818,32 @@ def stage_update(run: Run, s: StageReport) -> None:
     Ordner des Rechners als /data), eingerichtet über die Schnittstelle, daneben der Updater aus dem Image
     0.5.1, angelegt mit dem Befehl der App. Das Update holt den Kandidaten als 99.0.0 aus einer Registry im
     Lauf. Danach muss alles Eingerichtete weiter gelten.
+
+    Dann der nächste Schritt des Anwenders: Den Befehl, den die App jetzt für den Updater zeigt, kopiert er in
+    eine Shell (``updater_from_app``, mit sh und mit bash), und der neue Updater bringt ein zweites Update
+    (``second_update``). Zuletzt der Weg zurück von Hand auf 0.6.1 (``way_back``), immer wenn das erste Update
+    gelang: Das zweite braucht den Updater aus der App, der Weg zurück nur den Datenordner.
     """
     site = run.site
     old_reference, new_reference = f"{site.repository}:{OLD_VERSION}", f"{site.repository}:{NEW_VERSION}"
 
     if not start_registry(run, s):
         return
-
-    # Die veröffentlichten Images, und beide Seiten des Updates in der Registry.
-    released_old, old_image, old_trouble = pull_released(run, OLD_VERSION)
-    released_updater, updater_image, updater_trouble = pull_released(run, UPDATER_VERSION)
-    trouble = "; ".join([*old_trouble, *updater_trouble])
-    if not s.expect(
-        f"veröffentlichte Images {OLD_VERSION} und {UPDATER_VERSION} geladen",
-        old_image is not None and updater_image is not None,
-        expected=f"docker pull endet mit 0 (von {RELEASED}, sonst von Docker Hub), beide Images liegen lokal",
-        got=trouble,
-        note=f"{released_old} und {released_updater}",
-    ):
+    released = load_released(run, s)
+    if released is None:
         return
-    assert old_image is not None and updater_image is not None
-    if trouble:
-        run.report.warning(
-            f"{TITLE}, Stufe {s.number}",
-            f"{RELEASED} gab ein veröffentlichtes Image nicht heraus (der Lauf fragt ohne Anmeldung); "
-            f"dasselbe kam von Docker Hub ({HUB}). {trouble}",
-        )
 
-    seen = version_for_updater(old_image, old_reference)
+    seen = version_for_updater(released.old, old_reference)
     if not s.expect(
         f"der Updater liest {OLD_VERSION} als laufende Version",
         seen == OLD_VERSION and numbers(NEW_VERSION) > numbers(OLD_VERSION),
         expected=f"Label {VERSION_LABEL} oder Tag nennen {OLD_VERSION}; {NEW_VERSION} ist neuer",
-        got=f"Label {dig(old_image, 'Config', 'Labels', VERSION_LABEL)!r}, also {seen}",
+        got=f"Label {dig(released.old, 'Config', 'Labels', VERSION_LABEL)!r}, also {seen}",
     ):
         return
 
-    pushed_old = into_registry(run, released_old, old_reference)
+    # Beide Seiten des Updates in der Registry.
+    pushed_old = into_registry(run, released.old_name, old_reference)
     pushed_new = into_registry(run, run.image, new_reference) if pushed_old.ok else Done(-1)
     # Der Name des Kandidaten in der Registry fällt lokal wieder weg: So lädt der Updater wirklich.
     local_only = pushed_new.ok and untag(run, new_reference) and run.image_info(run.image) is not None
@@ -2088,31 +2862,8 @@ def stage_update(run: Run, s: StageReport) -> None:
 
     # Der Container wie aus DSM.
     data = run.new_data_folder()
-    run.owned.add(run.owned.containers, SERVER, PREVIOUS)
-    args = dsm_run_args(old_image, old_reference, data, site)
-    count = args.count("--env")
-    started = run.docker(
-        *args,
-        show=f"run --detach --name {SERVER} --hostname {SERVER} --tty --interactive --network bridge "
-        f"--restart always … --volume <Ordner>:/data:rw ({count} Variablen des Images ausdrücklich, "
-        f"{LEFTOVER_NAME}={LEFTOVER_VALUE}) {old_reference}",
-    )
-    # Die ganze ID, wie die App sie in den Befehl für den Updater schreibt.
-    old_id = str(dig(run.container(SERVER), "Id") or "") if started.ok else ""
-    if not s.expect(
-        f"Container wie aus DSM angelegt ({OLD_VERSION})",
-        _CONTAINER_ID.fullmatch(old_id),
-        expected=f"docker run endet mit 0, und es gibt den Container {SERVER}",
-        got=f"Exit-Code {started.code}: {run.text(started.text, 3)}",
-        diagnosis=lambda: containers_report(run, SERVER),
-    ):
-        return
-    run.owned.add(run.owned.containers, old_id)
-    if not runs_image(
-        run, s, f"es läuft das veröffentlichte {OLD_VERSION} (Image-ID)", old_image, f"{released_old}"
-    ):
-        return
-    if not expect_healthy(run, s, f"{OLD_VERSION} ist healthy"):
+    old_id = start_like_dsm(run, s, "", released, data)
+    if old_id is None:
         return
     health = check_health(run, s, f"{OLD_VERSION}: /api/health über {site.http_port}")
     if health is None:
@@ -2125,72 +2876,87 @@ def stage_update(run: Run, s: StageReport) -> None:
     )
 
     # Einrichten, was beim Anwender eingerichtet ist.
-    user = ["--user", str(dig(old_image, "Config", "User"))] if dig(old_image, "Config", "User") else []
+    user = image_user(released.old)
     installed = set_up(run, s, user)
     if installed is None:
         return
 
     # Der Updater aus dem Image 0.5.1, mit dem Befehl der App.
-    if not start_updater(run, s, old_id, updater_image, released_updater, data, installed.token):
+    if not start_updater(run, s, "", old_id, released, data):
         return
+    updater_ready(run, s, "App zeigt „Updater bereit“", installed.token, UPDATER_VERSION)
 
     # Das Update anfordern, wie der Server es täte, und zusehen.
-    asked = run.docker(
-        *("exec", *user, SERVER, "python", "-c", REQUEST_CODE, NEW_VERSION, DEVICE, UPDATE_FOLDER),
-        show=f"{' '.join(('exec', *user, SERVER))} python -c <updates.write_request> {NEW_VERSION} {DEVICE}",
+    if not request_update(run, s, "", user, NEW_VERSION):
+        return
+    if not expect_update(
+        run, s, data, "Update endet mit done", outcome="done", version=NEW_VERSION, before=OLD_VERSION
+    ):
+        return
+    if after_update(run, s, installed, data, old_id):
+        new_id = str(dig(run.container(SERVER), "Id") or "")
+        if updater_from_app(run, s, installed, data, new_id):
+            second_update(run, s, installed, data, new_id)
+    way_back(run, s, released, installed, data)
+
+
+def start_like_dsm(
+    run: Run, s: StageReport, label: str, released: Released, data: Path, extra_env: Sequence[str] = ()
+) -> str | None:
+    """Der Container wie aus DSM (``dsm_run_args``) mit 0.6.1 aus der Registry des Laufs: Von dort holt der
+    Updater auch die neue Version. Liefert seine ganze ID, wie die App sie in den Befehl für den Updater
+    schreibt; ``None``, wenn er nicht mit 0.6.1 läuft und healthy wird."""
+    site = run.site
+    reference = f"{site.repository}:{OLD_VERSION}"
+    run.owned.add(run.owned.containers, SERVER, PREVIOUS)
+    count = len(dsm_env(released.old))
+    started = run.docker(
+        *dsm_run_args(released.old, reference, data, site, extra_env),
+        show=f"run --detach --name {SERVER} --hostname {SERVER} --tty --interactive --network bridge "
+        f"--restart always … --volume <Ordner>:/data:rw ({count} Variablen des Images ausdrücklich, "
+        f"{', '.join([f'{LEFTOVER_NAME}={LEFTOVER_VALUE}', *extra_env])}) {reference}",
     )
+    # Die ganze ID, wie die App sie in den Befehl für den Updater schreibt.
+    old_id = str(dig(run.container(SERVER), "Id") or "") if started.ok else ""
     if not s.expect(
-        f"Update auf {NEW_VERSION} angefordert (write_request)",
-        asked.ok,
-        expected="docker exec endet mit 0",
-        got=f"Exit-Code {asked.code}: {run.text(asked.text, 4)}",
+        f"{label}Container wie aus DSM angelegt ({OLD_VERSION})",
+        _CONTAINER_ID.fullmatch(old_id),
+        expected=f"docker run endet mit 0, und es gibt den Container {SERVER}",
+        got=f"Exit-Code {started.code}: {run.text(started.text, 3)}",
+        diagnosis=lambda: containers_report(run, SERVER),
     ):
-        return
-    state, waited = wait_for_update(run, data)
-    log = update_file(run, data, "log")
-    if log and state.get("state") == "done":
-        # Nach einem Fehlschlag steht das Log in der Diagnose.
-        run.report.line("update/log:")
-        run.report.quote(log, lines=60)
-    if not s.expect(
-        "Update endet mit done",
-        state.get("state") == "done"
-        and state.get("version") == NEW_VERSION
-        and state.get("from") == OLD_VERSION,
-        expected=f"update/state: state=done, version={NEW_VERSION}, from={OLD_VERSION}",
-        got=(
-            f"{waited.after}: state={state.get('state', 'fehlt')}, version={state.get('version', '')}, "
-            f"from={state.get('from', '')}, message={state.get('message', '')}"
-        ),
-        diagnosis=lambda: update_report(run, data),
-        note=waited.after,
+        return None
+    run.owned.add(run.owned.containers, old_id)
+    if not runs_image(
+        run,
+        s,
+        f"{label}es läuft das veröffentlichte {OLD_VERSION} (Image-ID)",
+        released.old,
+        released.old_name,
     ):
-        return
-    after_update(run, s, installed, data, old_id)
+        return None
+    if not expect_healthy(run, s, f"{label}{OLD_VERSION} ist healthy"):
+        return None
+    return old_id
 
 
 def start_updater(
-    run: Run,
-    s: StageReport,
-    server_id: str,
-    updater_image: Mapping[str, Any],
-    released: str,
-    data: Path,
-    token: str,
+    run: Run, s: StageReport, label: str, server_id: str, released: Released, data: Path
 ) -> bool:
-    """Legt den Updater-Container an und wartet, bis er sich gemeldet hat (``update/updater``; in der App
-    „Updater bereit")."""
+    """Legt den Updater aus dem Image 0.5.1 an, mit dem Befehl, den die App von 0.6.1 zeigt, und wartet, bis
+    er sich gemeldet hat (``update/updater``)."""
     # Die App nennt das Image mit STOWLY_IMAGE_REF und STOWLY_IMAGE_TAG des Images, also unter seinem Namen
     # auf Docker Hub. Das von ghcr.io geladene Image bekommt lokal diesen Namen: So lädt nichts nach. Kam
     # es schon von Docker Hub, heißt es so.
+    updater_image = released.updater
     env = dict(entry.split("=", 1) for entry in dig(updater_image, "Config", "Env") or [] if "=" in entry)
-    reference = released
+    reference = released.updater_name
     shown = f"{env.get('STOWLY_IMAGE_REF', '')}:{env.get('STOWLY_IMAGE_TAG') or UPDATER_VERSION}"
     if _IMAGE_NAME.fullmatch(shown):
         named = run.image_info(shown)
         if named is None and familiar(shown) not in run.tags():
             run.owned.add(run.owned.tags, shown)
-            if run.docker("tag", released, shown).ok:
+            if run.docker("tag", released.updater_name, shown).ok:
                 reference = shown
         elif named is not None and named.get("Id") == updater_image.get("Id"):
             reference = shown
@@ -2198,7 +2964,7 @@ def start_updater(
     started = run.docker(*updater_run_args(reference, server_id))
     info = run.container(UPDATER) if started.ok else None
     if not s.expect(
-        f"Updater aus {UPDATER_VERSION} angelegt, mit dem Befehl der App",
+        f"{label}Updater aus {UPDATER_VERSION} angelegt, mit dem Befehl der App",
         info is not None and info.get("Image") == updater_image.get("Id"),
         expected=f"docker run endet mit 0, der Container {UPDATER} läuft mit dem Image {UPDATER_VERSION}",
         got=f"Exit-Code {started.code}: {run.text(started.text, 3)}; Image {short(dig(info, 'Image'))}",
@@ -2216,53 +2982,105 @@ def start_updater(
         return True if beat.get("kind") == "container" and beat.get("target") == SERVER else None
 
     waited = run.wait(reported, timeout_s=HEARTBEAT_WAIT_S, interval_s=2.0)
-    if not s.expect(
-        f"Updater meldet sich, Ziel {SERVER}",
+    return s.expect(
+        f"{label}Updater meldet sich, Ziel {SERVER}",
         waited.answer,
         expected=f"update/updater mit kind=container, target={SERVER}, nach höchstens {HEARTBEAT_WAIT_S:.0f} s",
         got=f"{' | '.join(f'{key}={value}' for key, value in beat.items()) or 'die Datei fehlt'} {waited.after}",
         diagnosis=lambda: containers_report(run, UPDATER, SERVER, logs=6),
         note=f"Version {beat.get('version')}",
-    ):
-        return False
+    )
+
+
+def updater_ready(run: Run, s: StageReport, name: str, token: str, version: str) -> bool:
+    """Zeigt die App „Updater bereit", für einen Updater-Container dieser Version?"""
     status = run.api("GET", "/api/integrations", token=token)
     update = dig(status.json(), "update") or {}
-    s.expect(
-        "App zeigt „Updater bereit“",
+    return s.expect(
+        name,
         status.status == 200
         and update.get("updater_ready") is True
         and update.get("updater_kind") == "container"
-        and update.get("updater_version") == UPDATER_VERSION,
-        expected=f"updater_ready true, updater_kind container, updater_version {UPDATER_VERSION}",
+        and update.get("updater_version") == version,
+        expected=f"updater_ready true, updater_kind container, updater_version {version}",
         got=f"{describe(status)}: updater_ready {update.get('updater_ready')!r}, updater_kind "
         f"{update.get('updater_kind')!r}, updater_version {update.get('updater_version')!r}",
     )
-    return True
 
 
-def after_update(run: Run, s: StageReport, installed: Installed, data: Path, old_id: str) -> None:
-    """Nach dem Update: Es läuft der Kandidat, von außen erreichbar, und alles Eingerichtete gilt weiter."""
+def request_update(run: Run, s: StageReport, label: str, user: Sequence[str], version: str) -> bool:
+    """Fordert das Update an, wie der Server es täte: mit seinem eigenen Code im Container."""
+    asked = run.docker(
+        *("exec", *user, SERVER, "python", "-c", REQUEST_CODE, version, DEVICE, UPDATE_FOLDER),
+        show=f"{' '.join(('exec', *user, SERVER))} python -c <updates.write_request> {version} {DEVICE}",
+    )
+    return s.expect(
+        f"{label}Update auf {version} angefordert (write_request)",
+        asked.ok,
+        expected="docker exec endet mit 0",
+        got=f"Exit-Code {asked.code}: {run.text(asked.text, 4)}",
+    )
+
+
+def expect_update(
+    run: Run,
+    s: StageReport,
+    data: Path,
+    name: str,
+    *,
+    outcome: str,
+    version: str,
+    before: str,
+    watch: Callable[[], None] | None = None,
+) -> bool:
+    """Wartet auf das Ende des Updates auf ``version`` und prüft, wie es endete: mit ``outcome`` (``done``
+    oder ``failed``), von ``before``."""
+    state, waited = wait_for_update(run, data, version=version, watch=watch)
+    log = update_file(run, data, "log")
+    if log and state.get("state") == outcome:
+        # Sonst steht das Log in der Diagnose.
+        run.report.line("update/log:")
+        run.report.quote(log, lines=60)
+    return s.expect(
+        name,
+        state.get("state") == outcome and state.get("version") == version and state.get("from") == before,
+        expected=f"update/state: state={outcome}, version={version}, from={before}",
+        got=(
+            f"{waited.after}: state={state.get('state', 'fehlt')}, version={state.get('version', '')}, "
+            f"from={state.get('from', '')}, message={state.get('message', '')}"
+        ),
+        diagnosis=lambda: update_report(run, data),
+        note=waited.after,
+        key=True,
+    )
+
+
+def after_update(
+    run: Run, s: StageReport, installed: Installed, data: Path, old_id: str, label: str = ""
+) -> bool:
+    """Nach einem Update: Es läuft der Kandidat, von außen erreichbar, und alles Eingerichtete gilt weiter.
+    Liefert, ob er healthy und von außen erreichbar ist: Nur dann lohnt der nächste Schritt."""
     site = run.site
     token = installed.token
-    if not runs_image(run, s, "danach läuft der Kandidat (Image-ID)", run.candidate, "der Kandidat"):
-        return
+    if not runs_image(run, s, f"{label}danach läuft der Kandidat (Image-ID)", run.candidate, "der Kandidat"):
+        return False
     info = run.container(SERVER) or {}
     names = run.container_names()
     s.expect(
-        "alter Container gelöscht",
+        f"{label}alter Container gelöscht",
         info.get("Id") != old_id and PREVIOUS not in names and run.container(old_id) is None,
         expected=f"ein neuer Container {SERVER}, kein {PREVIOUS} mehr",
         got=f"{SERVER} ist {short(info.get('Id'))} (vorher {short(old_id)}), {PREVIOUS} "
         f"{'noch da' if PREVIOUS in names else 'weg'}",
     )
-    expect_healthy(run, s, "Kandidat ist healthy")
+    healthy = expect_healthy(run, s, f"{label}Kandidat ist healthy")
     # Die Geräte im Haus vertrauen der Zertifizierungsstelle von vor dem Update: Gegen sie wird geprüft.
-    if not checks_from_outside(run, s, ca=installed.ca):
-        return
+    if not checks_from_outside(run, s, label, ca=installed.ca):
+        return False
     if installed.ca is not None:
         again = run.http("GET", f"{site.http}/api/setup/ca.crt")
         s.expect(
-            "CA mit demselben Fingerabdruck",
+            f"{label}CA mit demselben Fingerabdruck",
             again.status == 200 and again.body == installed.ca,
             expected=f"das Zertifikat von vor dem Update (SHA-256 {fingerprint_of(installed.ca)[:23]}…)",
             got=f"{describe(again)}, SHA-256 {fingerprint_of(again.body)[:23]}…",
@@ -2270,12 +3088,12 @@ def after_update(run: Run, s: StageReport, installed: Installed, data: Path, old
 
     setup = run.api("GET", "/api/setup", token=token)
     s.expect(
-        "Geräte-Token gilt noch",
+        f"{label}Geräte-Token gilt noch",
         setup.status == 200,
         expected="GET /api/setup mit dem Token: Status 200",
         got=describe(setup),
     )
-    login(run, s, "Anmeldung mit dem Passwort gilt noch", installed.password)
+    login(run, s, f"{label}Anmeldung mit dem Passwort gilt noch", installed.password)
 
     shown, trouble = read_settings(run, token)
     for area, before in installed.settings.items():
@@ -2288,24 +3106,24 @@ def after_update(run: Run, s: StageReport, installed: Installed, data: Path, old
             same = same and dig(kept.json(), "token") == installed.sensor_token and answer.status == 200
             extra = f"; Token lesen: Status {kept.status}; Sensor mit dem Token: {describe(answer)}"
         s.expect(
-            f"gilt weiter: {area}",
+            f"{label}gilt weiter: {area}",
             same,
             expected=f"wie vor dem Update: {as_json(before)}",
             got=as_json(shown[area]) + extra + (f" ({trouble})" if trouble else ""),
         )
     if "Sicherung" in installed.settings:
-        backup_now(run, s, token)
+        backup_now(run, s, token, label)
 
     env = [str(entry) for entry in dig(info, "Config", "Env") or []]
     s.expect(
-        f"Rest {LEFTOVER_NAME}={LEFTOVER_VALUE} klebt",
+        f"{label}Rest {LEFTOVER_NAME}={LEFTOVER_VALUE} klebt",
         f"{LEFTOVER_NAME}={LEFTOVER_VALUE}" in env,
         expected="die Variable steht noch am Container",
         got=", ".join(entry for entry in env if entry.startswith("STOWLY_")) or "keine Variable STOWLY_*",
     )
     kept = not_from_image(info, run.candidate)
     s.expect(
-        "sonst kommt alles vom Kandidaten (Befehl, Probe, Umgebung, Labels)",
+        f"{label}sonst kommt alles vom Kandidaten (Befehl, Probe, Umgebung, Labels)",
         not kept,
         expected="Befehl, Probe, Benutzer, Arbeitsordner und Labels wie im Image des Kandidaten, die Umgebung "
         "bis auf den Rest ebenso",
@@ -2315,18 +3133,20 @@ def after_update(run: Run, s: StageReport, installed: Installed, data: Path, old
     binds = host.get("Binds") or []
     ports = {port: dig(host, "PortBindings", f"{port}/tcp", 0, "HostPort") for port in (8010, 8443)}
     s.expect(
-        "Ports, Datenordner und Neustart-Regel übernommen",
+        f"{label}Ports, Datenordner und Neustart-Regel übernommen",
         ports == {8010: str(site.http_port), 8443: str(site.https_port)}
         and f"{data}:/data:rw" in binds
         and dig(host, "RestartPolicy", "Name") == "always",
         expected=f"Ports {site.http_port} und {site.https_port}, der Ordner als /data, restart always",
         got=f"Ports {ports}, {len(binds)} Ordner eingebunden, restart {dig(host, 'RestartPolicy', 'Name')!r}",
     )
+    return healthy
 
 
-def backup_now(run: Run, s: StageReport, token: str) -> bool:
+def backup_now(run: Run, s: StageReport, token: str, label: str = "") -> bool:
     """„Jetzt sichern": Der Server legt eine verschlüsselte Sicherung in seinen Ordner, und sie lässt sich
     von dort herunterladen."""
+    name = f"{label}„Jetzt sichern“ legt eine Datei in den Ordner"
     made = Reply(0, error="nicht versucht")
     for _attempt in range(BACKUP_TRIES):
         made = run.api("POST", "/api/backup/run", token=token, timeout_s=60.0)
@@ -2334,23 +3154,504 @@ def backup_now(run: Run, s: StageReport, token: str) -> bool:
             break
         # 409: Gerade läuft die tägliche Sicherung (gleich nach dem Start nachgeholt); kurz warten.
         run.clock.sleep(BACKUP_PAUSE_S)
-    name, size = dig(made.json(), "name"), dig(made.json(), "size")
-    if made.status != 200 or not isinstance(name, str):
+    file_name, size = dig(made.json(), "name"), dig(made.json(), "size")
+    if made.status != 200 or not isinstance(file_name, str):
         return s.expect(
-            "„Jetzt sichern“ legt eine Datei in den Ordner",
+            name,
             False,
             expected="POST /api/backup/run: Status 200 mit dem Namen der Datei",
             got=describe(made),
             diagnosis=lambda: containers_report(run, SERVER, logs=6),
         )
-    file = run.api("GET", f"/api/backup/files/{quote(name, safe='')}", token=token, timeout_s=60.0)
+    file = run.api("GET", f"/api/backup/files/{quote(file_name, safe='')}", token=token, timeout_s=60.0)
     return s.expect(
-        "„Jetzt sichern“ legt eine Datei in den Ordner",
+        name,
         file.status == 200 and len(file.body) == size and file.body.startswith(b"age-encryption.org/v1"),
-        expected=f"{name} liegt im Ordner und ist eine age-Datei mit {size} Bytes",
+        expected=f"{file_name} liegt im Ordner und ist eine age-Datei mit {size} Bytes",
         got=f"{describe(file)}, {len(file.body)} Bytes",
         note=f"{size} Bytes",
     )
+
+
+def app_command(run: Run, s: StageReport, token: str, server_id: str) -> str | None:
+    """Der Befehl für den Updater, wie die App ihn zeigt (``update.updater_command`` in
+    ``GET /api/integrations``); er muss genau der für diesen Container sein (``updater_command``)."""
+    status = run.api("GET", "/api/integrations", token=token)
+    command = dig(status.json(), "update", "updater_command")
+    if not s.expect(
+        "die App zeigt den Befehl für den Updater",
+        status.status == 200 and command == updater_command(server_id),
+        expected=f"update.updater_command: der Befehl aus docs/integrationen.md, 10.7, für {short(server_id)}",
+        got=f"{describe(status)}: {fit(str(command), 500)}",
+    ):
+        return None
+    return str(command)
+
+
+def updater_from_app(run: Run, s: StageReport, installed: Installed, data: Path, server_id: str) -> bool:
+    """(a) Der Befehl, den die App nach dem Update für den Updater zeigt, kopiert in eine Shell dieses
+    Rechners, erst ``sh``, dann ``bash``: Jedes Mal ersetzt er den Updater durch einen aus dem Image, das in
+    ``stowly`` läuft; der meldet sich, und die App zeigt „Updater bereit". So kommt der Anwender vom Updater
+    aus 0.5.1 weg."""
+    command = app_command(run, s, installed.token, server_id)
+    if command is None:
+        return False
+    version = str(dig(run.http("GET", f"{run.site.http}/api/health").json(), "version"))
+    passed = True
+    for shell in SHELLS:
+        passed = updater_by_shell(run, s, shell, command, data, installed.token, version) and passed
+    return passed
+
+
+def updater_by_shell(
+    run: Run, s: StageReport, shell: str, command: str, data: Path, token: str, version: str
+) -> bool:
+    """Der Befehl der App in dieser Shell: Danach läuft ein neuer Updater aus dem Image von ``stowly``, er
+    schreibt ``update/updater``, und die App zeigt ihn als bereit."""
+    label = f"{shell} -c: "
+    before = str(dig(run.container(UPDATER), "Id") or "")
+    image = dig(run.container(SERVER), "Image")
+    done = run.shell(shell, command, timeout_s=PULL_S)
+    info = run.container(UPDATER) if done.ok else None
+    if not s.expect(
+        f"{label}der Befehl der App legt den Updater neu an",
+        info is not None
+        and info.get("Id") != before
+        and info.get("Image") == image
+        and dig(info, "State", "Running") is True,
+        expected=f"Exit-Code 0, danach ein neuer Container {UPDATER} aus dem Image von {SERVER} ({short(image)})",
+        got=f"Exit-Code {done.code}: {run.text(done.text, 3)}; {UPDATER} {short(dig(info, 'Id'))}, Image "
+        f"{short(dig(info, 'Image'))}, {health_of(info)}",
+        diagnosis=lambda: containers_report(run, UPDATER, logs=6),
+    ):
+        return False
+    # Erst ein Herzschlag nach der Sekunde, in der der neue Updater startete, stammt sicher von ihm: Der
+    # vorige schrieb womöglich noch in derselben Sekunde.
+    started = parse_stamp(dig(info, "State", "StartedAt"))
+    beat: dict[str, str] = {}
+
+    def reported() -> bool | None:
+        nonlocal beat
+        text = update_file(run, data, "updater")
+        beat = read_fields(text) if text is not None else {}
+        seen = parse_stamp(beat.get("seen_at"))
+        fresh = seen is not None and started is not None and seen > started
+        wanted = (
+            beat.get("kind") == "container"
+            and beat.get("target") == SERVER
+            and beat.get("version") == version
+        )
+        return True if fresh and wanted else None
+
+    waited = run.wait(reported, timeout_s=HEARTBEAT_WAIT_S, interval_s=2.0)
+    if not s.expect(
+        f"{label}er meldet sich (update/updater)",
+        waited.answer,
+        expected=f"update/updater mit kind=container, target={SERVER}, version={version} und seen_at nach dem "
+        f"Start des Containers, nach höchstens {HEARTBEAT_WAIT_S:.0f} s",
+        got=f"{' | '.join(f'{key}={value}' for key, value in beat.items()) or 'die Datei fehlt'} {waited.after}"
+        + ("" if started is not None else f"; StartedAt {dig(info, 'State', 'StartedAt')!r} ist unlesbar"),
+        diagnosis=lambda: containers_report(run, UPDATER, logs=6),
+        note=waited.after,
+    ):
+        return False
+    return updater_ready(run, s, f"{label}App zeigt „Updater bereit“", token, version)
+
+
+def second_update(run: Run, s: StageReport, installed: Installed, data: Path, server_id: str) -> None:
+    """(b) Ein zweites Update, jetzt durch den Updater aus dem Kandidaten: noch einmal der Kandidat, unter
+    einer höheren ausgedachten Nummer. Danach dieselben Prüfungen wie nach dem ersten."""
+    label = "zweites Update: "
+    reference = f"{run.site.repository}:{NEXT_VERSION}"
+    pushed = into_registry(run, run.image, reference)
+    local_only = pushed.ok and untag(run, reference)
+    if not s.expect(
+        f"{label}Kandidat als {NEXT_VERSION} in der Registry",
+        local_only,
+        expected="docker tag und push enden mit 0, und der Name fällt lokal wieder weg",
+        got=run.text(pushed.text, 3) if not pushed.ok else f"lokal ließ sich {reference} nicht entfernen",
+    ):
+        return
+    # So liest der Updater die laufende Version: das Label des Kandidaten, sonst der Tag, unter dem er kam.
+    running = str(dig(run.container(SERVER), "Config", "Image") or "")
+    before = version_for_updater(run.candidate, running) or UNKNOWN_VERSION
+    if not request_update(run, s, label, image_user(run.candidate), NEXT_VERSION):
+        return
+    if not expect_update(
+        run, s, data, f"{label}Update endet mit done", outcome="done", version=NEXT_VERSION, before=before
+    ):
+        return
+    after_update(run, s, installed, data, server_id, label)
+
+
+def way_back(run: Run, s: StageReport, released: Released, installed: Installed, data: Path) -> None:
+    """(e) Der Weg zurück von Hand: Der Container mit dem Kandidaten geht; an seine Stelle kommt einer aus dem
+    veröffentlichten 0.6.1, mit demselben Datenordner und denselben Ports, wie der Anwender ihn in DSM
+    anlegte. Er wird healthy, ist von außen erreichbar, und die Anmeldung gilt noch."""
+    label = f"zurück auf {OLD_VERSION}: "
+    site = run.site
+    removed = run.docker("rm", "--force", "--volumes", SERVER)
+    started = Done(-1)
+    if removed.ok:
+        started = run.docker(
+            *dsm_run_args(released.old, released.old_name, data, site),
+            show=f"run --detach --name {SERVER} … --volume <derselbe Ordner>:/data:rw (die Umgebung des Images "
+            f"ausdrücklich) {released.old_name}",
+        )
+    failed = started if removed.ok else removed
+    if not s.expect(
+        f"{label}Container aus dem veröffentlichten {OLD_VERSION} angelegt",
+        removed.ok and started.ok,
+        expected=f"docker rm -f {SERVER} und docker run enden mit 0",
+        got=f"Exit-Code {failed.code}: {run.text(failed.text, 3)}",
+        diagnosis=lambda: containers_report(run, SERVER),
+    ):
+        return
+    if not runs_image(run, s, f"{label}es läuft {OLD_VERSION} (Image-ID)", released.old, released.old_name):
+        return
+    if not expect_healthy(run, s, f"{label}healthy"):
+        return
+    if not checks_from_outside(run, s, label, ca=installed.ca):
+        return
+    login(run, s, f"{label}Anmeldung mit dem Passwort gilt noch", installed.password)
+
+
+# --- Stufe 6: Compose-Ziel -------------------------------------------------------------------------
+
+
+def stage_compose_target(run: Run, s: StageReport) -> None:
+    """Stufe 6: der Befehl der App für den Updater neben einem Container aus Docker Compose.
+
+    Dort aktualisiert das Skript auf dem Rechner (updater/stowly-update.sh), nicht der Updater-Container. Legt
+    jemand ihn trotzdem mit dem Befehl der App an, läuft er, meldet sich aber nicht: Es entsteht keine Datei
+    update/updater, und die App zeigt keinen „Updater bereit". Sonst böte sie ein Update an, das der Updater
+    dann verweigerte.
+    """
+    try:
+        text = read_compose(run.compose)
+    except Problem as problem:
+        s.fail(
+            "Compose-Datei gelesen", expected=f"eine Compose-Datei in {run.compose.name}", got=str(problem)
+        )
+        return
+    folder = run.new_folder("stowly-image-test-ziel-")
+    file = folder / "docker-compose.yml"
+    file.write_bytes(text.encode("utf-8"))
+    shown = compose(run, file, "config", "--format", "json", quiet=True)
+    config = shown.data()
+    problems = compose_problems(config, run.site) if config is not None else [run.text(shown.text, 4)]
+    if not s.expect(
+        "Compose-Datei passt zum Prüfstand",
+        not problems,
+        expected=f"ein Dienst {SERVER} aus {PUBLISHED_IMAGE}, Ports {run.site.http_port} und "
+        f"{run.site.https_port}, Volume {VOLUME}",
+        got="; ".join(problems),
+    ):
+        return
+    if familiar(run.image) != PUBLISHED_IMAGE:
+        run.owned.add(run.owned.tags, PUBLISHED_IMAGE)
+        tagged = run.docker("tag", run.image, PUBLISHED_IMAGE)
+        if not tagged.ok:
+            s.fail(
+                f"Kandidat heißt lokal {PUBLISHED_IMAGE}", expected="docker tag endet mit 0", got=tagged.text
+            )
+            return
+    run.owned.add(run.owned.containers, SERVER, UPDATER)
+    run.owned.add(run.owned.volumes, VOLUME)
+    run.owned.add(run.owned.networks, NETWORK)
+    try:
+        if not compose_up(run, s, file, "up ohne Nachladen"):
+            return
+        if not runs_image(run, s, "es läuft der Kandidat (Image-ID)", run.candidate, "der Kandidat"):
+            return
+        if not expect_healthy(run, s, "healthy"):
+            return
+        made = first_password(run, s, "erstes Passwort gesetzt")
+        if made is None:
+            return
+        token = made[1]
+        server = run.container(SERVER) or {}
+        command = app_command(run, s, token, str(server.get("Id") or ""))
+        if command is None:
+            return
+        done = run.shell(SHELLS[0], command, timeout_s=PULL_S)
+        info = run.container(UPDATER) if done.ok else None
+        if not s.expect(
+            "der Befehl der App legt den Updater an",
+            info is not None and info.get("Image") == server.get("Image") and dig(info, "State", "Running"),
+            expected=f"Exit-Code 0, danach läuft {UPDATER} aus dem Image von {SERVER}",
+            got=f"Exit-Code {done.code}: {run.text(done.text, 3)}; {UPDATER} {health_of(info)}",
+            diagnosis=lambda: containers_report(run, UPDATER, logs=6),
+        ):
+            return
+        silent_updater(run, s, f"keine Datei update/updater (nach {SILENT_WAIT_S:.0f} s)")
+        info = run.container(UPDATER)
+        s.expect(
+            "der Updater läuft weiter",
+            dig(info, "State", "Running") is True and not dig(info, "RestartCount"),
+            expected=f"{UPDATER} läuft, ohne Neustart",
+            got=f"{health_of(info)}, {dig(info, 'RestartCount')}-mal neu gestartet",
+            diagnosis=lambda: containers_report(run, UPDATER, logs=6),
+        )
+        status = run.api("GET", "/api/integrations", token=token)
+        update = dig(status.json(), "update") or {}
+        s.expect(
+            "die App zeigt keinen „Updater bereit“",
+            status.status == 200 and update.get("updater_ready") is False,
+            expected="updater_ready false",
+            got=f"{describe(status)}: updater_ready {update.get('updater_ready')!r}, updater_kind "
+            f"{update.get('updater_kind')!r}",
+        )
+    finally:
+        # Der Updater zuerst: Solange er das Volume eingebunden hat, ließe down -v es stehen.
+        run.docker("rm", "--force", "--volumes", UPDATER, quiet=True)
+        compose(run, file, "down", "--volumes", timeout_s=DOWN_S, quiet=True)
+
+
+def silent_updater(run: Run, s: StageReport, name: str) -> bool:
+    """Schreibt der Updater ``update/updater``? Der Lauf sieht ``SILENT_WAIT_S`` lang im Container des Servers
+    nach (``docker exec … cat``): länger, als der Updater für zwei Herzschläge braucht."""
+
+    def appeared() -> str | None:
+        shown = run.docker("exec", SERVER, "cat", f"{UPDATE_FOLDER}/updater", quiet=True, merge=True)
+        if shown.ok:
+            fields = read_fields(shown.out)
+            return f"die Datei ist da: {' | '.join(f'{key}={value}' for key, value in fields.items())}"
+        if "No such file" in shown.out:
+            return None
+        return f"unklar, docker exec endet mit {shown.code}: {run.text(shown.out, 2)}"
+
+    waited = run.wait(appeared, timeout_s=SILENT_WAIT_S, interval_s=SILENT_POLL_S)
+    return s.expect(
+        name,
+        waited.answer is None and not waited.cut_short,
+        expected=f"cat {UPDATE_FOLDER}/updater findet im Container {SERVER} keine Datei, {SILENT_WAIT_S:.0f} s lang",
+        got=f"{waited.answer} {waited.after}"
+        if waited.answer
+        else f"Die Gesamtfrist war vorher um ({waited.after}).",
+        diagnosis=lambda: containers_report(run, UPDATER, logs=6),
+        key=True,
+    )
+
+
+# --- Stufe 7: Gegenproben --------------------------------------------------------------------------
+
+
+def stage_counter(run: Run, s: StageReport) -> None:
+    """Stufe 7: Gegenproben. Zwei Updates von 0.6.1 durch den Updater aus 0.5.1, die scheitern müssen; danach
+    läuft derselbe Container mit 0.6.1 wieder, healthy und erreichbar.
+
+    - **127.0.0.1**: ein Image, vom Kandidaten abgeleitet, dessen Server nur an 127.0.0.1 lauscht. Von außen
+      erreicht ihn niemand, und die Probe des Images findet ihn nicht gesund. Die Probe bis 0.6.1 fände ihn
+      gesund, und das Update endete mit ``done``; dass es so wäre, zeigt der Lauf vorher an einem eigenen
+      Container (``demonstrate``).
+    - **STOWLY_DEV**: ein Container wie aus DSM, an dem ein Name der Abbruch-Liste steht. Er klebt am Klon,
+      der Kandidat startet damit nicht, und update/log oder das Log des neuen Containers nennt den Grund.
+
+    Eine eigene Stufe und nicht ein Teil von Stufe 5: Jede Gegenprobe wartet, bis der Updater aufgibt (bis
+    zu 180 Sekunden), und braucht einen eigenen Container wie aus DSM samt Updater. So bleibt Stufe 5 der
+    Weg, der gelingen muss, und beide haben ihre Zeile im Hinweis am Ende.
+    """
+    site = run.site
+    if not start_registry(run, s):
+        return
+    released = load_released(run, s)
+    if released is None:
+        return
+    pushed = into_registry(run, released.old_name, f"{site.repository}:{OLD_VERSION}")
+    if not s.expect(
+        f"{OLD_VERSION} in der Registry",
+        pushed.ok,
+        expected="docker tag und push enden mit 0",
+        got=f"Exit-Code {pushed.code}: {run.text(pushed.text, 3)}",
+    ):
+        return
+
+    label = "127.0.0.1: "
+    derived = derive(run, s, label)
+    if derived is not None:
+        demonstrate(run, s, label, derived)
+        counter_update(run, s, label, released, DERIVED_VERSION)
+
+    label = "STOWLY_DEV: "
+    reference = f"{site.repository}:{NEW_VERSION}"
+    pushed = into_registry(run, run.image, reference)
+    local_only = pushed.ok and untag(run, reference)
+    if s.expect(
+        f"{label}Kandidat als {NEW_VERSION} in der Registry",
+        local_only,
+        expected="docker tag und push enden mit 0, und der Name fällt lokal wieder weg",
+        got=run.text(pushed.text, 3) if not pushed.ok else f"lokal ließ sich {reference} nicht entfernen",
+    ):
+        reason = f"{CONFIG_ERROR}{COUNTER_ENV.split('=', 1)[0]}"
+        counter_update(run, s, label, released, NEW_VERSION, extra_env=[COUNTER_ENV], reason=reason)
+
+
+def derive(run: Run, s: StageReport, label: str) -> str | None:
+    """Ein Image aus dem Kandidaten, dessen Server nur an 127.0.0.1 lauscht (``docker commit --change`` mit
+    ``DERIVED_CMD``), sonst gleich: Umgebung, Probe und Labels bleiben. Es liegt unter ``DERIVED_VERSION`` in
+    der Registry des Laufs; liefert diesen Namen. Der Lauf löscht es am Ende ganz (``Owned.images``)."""
+    reference = f"{run.site.repository}:{DERIVED_VERSION}"
+    run.owned.add(run.owned.containers, DERIVER)
+    run.owned.add(run.owned.tags, reference)
+    committed = Done(-1)
+    try:
+        created = run.docker("create", "--name", DERIVER, run.image)
+        committed = created
+        if created.ok:
+            committed = run.docker(
+                "commit", "--change", f"CMD {json.dumps(list(DERIVED_CMD))}", DERIVER, reference
+            )
+    finally:
+        run.docker("rm", "--force", "--volumes", DERIVER, quiet=True)
+    info = run.image_info(reference) if committed.ok else None
+    made = str(dig(info, "Id") or "") or committed.out.strip()
+    if committed.ok and made:
+        run.owned.add(run.owned.images, made)
+    config, wanted = dig(info, "Config") or {}, dig(run.candidate, "Config") or {}
+    keys = ("Env", "Healthcheck", "Labels", "User", "WorkingDir", "Entrypoint", "ExposedPorts", "Volumes")
+    odd = [key for key in keys if config.get(key) != wanted.get(key)]
+    if not s.expect(
+        f"{label}abgeleitetes Image: Server nur an 127.0.0.1, sonst wie der Kandidat",
+        info is not None and list(config.get("Cmd") or []) == list(DERIVED_CMD) and not odd,
+        expected=f"Cmd {json.dumps(list(DERIVED_CMD))}; Umgebung, Probe, Labels, Benutzer und Ports wie im "
+        "Kandidaten",
+        got=f"Exit-Code {committed.code}: {run.text(committed.text, 3)}"
+        if info is None
+        else f"Cmd {json.dumps(config.get('Cmd'), ensure_ascii=False)}; anders als im Kandidaten: "
+        f"{', '.join(odd) or 'nichts'}",
+    ):
+        return None
+    pushed = run.docker("push", reference, timeout_s=PUSH_S)
+    if not s.expect(
+        f"{label}abgeleitetes Image als {DERIVED_VERSION} in der Registry",
+        pushed.ok,
+        expected="docker push endet mit 0",
+        got=f"Exit-Code {pushed.code}: {run.text(pushed.text, 3)}",
+    ):
+        return None
+    return reference
+
+
+def demonstrate(run: Run, s: StageReport, label: str, reference: str) -> bool:
+    """Das abgeleitete Image, einmal für sich gestartet: Die Probe bis 0.6.1 (127.0.0.1) fände den Server
+    gesund, die Probe des Images nicht. Erst das macht das Update, das scheitern muss, zur Gegenprobe."""
+    run.owned.add(run.owned.containers, DEMO)
+    try:
+        started = run.docker("run", "--detach", "--name", DEMO, reference)
+        if not s.expect(
+            f"{label}abgeleitetes Image startet",
+            started.ok,
+            expected="docker run endet mit 0",
+            got=f"Exit-Code {started.code}: {run.text(started.text, 3)}",
+        ):
+            return False
+        last = Done(-1)
+
+        def old_probe_passes() -> bool | None:
+            nonlocal last
+            last = run.docker("exec", DEMO, *OLD_PROBE[1:], quiet=True, merge=True)
+            return True if last.ok else None
+
+        waited = run.wait(old_probe_passes, timeout_s=DEMO_WAIT_S, interval_s=2.0)
+        old = s.expect(
+            f"{label}die alte Probe (127.0.0.1) wäre gesund",
+            waited.answer,
+            expected=f"die Probe von {OLD_VERSION}, im Container aufgerufen, endet mit 0, nach höchstens "
+            f"{DEMO_WAIT_S:.0f} s",
+            got=f"Exit-Code {last.code} {waited.after}: {run.text(last.text, 2)}",
+            diagnosis=lambda: containers_report(run, DEMO, logs=6),
+            note=waited.after,
+        )
+        new = run.docker("exec", DEMO, *PROBE[1:], quiet=True, merge=True)
+        return (
+            s.expect(
+                f"{label}die Probe des Images ist es nicht",
+                new.code == 1,
+                expected="python -m stowly.healthcheck endet mit 1: Unter der eigenen Adresse antwortet niemand",
+                got=f"Exit-Code {new.code}: {run.text(new.text, 2)}",
+                note=run.text(new.text, 1),
+            )
+            and old
+        )
+    finally:
+        run.docker("rm", "--force", "--volumes", DEMO, quiet=True)
+
+
+def counter_update(
+    run: Run,
+    s: StageReport,
+    label: str,
+    released: Released,
+    version: str,
+    *,
+    extra_env: Sequence[str] = (),
+    reason: str | None = None,
+) -> None:
+    """Ein Update von 0.6.1 auf ``version``, das scheitern muss; danach läuft derselbe Container mit 0.6.1
+    wieder, healthy und erreichbar. ``reason``: der Anfang der Zeile, die den Grund nennt, in update/log oder
+    im Log des neuen Containers (das der Lauf liest, solange es den Container gibt)."""
+    data = run.new_data_folder()
+    try:
+        old_id = start_like_dsm(run, s, label, released, data, extra_env)
+        if old_id is None:
+            return
+        if not start_updater(run, s, label, old_id, released, data):
+            return
+        if not request_update(run, s, label, image_user(released.old), version):
+            return
+        lines: list[str] = []
+
+        def watch() -> None:
+            info = run.container(SERVER)
+            if info is not None and info.get("Id") != old_id:
+                logged = run.docker("logs", "--tail", str(START_LOG_LINES), SERVER, quiet=True, merge=True)
+                lines.extend(line for line in start_lines(logged.out) if line not in lines)
+
+        if not expect_update(
+            run,
+            s,
+            data,
+            f"{label}Update endet mit failed",
+            outcome="failed",
+            version=version,
+            before=OLD_VERSION,
+            watch=watch if reason is not None else None,
+        ):
+            return
+        if reason is not None:
+            log = update_file(run, data, "log") or ""
+            pattern = re.compile(rf"{re.escape(reason)}(?![A-Za-z0-9_])")
+            where = ["update/log"] if pattern.search(log) else []
+            where += ["Log des neuen Containers"] if any(pattern.match(line) for line in lines) else []
+            s.expect(
+                f"{label}das Log nennt den Grund",
+                where,
+                expected=f"eine Zeile „{reason} …“ in update/log oder im Log des neuen Containers",
+                got=f"update/log: {outline(start_lines(log))}; Log des neuen Containers: {outline(lines)}",
+                note=" und ".join(where),
+            )
+        info = run.container(SERVER) or {}
+        s.expect(
+            f"{label}{OLD_VERSION} läuft wieder (derselbe Container)",
+            info.get("Id") == old_id and info.get("Image") == released.old.get("Id"),
+            expected=f"der Container {short(old_id)} mit dem Image {short(released.old.get('Id'))}",
+            got=f"{SERVER} ist {short(info.get('Id'))} mit dem Image {short(info.get('Image'))}",
+            diagnosis=lambda: containers_report(run, SERVER, PREVIOUS, logs=4),
+        )
+        if not expect_healthy(run, s, f"{label}{OLD_VERSION} wieder healthy"):
+            return
+        health = check_health(run, s, f"{label}/api/health über {run.site.http_port}")
+        if health is not None:
+            s.expect(
+                f"{label}meldet {OLD_VERSION}",
+                health.get("version") == OLD_VERSION,
+                expected=f'"version": "{OLD_VERSION}"',
+                got=f"version {health.get('version')!r}",
+            )
+    finally:
+        for name in (UPDATER, SERVER, PREVIOUS):
+            run.docker("rm", "--force", "--volumes", name, quiet=True)
 
 
 # --- Aufruf ----------------------------------------------------------------------------------------
@@ -2363,8 +3664,13 @@ class Stage:
 
 
 STAGES: dict[int, Stage] = {
+    1: Stage("Abbild", stage_image),
     2: Stage("Compose", stage_compose),
+    3: Stage("Reste", stage_leftovers),
+    4: Stage("Verweigerter Start", stage_refused),
     5: Stage("Dein Weg, mit echten Teilen", stage_update),
+    6: Stage("Compose-Ziel", stage_compose_target),
+    7: Stage("Gegenproben", stage_counter),
 }
 
 
@@ -2521,8 +3827,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--local",
         action="store_true",
-        help="außerhalb von GitHub Actions laufen: Das Skript legt auf diesem Rechner Container, ein Volume "
-        f"und Image-Namen an ({SERVER}, {UPDATER}, {VOLUME}, {PUBLISHED_IMAGE}) und löscht sie wieder",
+        help="außerhalb von GitHub Actions laufen: Das Skript legt auf diesem Rechner Container, ein Volume, "
+        f"ein Netz, Image-Namen und ein Image an ({', '.join(sorted(CONTAINERS))}; {VOLUME}; {NETWORK}; "
+        f"{PUBLISHED_IMAGE} und Namen unter 127.0.0.1:<Port>/stowly) und löscht sie wieder. Der Befehl der App "
+        f"für den Updater ruft {DOCKER_PATH} auf",
     )
     args = parser.parse_args(argv)
 

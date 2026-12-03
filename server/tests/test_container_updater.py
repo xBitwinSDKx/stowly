@@ -9,9 +9,12 @@ nachgebildet.
 import http.client
 import io
 import json
+import logging
 import os
+import shutil
 import socket
 import socketserver
+import subprocess
 import sys
 import threading
 import time
@@ -23,6 +26,7 @@ import pytest
 from docker_fake import (
     DATA_SOURCE,
     NEW_IMAGE_ENV,
+    OLD_IMAGE_ID,
     REPOSITORY,
     UPDATER_ID,
     Crash,
@@ -329,52 +333,57 @@ def test_the_own_container_id_comes_from_mountinfo(tmp_path):
     assert command.own_container_id(tmp_path / "fehlt") is None
 
 
+# Der Befehl aus docs/integrationen.md, 10.7, Zeichen für Zeichen; ``<ID>`` ist der Container von Stowly.
+UPDATER_COMMAND = (
+    "img=$(/usr/local/bin/docker inspect --format '{{.Image}}' <ID>) && { /usr/local/bin/docker rm -f "
+    "stowly-updater; /usr/local/bin/docker run -d --name stowly-updater --restart unless-stopped --user 0:0 "
+    "--network none --read-only --tmpfs /tmp --no-healthcheck -v /var/run/docker.sock:/var/run/docker.sock "
+    '--volumes-from <ID> "$img" python -m stowly.updater; }'
+)
+
+
 def test_the_command_for_the_updater_container(tmp_path):
     path = tmp_path / "mountinfo"
     path.write_text(MOUNTINFO)
-    settings = Settings.from_env(
-        {"STOWLY_DATA_DIR": str(tmp_path), "STOWLY_IMAGE_REF": "docker.io/beispiel/stowly"}
-    )
-    assert command.updater_command(settings, mountinfo=path) == (
-        "/usr/local/bin/docker rm -f stowly-updater; /usr/local/bin/docker run -d --name stowly-updater "
-        "--restart unless-stopped --user 0:0 --network none --read-only --tmpfs /tmp --no-healthcheck "
-        "-v /var/run/docker.sock:/var/run/docker.sock "
-        f"--volumes-from {DSM_ID} docker.io/beispiel/stowly:{__version__} python -m stowly.updater"
-    )
-    assert (
-        command.updater_command(Settings.from_env({"STOWLY_DATA_DIR": str(tmp_path)}), mountinfo=path) is None
-    )
-    assert command.updater_command(settings, mountinfo=tmp_path / "fehlt") is None
+    assert command.updater_command(mountinfo=path) == UPDATER_COMMAND.replace("<ID>", DSM_ID)
+    assert command.build(DSM_ID) == UPDATER_COMMAND.replace("<ID>", DSM_ID)
+    # Ohne eigene Container-ID kein Befehl, sonst immer: Er braucht nichts aus der Umgebung.
+    path.write_text("1 0 0:1 / / rw - ext4 /dev/sda1 rw\n")
+    assert command.updater_command(mountinfo=path) is None
+    assert command.updater_command(mountinfo=tmp_path / "fehlt") is None
 
 
-def test_the_command_names_the_published_tag_of_a_prerelease(tmp_path):
-    # Eine Vorabversion meldet sich als X.Y.Z, liegt aber unter :X.Y.Z-rc.N; ein Image :X.Y.Z gibt es
-    # zu der Zeit noch nicht (so geschehen mit 0.3.0-rc.4 auf DSM).
+def test_the_command_takes_the_image_of_the_running_container(tmp_path, monkeypatch):
+    """Kein Tag und kein Repository im Befehl: Docker nennt das Image des laufenden Stowly (``{{.Image}}``).
+    So stammt der Updater auch bei einer Vorabversion aus demselben Image (sie meldet sich als X.Y.Z, liegt
+    aber unter :X.Y.Z-rc.N), und Reste einer älteren Version am Container ändern nichts."""
     path = tmp_path / "mountinfo"
     path.write_text(MOUNTINFO)
-    settings = Settings.from_env(
-        {
-            "STOWLY_DATA_DIR": str(tmp_path),
-            "STOWLY_IMAGE_REF": "docker.io/beispiel/stowly",
-            "STOWLY_IMAGE_TAG": f"{__version__}-rc.4",
-        }
+    monkeypatch.setenv("STOWLY_IMAGE_REF", "docker.io/beispiel/anderes")
+    monkeypatch.setenv("STOWLY_IMAGE_TAG", f"{__version__}-rc.4")
+    text = command.updater_command(mountinfo=path)
+    assert text == UPDATER_COMMAND.replace("<ID>", DSM_ID)
+    for absent in (__version__, "beispiel", "docker.io", "ghcr.io", "STOWLY_"):
+        assert absent not in text, absent
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="sh und bash prüfen den Befehl nur unter Linux und macOS")
+@pytest.mark.parametrize("shell", ["sh", "bash"])
+def test_the_command_is_valid_for_sh_and_bash(tmp_path, shell):
+    """Die Aufgabenplanung von DSM führt den Befehl mit sh oder bash aus; ``-n`` liest ihn nur."""
+    executable = shutil.which(shell)
+    if executable is None:
+        pytest.skip(f"{shell} fehlt auf diesem Rechner")
+    path = tmp_path / "mountinfo"
+    path.write_text(MOUNTINFO)
+    result = subprocess.run(
+        [executable, "-n", "-c", command.updater_command(mountinfo=path)],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
     )
-    assert command.updater_command(settings, mountinfo=path).endswith(
-        f" docker.io/beispiel/stowly:{__version__}-rc.4 python -m stowly.updater"
-    )
-
-
-@pytest.mark.parametrize("tag", ["0.3.1", "0.3.1-rc.1", "latest", "v1_2"])
-def test_image_tags_as_docker_knows_them(tmp_path, tag):
-    settings = Settings.from_env({"STOWLY_DATA_DIR": str(tmp_path), "STOWLY_IMAGE_TAG": f" {tag} "})
-    assert settings.image_tag == tag
-    assert Settings.from_env({"STOWLY_DATA_DIR": str(tmp_path), "STOWLY_IMAGE_TAG": ""}).image_tag is None
-
-
-@pytest.mark.parametrize("tag", ["-rc.1", ".1", "0.3.1 rc", "0.3.1:x", "0.3.1/x", "a" * 129])
-def test_other_image_tags_are_refused(tmp_path, tag):
-    with pytest.raises(ValueError, match="STOWLY_IMAGE_TAG"):
-        Settings.from_env({"STOWLY_DATA_DIR": str(tmp_path), "STOWLY_IMAGE_TAG": tag})
+    assert (result.returncode, result.stderr) == (0, "")
 
 
 # --- Der Ablauf ------------------------------------------------------------------------------------
@@ -419,7 +428,6 @@ class Host:
             Engine(self.engine),
             data_dir=self.data,
             own_id=UPDATER_ID,
-            image_ref="docker.io/beispiel/stowly",
             clock=self.clock,
         )
 
@@ -455,7 +463,7 @@ def test_the_heartbeat_is_readable_by_the_server(host, tmp_path):
         "target": "stowly",
     }
     # So zeigt es der Server in UpdateStatus.
-    settings = Settings.from_env({"STOWLY_DATA_DIR": str(host.data), "STOWLY_PASSWORD": "x"})
+    settings = Settings.from_env({"STOWLY_PASSWORD": "x"}, data_dir=host.data)
     db.initialise(settings.database_path.with_name("server.sqlite3"))
     con = db.connect(settings.database_path.with_name("server.sqlite3"))
     try:
@@ -490,7 +498,7 @@ def test_an_update_replaces_the_container_and_cleans_up(host):
     ((name, body),) = host.engine.created
     assert name == "stowly" and body["Env"] == [] and "User" not in body
     assert body["HostConfig"]["RestartPolicy"]["Name"] == "always"
-    # Laden aus derselben Herkunft wie der alte Container (Config.Image), nicht aus STOWLY_IMAGE_REF.
+    # Laden aus derselben Herkunft wie der alte Container (Config.Image).
     assert (
         "POST",
         "/v1.41/images/create?fromImage=ghcr.io%2Fbeispiel%2Fstowly&tag=0.3.0",
@@ -607,6 +615,57 @@ def test_compose_containers_are_refused(host):
     host.updater.tick()
     assert host.state()["message"] == run.COMPOSE_REFUSED
     assert not any("images/create" in path for _method, path in host.engine.calls)
+    assert not (host.update / "updater").exists()  # und kein Herzschlag dabei
+
+
+def heartbeat_of(host: Host) -> dict[str, str] | None:
+    return updates.read_fields(host.update / "updater")
+
+
+def test_a_compose_target_gets_no_heartbeat(host, caplog):
+    """Mit Docker Compose aktualisiert das Skript auf dem Rechner. Ein Herzschlag dieses Updaters hielte die App
+    für bereit, und jedes Update endete mit ``COMPOSE_REFUSED``."""
+    caplog.set_level(logging.INFO, logger="stowly.updater")
+    host.engine.containers[DSM_ID]["Config"]["Labels"]["com.docker.compose.project"] = "stowly"
+    host.updater.tick()
+    host.updater.tick()
+    assert heartbeat_of(host) is None
+    assert host.updater.target is not None and host.updater.target.compose
+    assert caplog.text.count("läuft mit Docker Compose") == 1  # einmal, nicht bei jedem Durchgang
+
+
+def test_a_compose_target_removes_the_own_old_heartbeat(host):
+    host.updater.tick()
+    assert heartbeat_of(host)["kind"] == "container"
+    host.engine.containers[DSM_ID]["Config"]["Labels"]["com.docker.compose.project"] = "stowly"
+    host.updater.tick()
+    assert heartbeat_of(host) is None
+
+
+def test_a_compose_target_leaves_the_heartbeat_of_the_script(host):
+    script = "seen_at=2026-11-16T09:59:50Z\nupdater=2\nkind=script\nversion=0.6.1\n"
+    (host.update / "updater").write_text(script, encoding="utf-8")
+    host.engine.containers[DSM_ID]["Config"]["Labels"]["com.docker.compose.project"] = "stowly"
+    host.updater.tick()
+    assert (host.update / "updater").read_text(encoding="utf-8") == script
+    # Ohne Compose schreibt der Updater-Container wieder seinen eigenen.
+    del host.engine.containers[DSM_ID]["Config"]["Labels"]["com.docker.compose.project"]
+    host.updater.tick()
+    assert heartbeat_of(host)["kind"] == "container"
+
+
+def test_a_container_without_a_named_image_gets_no_update(host, monkeypatch):
+    """Nennt der Container sein Image nur mit der ID, weiß der Updater nicht, woher eine neue Version kommt.
+    Eine Variable aus einem älteren Image hilft dabei nicht mehr aus."""
+    monkeypatch.setenv("STOWLY_IMAGE_REF", "docker.io/beispiel/stowly")
+    host.engine.containers[DSM_ID]["Config"]["Image"] = OLD_IMAGE_ID
+    host.engine.offer(NEW)
+    host.request()
+    host.updater.tick()
+    assert (host.state()["state"], host.state()["message"]) == ("failed", run.NO_REPOSITORY)
+    assert "STOWLY_" not in run.NO_REPOSITORY
+    assert not any("images/create" in path for _method, path in host.engine.calls)
+    assert host.engine.created == [] and host.engine.find(DSM_ID) is not None
 
 
 def test_an_invalid_version_is_refused(host):
@@ -945,7 +1004,6 @@ def renewed_updater(host: Host, own_id: str = RENEWED_ID, *, replace: bool = Tru
         Engine(host.engine),
         data_dir=host.data,
         own_id=own_id,
-        image_ref="docker.io/beispiel/stowly",
         clock=host.clock,
     )
 
@@ -1079,7 +1137,6 @@ def test_after_taking_over_the_journal_belongs_to_the_renewed_updater(host):
         Engine(host.engine),
         data_dir=host.data,
         own_id=RENEWED_ID,
-        image_ref="docker.io/beispiel/stowly",
         clock=host.clock,
     ).tick()
     assert host.state()["state"] == "done"
@@ -1201,7 +1258,6 @@ def test_an_updater_without_its_id_does_not_resume(host):
         Engine(host.engine),
         data_dir=host.data,
         own_id=None,
-        image_ref="docker.io/beispiel/stowly",
         clock=host.clock,
     )
     blind.tick()
@@ -1407,7 +1463,9 @@ def test_safe_folder_basics(tmp_path):
         run.SafeFolder(tmp_path / "datei")
 
 
-def test_main_starts_the_loop(monkeypatch, tmp_path):
+def test_main_starts_the_loop_and_reads_no_environment(monkeypatch, tmp_path):
+    """Der Datenordner ist fest ``/data``, wie im Container von Stowly; Variablen aus einem älteren Befehl für
+    den Updater ändern daran nichts."""
     started: list[run.Updater] = []
     monkeypatch.setattr(run.Updater, "run_forever", lambda self: started.append(self))
     monkeypatch.setattr(run, "own_container_id", lambda: UPDATER_ID)
@@ -1417,11 +1475,16 @@ def test_main_starts_the_loop(monkeypatch, tmp_path):
     monkeypatch.setattr(run.logging, "basicConfig", lambda **_options: None)  # die Tests behalten ihr Logging
     assert run.main() == 0
     (updater,) = started
-    assert (updater.own_id, updater.data_dir, updater.image_ref) == (
-        UPDATER_ID,
-        tmp_path,
-        "docker.io/beispiel/stowly",
-    )
+    assert (updater.own_id, updater.data_dir) == (UPDATER_ID, Path("/data"))
+    assert not hasattr(updater, "image_ref")
+
+
+def test_no_part_of_the_updater_reads_the_environment():
+    """Weder der Updater-Container noch der Befehl dafür: Was sie brauchen, sagt ihnen Docker."""
+    for module in sorted(Path(run.__file__).parent.glob("*.py")):
+        text = module.read_text(encoding="utf-8")
+        for word in ("environ", "getenv"):
+            assert word not in text, (module.name, word)
 
 
 def test_the_data_source_of_inspect_and_list():

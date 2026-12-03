@@ -103,17 +103,16 @@ def _method_not_allowed(allowed: list[str]) -> Response:
     )
 
 
-def _favicon(web_dir: Path | None) -> Response:
+def _favicon(web_dir: Path) -> Response:
     """Das Symbol der App für Browser, die von sich aus ``/favicon.ico`` abfragen; sonst 204."""
-    if web_dir is not None:
-        for name in FAVICON_FILES:
-            found = _resolve(web_dir, name)
-            if found is not None:
-                return _file_response(found, REVALIDATE)
+    for name in FAVICON_FILES:
+        found = _resolve(web_dir, name)
+        if found is not None:
+            return _file_response(found, REVALIDATE)
     return Response(status_code=204, headers={"Cache-Control": REVALIDATE})
 
 
-def install_web(app: FastAPI, web_dir: Path | None, *, csp: str | None = None) -> None:
+def install_web(app: FastAPI, web_dir: Path, *, csp: str | None = None) -> None:
     """Hängt die Auslieferung der Web-App an. **Muss der letzte Schritt beim Aufbau der App sein:**
     Die Route fängt alle Pfade, die vor ihr niemand beantwortet hat.
 
@@ -155,8 +154,8 @@ def install_web(app: FastAPI, web_dir: Path | None, *, csp: str | None = None) -
         if path == "favicon.ico":
             return _favicon(web_dir)
 
-        index = None if web_dir is None else web_dir / "index.html"
-        if web_dir is None or index is None or not index.is_file():
+        index = web_dir / "index.html"
+        if not index.is_file():
             return HTMLResponse(_NOT_BUILT, status_code=503, headers={"Cache-Control": "no-store"})
 
         found = _resolve(web_dir, path)

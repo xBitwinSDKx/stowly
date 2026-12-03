@@ -589,10 +589,11 @@ def _python(code: str, **env: str) -> str:
 def test_export_and_start_need_no_sdk(tmp_path):
     code = (
         "import sys\n"
+        "from pathlib import Path\n"
         "from stowly.app import build_app\n"
         "from stowly.config import Settings\n"
         "from stowly.contract import export\n"
-        f"app = build_app(Settings.from_env({{'STOWLY_DATA_DIR': {str(tmp_path)!r}}}, dev=False))\n"
+        f"app = build_app(Settings.from_env({{}}, data_dir=Path({str(tmp_path)!r})))\n"
         "app.openapi()\n"
         "print('anthropic' in sys.modules)\n"
     )

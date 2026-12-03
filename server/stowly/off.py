@@ -30,9 +30,9 @@ Für alle gilt dasselbe:
   unberührt, jede Eingabe eines Anwenders gewinnt, davor wie danach,
 * ladeninterne Codes (Präfix 2) werden nie abgefragt.
 
-Im Code steht keine Adresse eines Menschen: Der ``User-Agent`` nennt nur dann einen
-Kontakt, wenn der Betreiber ``STOWLY_OFF_CONTACT`` setzt. Tests rufen den echten Dienst
-nie auf; sie setzen einen Ersatz-Transport ein (``httpx2.MockTransport``).
+Der ``User-Agent`` nennt Stowly und seine Version, sonst nichts: keinen Betreiber und keine
+Adresse eines Menschen. Tests rufen den echten Dienst nie auf; sie setzen einen Ersatz-Transport
+ein (``httpx2.MockTransport``).
 """
 
 import asyncio
@@ -63,6 +63,8 @@ from stowly.contract.timeutil import format_timestamp, is_timestamp, parse_times
 
 log = logging.getLogger("stowly.off")
 
+# So meldet sich Stowly bei Open Food Facts: nur Name und Version.
+USER_AGENT = f"Stowly/{__version__}"
 FIELDS = "product_name_de,product_name,brands,quantity,image_front_small_url"
 LOOKUPS_PER_MINUTE = 10
 RATE_WINDOW_S = 60.0
@@ -181,18 +183,6 @@ class _Wish:
 
 
 # --- Reine Funktionen --------------------------------------------------------------------
-
-
-def user_agent(contact: str | None) -> str:
-    """``Stowly/<Version>``, mit ``(<Kontakt>)`` nur, wenn der Betreiber einen gesetzt hat.
-
-    Der Kontakt kommt aus der Konfiguration und landet in einer Kopfzeile: nur druckbare
-    ASCII-Zeichen, sonst scheiterte jeder Abruf schon beim Absenden.
-    """
-    base = f"Stowly/{__version__}"
-    cleaned = "".join(char if " " <= char <= "~" else " " for char in contact or "")
-    cleaned = " ".join(cleaned.split())[:200]
-    return f"{base} ({cleaned})" if cleaned else base
 
 
 def lookup_url(base_url: str, barcode: str) -> str:
@@ -572,7 +562,7 @@ class OffWorker:
         self._clock = clock or Clock()
         self._client = httpx2.AsyncClient(
             transport=transport,
-            headers={"User-Agent": user_agent(settings.off_contact), "Accept": "application/json, image/*"},
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json, image/*"},
             timeout=httpx2.Timeout(TIMEOUT_S),
             follow_redirects=False,  # Weiterleitungen nur von Hand und nur zu erlaubten Rechnern
         )

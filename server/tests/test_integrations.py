@@ -8,13 +8,14 @@ import dataclasses
 import json
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 import httpx2
 import pyrage
 import pytest
 from fastapi.testclient import TestClient
 from ha_fake import FakeHA
-from support import Device
+from support import Device, mount_backups
 
 from stowly import __version__, db, push, scheduler
 from stowly.api import integrations as endpoint
@@ -43,7 +44,7 @@ def test_nothing_set_up(client, settings):
         "timezone": "Europe/Berlin",
         "backup": {
             "configured": False,
-            # Ohne STOWLY_BACKUP_DIR: der Ordner im Datenordner (test_backup_config.py).
+            # Ohne eingebundenes /backups: der Ordner im Datenordner (test_backup_config.py).
             "folder": str(settings.data_dir / "backups"),
             "files": [],
             "problem": None,
@@ -104,14 +105,20 @@ def test_nothing_set_up(client, settings):
 
 
 @pytest.fixture
-def everything(settings, tmp_path) -> Settings:
+def backups(tmp_path, monkeypatch) -> Path:
+    """Ein eigener Ordner für die Sicherungen, im Container als ``/backups`` eingebunden."""
     folder = tmp_path / "backups"
     folder.mkdir()
+    mount_backups(monkeypatch, folder)
+    return folder
+
+
+@pytest.fixture
+def everything(settings, backups) -> Settings:
     keys = tuple(str(pyrage.x25519.Identity.generate().to_public()) for _ in range(2))
     return dataclasses.replace(
         settings,
         timezone="Europe/Vienna",
-        backup_dir=folder,
         backup_recipients=keys,
         backup_time="04:15",
         ha_url="https://ha.example:8123",
@@ -136,7 +143,7 @@ class Early:
         return None
 
 
-def test_everything_set_up_and_never_a_secret(everything, monkeypatch):
+def test_everything_set_up_and_never_a_secret(everything, backups, monkeypatch):
     monkeypatch.setattr(endpoint, "server_now", lambda: datetime(2026, 11, 14, 9, 0, tzinfo=UTC))
     home = FakeHA()
     home.token = HA_TOKEN
@@ -178,7 +185,7 @@ def test_everything_set_up_and_never_a_secret(everything, monkeypatch):
     assert backup["recipients"] == [f"{key[:8]}…{key[-4:]}" for key in everything.backup_recipients]
     assert backup["next_at"] == "2026-11-14T09:00:00.000Z"  # 04:15 ist vorbei, noch nichts gelaufen: jetzt
     # Der Ordner im Container gehört seit Stufe B zum Zustand (BackupStatus.folder), die Dateien darin auch.
-    assert (backup["folder"], backup["files"]) == (str(everything.backup_dir), [])
+    assert (backup["folder"], backup["files"]) == (str(backups), [])
     assert mine["ha"]["last_ok_at"] is not None
     assert mine["ha"] == {
         "configured": True,
@@ -235,9 +242,9 @@ def test_everything_set_up_and_never_a_secret(everything, monkeypatch):
         assert str(folder) not in text and json.dumps(str(folder))[1:-1] not in text
 
 
-def test_half_set_up_integrations_name_the_reason(settings, tmp_path):
+def test_half_set_up_integrations_name_the_reason(settings):
     half = dataclasses.replace(
-        settings, backup_dir=tmp_path, ha_url="http://ha.example", ha_summary_token=SUMMARY_TOKEN
+        settings, backup_time="04:15", ha_url="http://ha.example", ha_summary_token=SUMMARY_TOKEN
     )
     with TestClient(create_app(half)) as client:
         device = Device(client, "Handy")
@@ -245,7 +252,7 @@ def test_half_set_up_integrations_name_the_reason(settings, tmp_path):
     assert (result["backup"]["configured"], result["backup"]["problem"], result["backup"]["time"]) == (
         False,
         "Es fehlt ein öffentlicher Schlüssel (in der App oder in STOWLY_BACKUP_RECIPIENTS).",
-        "03:30",
+        "04:15",
     )
     assert result["backup"]["next_at"] is None
     assert (

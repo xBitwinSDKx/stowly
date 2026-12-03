@@ -32,7 +32,9 @@ _SCRIPT_RESPONSES = {200: {"content": {"text/x-shellscript": {}}}}
 _BUNDLE_RESPONSES = {200: {"content": {"application/gzip": {}}}}
 NO_STORE = {"Cache-Control": "no-store"}
 
-NO_BUNDLE = "Für den Pi gibt es auf diesem Server kein Paket (STOWLY_PI_BUNDLE, docs/betrieb.md)."
+NO_BUNDLE = (
+    "Für den Pi gibt es auf diesem Server kein Paket; die Installation ist unvollständig (docs/betrieb.md)."
+)
 BAD_HOST = "Die Kopfzeile Host ist kein Name und keine IP-Adresse mit Port."
 
 

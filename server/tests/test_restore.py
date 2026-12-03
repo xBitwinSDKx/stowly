@@ -1504,16 +1504,10 @@ def test_after_a_restore_the_process_replaces_itself(monkeypatch):
 
 @pytest.fixture
 def started(settings, web_dir, monkeypatch) -> list:
-    """``main`` mit nachgebildeten Listenern: Der erste Lauf bittet um einen Neustart, der zweite nicht."""
-    for name, value in {
-        "STOWLY_DATA_DIR": str(settings.data_dir),
-        "STOWLY_WEB_DIR": str(web_dir),
-        "STOWLY_PASSWORD": TEST_PASSWORD,
-        "STOWLY_OFF_ENABLED": "0",
-    }.items():
-        monkeypatch.setenv(name, value)
-    for name in ("STOWLY_HTTPS_PORT", "STOWLY_BACKUP_DIR", "STOWLY_BACKUP_RECIPIENTS"):
-        monkeypatch.delenv(name, raising=False)
+    """``main`` mit nachgebildeten Listenern: Der erste Lauf bittet um einen Neustart, der zweite nicht. Dazu
+    die Argumente, mit denen ``main`` die Ordner von ``settings`` nimmt."""
+    monkeypatch.setenv("STOWLY_PASSWORD", TEST_PASSWORD)
+    monkeypatch.setenv("STOWLY_OFF_ENABLED", "0")
     monkeypatch.setattr(entry, "configure_logging", lambda _level: None)
     resumed: list[Settings] = []
     monkeypatch.setattr(entry.restore, "resume", lambda current: resumed.append(current))
@@ -1526,23 +1520,23 @@ def started(settings, web_dir, monkeypatch) -> list:
         return 0
 
     monkeypatch.setattr(entry.Listeners, "serve", serve)
-    return [resumed, served]
+    return [resumed, served, ["--data-dir", str(settings.data_dir), "--web-dir", str(web_dir)]]
 
 
 def test_main_restarts_in_the_same_process_on_windows(started, monkeypatch):
-    resumed, served = started
+    resumed, served, argv = started
     monkeypatch.setattr(entry, "RESTART_IN_PROCESS", True)
-    assert entry.main([]) == 0
+    assert entry.main(argv) == 0
     assert len(resumed) == 2 and len(served) == 2  # vor jedem create_app ein Tausch
     assert served[0].restart_requested is True and served[1].restart_requested is False
 
 
 def test_main_replaces_the_process_on_posix(started, monkeypatch):
-    resumed, served = started
+    resumed, served, argv = started
     monkeypatch.setattr(entry, "RESTART_IN_PROCESS", False)
     calls: list = []
-    monkeypatch.setattr(entry.os, "execv", lambda path, argv: calls.append(argv))
-    assert entry.main([]) == entry.STARTUP_FAILURE  # das nachgebildete execv kehrt zurück
+    monkeypatch.setattr(entry.os, "execv", lambda path, arguments: calls.append(arguments))
+    assert entry.main(argv) == entry.STARTUP_FAILURE  # das nachgebildete execv kehrt zurück
     assert len(resumed) == 1 and len(served) == 1 and len(calls) == 1
 
 

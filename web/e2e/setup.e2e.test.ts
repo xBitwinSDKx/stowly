@@ -29,6 +29,8 @@ afterEach(async () => {
 
 const FIRST = "das erste Haushalts-Passwort";
 const SECOND = "das zweite Haushalts-Passwort";
+/** Das Repository der Releases; es steht fest im Server (config.UPDATE_REPO). */
+const RELEASES = "xBitwinSDKx/stowly";
 
 it("setzt ohne STOWLY_PASSWORD das erste Passwort; ein zweiter Versuch gibt conflict", async () => {
   const { url } = await server({ dev: false });
@@ -105,11 +107,11 @@ it("lässt ein Passwort aus STOWLY_PASSWORD nur dort ändern", async () => {
 
 it("ändert Kontakt und Schalter über PATCH /api/server-config; was aus der Umgebung kommt, nur dort", async () => {
   // Ohne STOWLY_UPDATE_REPO und mit ausgeschaltetem Schalter fragt der Server GitHub nie.
-  const { url } = await server({ env: { STOWLY_UPDATE_REPO_DEFAULT: "beispiel/stowly" } });
+  const { url } = await server();
   const raw = await RawClient.login(url);
   const before = (await (await raw.request("GET", ENDPOINTS.get_server_config.path)).json()) as ServerConfig;
   expect(before.push.contact).toBeNull();
-  expect(before.update).toMatchObject({ enabled: false, repo: "beispiel/stowly", available: true });
+  expect(before.update).toMatchObject({ enabled: false, repo: RELEASES, source: "default", available: true });
 
   const set = await raw.request("PATCH", ENDPOINTS.update_server_config.path, { push_contact: "haushalt@example.org" });
   expect(set.status).toBe(200);
@@ -135,16 +137,16 @@ it("ändert Kontakt und Schalter über PATCH /api/server-config; was aus der Umg
   const other = await signedIn(fixed.url, "Flur");
   expect((await other.core.serverConfig.load()).push).toEqual({ contact: "mailto:haushalt@example.org", source: "env" });
   await expectCoreError(other.core.serverConfig.update({ push_contact: "anders@example.org" }), "conflict");
-  // Ein Image ohne Repository kennt den Schalter nicht.
-  await expectCoreError(other.core.serverConfig.update({ update_enabled: false }), "conflict");
+  // Den Schalter für Updates hat jeder Server, mit dem Repository der Releases: Er gehört der App.
+  expect((await other.core.serverConfig.update({ update_enabled: false })).update).toMatchObject({ enabled: false, repo: RELEASES, source: "app", available: true });
 });
 
 // Der Server signiert nur die IP, von der der Pi sich meldet (docs/sync-protokoll.md, 11.8). Hier kommt
 // der nachgespielte Pi von 127.0.0.1: Der Server lehnt ab. Den gelungenen Weg mit einer Adresse im
 // Heimnetz prüft server/tests/test_setup_integration.py.
 it("koppelt einen Pi: Code und Befehl, der Pi meldet sich, ein Pi ohne Heimnetz-Adresse bekommt kein Zertifikat", async () => {
-  // Mit eigenem HTTPS-Listener: Stowly hat dann sicher eine CA, die den Pi beglaubigt.
-  const { url } = await server({ env: { STOWLY_HTTPS_PORT: String(await freePort()) } });
+  // Mit eigenem HTTPS-Listener (`--https-port`): Stowly hat dann sicher eine CA, die den Pi beglaubigt.
+  const { url } = await server({ httpsPort: await freePort() });
   const device = await signedIn(url, "Küche");
   const created = await device.core.printers.pair({ origin: url });
   expect(created.state).toBe("waiting");

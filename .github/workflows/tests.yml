@@ -72,21 +72,26 @@ jobs:
   # Nur bei einem Push auf einen Zweig: Ruft release.yml diese Datei für ein Tag auf, entfällt der Job
   # (github.ref_type ist dann "tag"). Ins Release kommt der Image-Test in einer späteren Runde.
   #
-  # Rechte: Der Job meldet sich bei ghcr.io nicht an und verlangt nicht mehr als die Datei oben. Stufe 5
-  # fragt dort ohne Anmeldung nach den veröffentlichten Images 0.6.1 und 0.5.1; gibt ghcr.io sie so nicht
-  # heraus, nimmt sie dieselben von Docker Hub, und ein Hinweis am Lauf sagt es. "packages: read" gäbe es
-  # hier nur zusammen mit einer Änderung in release.yml: Ein aufgerufener Workflow darf nicht mehr Rechte
+  # Alle sieben Stufen: 1 das Image selbst und ein Start ohne jede Variable, 2 Compose, 3 die Reste von
+  # 0.6.1 am Container, 4 Starts, die nicht gelingen dürfen, 5 der Weg des Anwenders (Update von 0.6.1, der
+  # Befehl der App für den Updater, ein zweites Update, zurück auf 0.6.1), 6 der Befehl der App neben einem
+  # Container aus Compose, 7 die Gegenproben (Updates, die scheitern müssen).
+  #
+  # Rechte: Der Job meldet sich bei ghcr.io nicht an und verlangt nicht mehr als die Datei oben. Die Stufen
+  # 5 und 7 fragen dort ohne Anmeldung nach den veröffentlichten Images 0.6.1 und 0.5.1; gibt ghcr.io sie so
+  # nicht heraus, nehmen sie dieselben von Docker Hub, und ein Hinweis am Lauf sagt es. "packages: read" gäbe
+  # es hier nur zusammen mit einer Änderung in release.yml: Ein aufgerufener Workflow darf nicht mehr Rechte
   # verlangen, als der aufrufende Job vergibt, und GitHub prüft das vor dem Start für jeden Job, auch für
   # einen, den "if" überspringt. Sonst startete kein Release mehr (server/tests/test_image_smoke.py hält
   # das fest).
   #
-  # Frist: Das Skript endet von selbst nach höchstens 18 Minuten für alle Stufen und räumt danach je Stufe
-  # bis zu 4 Minuten auf (TOTAL_S und CLEANUP_S in scripts/image_smoke.py); dazu kommt der Bau. Die Frist
+  # Frist: Das Skript endet von selbst nach höchstens 25 Minuten für alle Stufen und räumt danach je Stufe
+  # bis zu 2 Minuten auf (TOTAL_S und CLEANUP_S in scripts/image_smoke.py); dazu kommt der Bau. Die Frist
   # des Jobs liegt darüber, damit der Hinweis am Ende auch im schlechtesten Fall noch geschrieben wird.
   image:
     if: github.ref_type == 'branch'
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 50
     permissions:
       contents: read
     steps:
@@ -106,9 +111,9 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
-      # Derselbe Bau wie in release.yml, mit den Werten des veröffentlichten Images: ohne die
-      # Brother-Bibliothek, der Name auf Docker Hub, das Repository der Releases. Nur "load" statt "push":
-      # Das Image geht in das Docker dieses Runners und nirgends sonst hin.
+      # Derselbe Bau wie in release.yml, mit dem einen Build-Argument des veröffentlichten Images: ohne die
+      # Brother-Bibliothek. Nur "load" statt "push": Das Image geht in das Docker dieses Runners und
+      # nirgends sonst hin.
       - name: Image bauen und laden
         uses: docker/build-push-action@v6
         with:
@@ -116,9 +121,6 @@ jobs:
           platforms: linux/amd64
           build-args: |
             STOWLY_BROTHER=0
-            STOWLY_IMAGE_REF=docker.io/xbitwinsdkx/stowly
-            STOWLY_IMAGE_TAG=${{ steps.version.outputs.version }}
-            STOWLY_UPDATE_REPO_DEFAULT=${{ github.repository }}
           load: true
           tags: stowly:kandidat
           labels: |
@@ -129,7 +131,17 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # Der Befehl der App für den Updater ruft Docker unter /usr/local/bin/docker auf, wie auf dem NAS
+      # (server/stowly/updater/command.py); die Stufen 5 und 6 führen ihn in sh und bash aus. Auf dem Runner
+      # liegt docker woanders, ein Verweis an dieser Stelle genügt. Geht das nicht, laufen die übrigen Stufen
+      # trotzdem, und ein Hinweis sagt, warum 5 und 6 scheitern.
+      - name: Docker unter /usr/local/bin
+        run: |
+          if [ ! -e /usr/local/bin/docker ] && ! sudo ln -s "$(command -v docker)" /usr/local/bin/docker; then
+            echo "::warning title=Image-Test::/usr/local/bin/docker fehlt und ließ sich nicht anlegen; die Stufen 5 und 6 scheitern daran."
+          fi
+
       # exec: Das Skript tritt an die Stelle der Shell. Bricht GitHub den Schritt ab, schickt der Runner
       # seine Signale nur an diesen einen Prozess; so erreichen sie das Skript, und es räumt noch auf.
-      - name: Image-Test (Stufen 2 und 5)
-        run: exec python3 scripts/image_smoke.py --image stowly:kandidat --stages 2,5 --compose docs/dockerhub.md
+      - name: Image-Test (alle Stufen)
+        run: exec python3 scripts/image_smoke.py --image stowly:kandidat --stages 1,2,3,4,5,6,7 --compose docs/dockerhub.md

@@ -8,21 +8,63 @@ schickt Befehle mit ``at`` und ``sent_at`` seiner eigenen Uhr und merkt sich ``c
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
+from stowly import serverconfig
+from stowly.config import Settings
 from stowly.contract import PROTOCOL_VERSION, ids
 from stowly.contract.timeutil import format_timestamp
 
 TEST_PASSWORD = "test-passwort"
+
+# Exit-Code von ``launch(..., quick=True)``: ``main`` endet, sobald feststeht, womit Stowly liefe, noch vor dem
+# Datenordner (conftest.py).
+QUICK = 42
+
+
+@dataclass(frozen=True)
+class Launch:
+    """Was ``python -m stowly`` im Test tat (``launch`` in conftest.py)."""
+
+    code: int
+    # Die Standardfehlerausgabe, Zeile für Zeile.
+    lines: tuple[str, ...]
+    # Womit der Server liefe; None, wenn der Start vorher endete.
+    settings: Settings | None
+
+
+def named(line: str, prefix: str) -> list[str]:
+    """Die Namen einer Zeile ``<prefix>A, B (ein Satz)``, wie der Start sie zur Umgebung schreibt."""
+    assert line.startswith(prefix), line
+    return line[len(prefix) :].split(" (", 1)[0].split(", ")
+
 
 # Erfundene Barcodes mit gültiger Prüfziffer.
 EAN_A = "4006381333931"
 EAN_B = "96385074"
 EAN_C = "0036000291452"
 EAN_STORE = "2112345678900"  # ladenintern (Präfix 2)
+
+
+def mount_backups(monkeypatch: pytest.MonkeyPatch, folder: Path) -> None:
+    """Bindet ``folder`` ein, als sei er ``/backups`` im Container: Der Server findet ihn als Einhängepunkt
+    in einer nachgebildeten ``mountinfo`` daneben und legt die Sicherungen dort ab, wenn er beschreibbar ist
+    (``serverconfig.backup_folder``)."""
+    mountinfo = folder.parent / f"mountinfo-{folder.name}"
+    point = folder.as_posix().replace(" ", "\\040")
+    mountinfo.write_text(
+        "22 1 0:21 / / rw,relatime - overlay overlay rw\n"
+        f"30 22 8:1 /volume1/docker/stowly/backups {point} rw,noatime - btrfs /dev/md2 rw\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(serverconfig, "MOUNTED_BACKUPS", folder)
+    monkeypatch.setattr(serverconfig, "MOUNTINFO", mountinfo)
 
 
 class ServerClock:
