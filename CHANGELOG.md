@@ -17,7 +17,7 @@ Von Hand, je nachdem, wie Stowly läuft:
   - `STOWLY_PASSWORD`: Das Passwort gilt weiter, wenn 0.3.0 oder neuer einmal damit lief. Vergessen: `python -m stowly --set-password` im Terminal des Containers.
   - Eigener Wert in `STOWLY_HOST`, `STOWLY_PORT` oder `STOWLY_HTTPS_PORT`: die Port-Zuordnung von Docker, etwa `9000:8010`; in `STOWLY_BACKUP_DIR`: den Ordner als `/backups` einbinden.
   - `STOWLY_BACKUP_TIME` darf bleiben; die Uhrzeit steht in der App, Vorgabe 03:30.
-- **Docker Compose,** in dieser Reihenfolge:
+- **Docker Compose,** in dieser Reihenfolge (wer beim alten Skript bleibt: nur Schritt 1):
   1. Noch unter 0.6.1 die gestrichenen Zeilen aus der `.env` nehmen, wie eben. Die neue Datei liest keine `.env`: Was dort bliebe, fiele ohne Meldung aus, auch die Sicherung.
   2. Die neue `docker-compose.yml` mit dem alten Volume, sonst startet Stowly leer: unter `stowly-data` die Zeilen `external: true` und `name: stowly_stowly-data` (den Namen zeigt `docker volume ls`). Was weiter gelten soll, etwa `STOWLY_OFF_ENABLED=0`, kommt unter `environment`, der Ordner `./backups` als `- ./backups:/backups`.
   3. Ports: Bisher war nur `127.0.0.1:8010` offen, jetzt sind es 8010 und 8443 im Heimnetz. Liegt ein Reverse Proxy auf 8443, die Zeile ändern.
@@ -28,13 +28,13 @@ Von Hand, je nachdem, wie Stowly läuft:
 
 Compose-Datei zum Kopieren, Einstellungen nur noch in der App.
 
-- **Compose-Datei zum Kopieren:** `docker-compose.yml` startet das fertige Image `xbitwinsdkx/stowly:latest`, ohne Bau und ohne `.env`. Aktualisiert wird damit von Hand: „Jetzt sichern“, `docker compose pull`, `docker compose up -d`.
+- **Compose-Datei zum Kopieren:** `docker-compose.yml` startet das fertige Image `xbitwinsdkx/stowly:latest`, ohne Bau und ohne `.env`. Aktualisiert wird von Hand: „Jetzt sichern“, `docker compose pull`, `docker compose up -d`.
 - **5 statt 29 Umgebungsvariablen:** `STOWLY_TIMEZONE`, `STOWLY_OFF_ENABLED`, `STOWLY_LOG_LEVEL`, `STOWLY_CSP`, `STOWLY_HA_CA`. Alles andere steht in der App und ist dort nicht mehr gesperrt. Andere Namen nennt der Start im Protokoll, nie mit dem Wert.
 - **Image ohne `ENV`:** Ports und Ordner stehen im Code; in DSM zeigt ein neuer Container unter „Umgebung“ nur noch die Zeilen des Basis-Images.
-- **Neue Probe:** Der Healthcheck fragt über die Netzadresse des Containers statt über 127.0.0.1.
+- **Healthcheck:** Er fragt über die Netzadresse des Containers statt über 127.0.0.1.
 - **Passwort vergessen:** `python -m stowly --set-password` setzt ein neues, ohne Neustart.
 - **Updater-Befehl:** Er fragt Docker nach dem Image des laufenden Containers.
-- **Image-Test:** Vor jedem Release startet und prüft GitHub Actions das Image, auch mit einem Update von 0.6.1; erst dann wird es hochgeladen.
+- **Image-Test:** Vor jedem Release prüft GitHub Actions das Image, auch beim Update von 0.6.1; erst dann wird es hochgeladen.
 - **Entfällt:** das Update-Skript für Docker Compose, `.env.example` und `docker-compose.usb.yml` (Brother direkt am Server: selbst bauen, docs/betrieb.md, Abschnitt 12).
 
 ## 0.6.1

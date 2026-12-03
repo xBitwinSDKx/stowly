@@ -237,7 +237,7 @@ Wie bisher, jetzt mit Fable 5.2 (dem Modell der Sitzung) und maximalem Aufwand; 
 3. Ansehen: die App am Handy über `https://<NAS>:8443`, denn HTTPS prüft keine Probe; Sicherung, Home Assistant, Sensor, Benachrichtigungen und KI-Vorschläge stehen wie vorher.
 4. **Gleich danach, bevor du in DSM etwas am Container öffnest:** unter Registrierung `latest` von `xbitwinsdkx/stowly` neu laden. Lokal ist `latest` wohl noch 0.4.0, denn der Updater lädt nur feste Versionen. Legt DSM beim „Bearbeiten“ daraus neu an, startet Stowly nicht (`db.py:120-127`); die Daten bleiben heil.
 5. Den Updater erneuern: den neuen Befehl aus Einrichtung → Updates über den Aufgabenplaner ausführen. Erwartet unter Einrichtung → Updates: „Updater-Container bereit“, und der Hinweis „Der Updater ist älter als Stowly“ verschwindet nach etwa einer halben Minute von selbst, auch auf der offenen Seite (die Version steht als `version=0.7.0` in `update/updater`). Nimmt DSM ihn nicht an, hilft der Befehl mit Image-Namen aus `docs/betrieb.md` 19.3.
-6. Melden: welche Namen `env | grep -o '^STOWLY_[A-Z_]*'` im Terminal jetzt zeigt (erwartet: keine) und ob das Protokoll „Ohne Wirkung, nichts zu tun“ nennt. „Umgebung“ nur unter Details ansehen, nie über „Bearbeiten“.
+6. Melden: welche Namen `env | grep -o '^STOWLY_[A-Z_]*'` im Terminal jetzt zeigt (erwartet: keine, oder nur `STOWLY_IMAGE_TAG`, wenn er vorher auf `0.4.0` stand; die Klonregel lässt ihn stehen) und ob das Protokoll „Ohne Wirkung, nichts zu tun“ nennt. Was dort steht, ist harmlos, auch weitere Namen, solange kein „Konfigurationsfehler“ erscheint. „Umgebung“ nur unter Details ansehen, nie über „Bearbeiten“.
 
 Unverzichtbar sind 1 bis 4; 5 und 6 dürfen ein paar Tage warten.
 
