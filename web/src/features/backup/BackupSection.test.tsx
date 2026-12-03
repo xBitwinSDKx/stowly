@@ -288,6 +288,10 @@ describe("Uhrzeit, Schalter und Ordner", () => {
     expect(within(backup).getByText("/data/backups")).toBeInTheDocument();
     await userEvent.click(within(backup).getByText("Sicherungen außerhalb des Datenordners"));
     expect(backup).toHaveTextContent("Einhängepfad /backups");
+    // Vor dem Bearbeiten in DSM latest neu laden (docs/betrieb.md, Abschnitt 19): sonst womöglich ein altes Image.
+    expect(backup).toHaveTextContent(
+      "Einen zweiten Ordner als /backups einbinden: zuerst unter Registrierung xbitwinsdkx/stowly mit dem Tag latest neu herunterladen, sonst nimmt DSM beim Bearbeiten womöglich ein altes Image. Dann Container Manager (DSM 6.2: Docker) → Container „stowly“ stoppen → Bearbeiten",
+    );
     expect(backup).toHaveTextContent("Hyper Backup oder Cloud Sync");
   });
 });

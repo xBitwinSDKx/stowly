@@ -20,6 +20,11 @@ from stowly.config import CONFIG_ERROR, Settings
 from stowly.contract.limits import LIMITS
 
 NEW = "ein-neues-haushaltspasswort"
+WAY_OUT = (
+    "Bitte den Ordner, den Docker als {folder} einbindet, stowly geben, auf dem Rechner (am NAS per SSH): "
+    "sudo chown -R 10001:10001 <Ordner>. Am NAS ist <Ordner> etwa /volume1/docker/stowly; bei einem Volume "
+    "nennt ihn docker volume inspect. Dann den Befehl noch einmal aufrufen."
+)
 
 
 @dataclass(frozen=True)
@@ -193,9 +198,8 @@ def test_as_stowly_a_foreign_database_is_refused_with_the_way_out(settings, set_
     run = set_password(NEW, NEW)
     assert (run.code, run.out, run.asked) == (entry.CONFIG_FAILURE, "", [])
     assert run.err == (
-        f"Die Datenbank gehört dem Benutzer mit der Nummer {owner}, nicht stowly (10001), als der dieser "
-        "Aufruf läuft. Nichts geändert. Bitte die Datei stowly geben, mit chown 10001:10001 auf "
-        "stowly.sqlite3 im Datenordner (am NAS per SSH mit sudo), dann den Befehl noch einmal aufrufen.\n"
+        f"Die Datenbank {settings.database_path} gehört dem Benutzer mit der Nummer {owner}; dieser Aufruf "
+        f"läuft als stowly (10001). Nichts geändert. {WAY_OUT.format(folder=settings.data_dir)}\n"
     )
     assert "-u stowly" not in run.err
     assert stored(settings) == before
@@ -233,12 +237,39 @@ def test_only_the_data_folder_is_needed(settings, set_password, same_user, insta
 
 def test_a_database_that_cannot_be_written_is_reported(settings, set_password, same_user, monkeypatch):
     def broken(_con, _password):
-        raise entry.sqlite3.OperationalError("attempt to write a readonly database")
+        raise entry.sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(entry.auth, "set_password", broken)
+    run = set_password(NEW, NEW)
+    assert (run.code, run.out) == (entry.TASK_FAILURE, "")
+    assert run.err == "Das Passwort ließ sich nicht speichern (database is locked); nichts geändert.\n"
+    assert NEW not in run.err
+
+
+@pytest.mark.parametrize(
+    ("code", "reason"),
+    [
+        (8, "attempt to write a readonly database"),
+        (1544, "attempt to write a readonly database"),
+        (14, "unable to open database file"),
+    ],
+)
+def test_a_data_folder_stowly_may_not_write_names_the_way_out(
+    code, reason, settings, set_password, same_user, monkeypatch
+):
+    """Gehört nur die Datei stowly, nicht aber ``-wal``, ``-shm`` oder der Ordner (SQLITE_READONLY samt
+    erweiterter Codes wie SQLITE_READONLY_DIRECTORY, SQLITE_CANTOPEN), nennt die Meldung den Weg wie die
+    Weigerung vorher."""
+
+    def broken(_con, _password):
+        error = entry.sqlite3.OperationalError(reason)
+        error.sqlite_errorcode = code
+        raise error
 
     monkeypatch.setattr(entry.auth, "set_password", broken)
     run = set_password(NEW, NEW)
     assert (run.code, run.out) == (entry.TASK_FAILURE, "")
     assert run.err == (
-        "Das Passwort ließ sich nicht speichern (attempt to write a readonly database); nichts geändert.\n"
+        f"Das Passwort ließ sich nicht speichern ({reason}); nichts geändert. "
+        f"{WAY_OUT.format(folder=settings.data_dir)}\n"
     )
-    assert NEW not in run.err

@@ -177,7 +177,12 @@ export function describeUpdateState(update: UpdateStatus): UpdateNotice | null {
     case "done":
       return { tone: "success", title: `Aktualisiert auf ${version}`, text: sentences(update.state_at ? `Am ${formatTimestamp(update.state_at)}.` : "", extra) };
     case "failed":
-      return { tone: "danger", title: `Update auf ${version} gescheitert`, text: extra !== "" ? extra : "Die bisherige Version läuft weiter." };
+      // Ohne gültige Version nicht auf latest ausweichen: Die läuft womöglich schon (Update von Hand).
+      return {
+        tone: "danger",
+        title: update.state_version ? `Update auf ${update.state_version} gescheitert` : "Update gescheitert",
+        text: extra !== "" ? extra : "Die bisherige Version läuft weiter.",
+      };
     default:
       return extra !== "" ? { tone: "neutral", title: "", text: extra } : null;
   }

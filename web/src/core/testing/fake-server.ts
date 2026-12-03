@@ -1301,7 +1301,9 @@ export class FakeServer {
       return { ...status, state: "done", state_version: written.version, state_at: written.at };
     }
     if (written?.state === "failed" && (!VERSION_RE.test(written.version) || isNewerVersion(written.version, this.updateCurrent))) {
-      return { ...status, state: "failed", state_version: written.version, state_at: written.at, state_message: written.message };
+      // Wie der Server: ohne gültige Version null (updates.py, version_of).
+      const version = VERSION_RE.test(written.version) ? written.version : null;
+      return { ...status, state: "failed", state_version: version, state_at: written.at, state_message: written.message };
     }
     // Auch „done" für eine andere Version als die laufende, etwa nach einem Zurückspielen von Hand, und
     // „failed" für die laufende oder eine ältere, etwa nach einem Update von Hand.

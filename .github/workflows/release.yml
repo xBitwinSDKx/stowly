@@ -3,11 +3,12 @@
 # Ausgelöst durch ein Tag vX.Y.Z (oder vX.Y.Z-rc.N für eine Vorabversion):
 #   1. test:    alle Tests (Server, Druckdienst, Web-App) und die Prüfung des Vertrags, aus tests.yml
 #   2. image:   prüft die Versionsnummern im Code und dass UPDATE_REPO in server/stowly/config.py dieses
-#               Repository nennt, baut das Image einmal, ohne die Brother-Bibliothek (GPL-3.0), und startet
-#               es im Image-Test. Erst danach lädt es dasselbe Image hoch, zunächst ohne Tag, und setzt nach
-#               dem Vergleich der Image-ID die Tags ghcr.io/<konto>/stowly:X.Y.Z, dazu auf Docker Hub
-#               docker.io/<DOCKERHUB_IMAGE>:X.Y.Z, wenn dafür alles eingerichtet ist. Bei einer echten Version,
-#               und nur bei der höchsten, kommt überall auch :latest dazu
+#               Repository nennt, baut das Image ohne die Brother-Bibliothek (GPL-3.0) und startet es im
+#               Image-Test. Erst danach baut es dasselbe Image aus dem Cache noch einmal und lädt es hoch,
+#               zunächst ohne Tag. Hat es die Image-ID des geprüften, setzt es die Tags
+#               ghcr.io/<konto>/stowly:X.Y.Z, dazu auf Docker Hub docker.io/<DOCKERHUB_IMAGE>:X.Y.Z, wenn
+#               dafür alles eingerichtet ist. Bei einer echten Version, und nur bei der höchsten, kommt
+#               überall auch :latest dazu
 #   3. release: erst wenn das Image da ist, das Release mit dem Abschnitt aus CHANGELOG.md; eine
 #               echte Version als "latest" (die bietet der NAS an), eine Vorabversion als prerelease
 #
@@ -105,10 +106,10 @@ jobs:
             printf '%s\n' $images
             echo "EOF"
             echo "tags<<EOF"
-            for image in $images; do
-              echo "$image:$version"
-              if [ "$latest" = true ]; then echo "$image:latest"; fi
-            done
+            for image in $images; do echo "$image:$version"; done
+            if [ "$latest" = true ]; then
+              for image in $images; do echo "$image:latest"; done
+            fi
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
@@ -208,17 +209,24 @@ jobs:
             exit 1
           fi
 
-      # Erst jetzt bekommt das geprüfte Image seine Tags: X.Y.Z und bei der höchsten Version latest, auf jeder
-      # Registry aus dem eigenen Repository. Scheitert ein Tag, endet der Job rot, und das Release unterbleibt.
+      # Erst jetzt bekommt das geprüfte Image seine Tags, auf jeder Registry aus dem eigenen Repository: erst
+      # überall X.Y.Z, dann bei der höchsten Version überall latest, so wandert latest nie vor der Version.
+      # Scheitert ein Tag, endet der Job rot, und das Release unterbleibt. Schon gesetzte Tags bleiben dann
+      # stehen, alle auf dem geprüften Image; "Re-run failed jobs" wiederholt den Job und setzt alle Tags.
+      # Kein Befehl in der Schleife liest von stdin (</dev/null), sonst nähme er ihr die übrigen Tags.
       - name: Tags setzen
         env:
           DIGEST: ${{ steps.hochgeladen.outputs.digest }}
           TAGS: ${{ steps.version.outputs.tags }}
         run: |
+          if [ -z "$TAGS" ]; then
+            echo "::error title=Release::Keine Tags zu setzen; das Release unterbleibt."
+            exit 1
+          fi
           while IFS= read -r tag; do
             if [ -z "$tag" ]; then continue; fi
             echo "$tag: ${tag%:*}@$DIGEST"
-            docker buildx imagetools create --tag "$tag" "${tag%:*}@$DIGEST"
+            docker buildx imagetools create --tag "$tag" "${tag%:*}@$DIGEST" </dev/null
           done <<< "$TAGS"
 
   release:

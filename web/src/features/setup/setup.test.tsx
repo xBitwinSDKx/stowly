@@ -912,6 +912,33 @@ describe("Updates", () => {
     expect(screen.getByRole("group", { name: "Befehl für den Updater" })).toBeInTheDocument();
   });
 
+  // Am NAS nach einem Update: Wer den Befehl aus diesem Schritt kopiert und ausführt, kehrt auf die offene
+  // Seite zurück. Der Hinweis verschwindet von selbst, sobald sich der erneuerte Updater meldet.
+  it("fragt bei einem älteren Updater nach, bis sich der erneuerte meldet, und nimmt dann den Hinweis weg", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const core = await openStep({ scenarios: ["setup-open"] }, "updates");
+    await userEvent.click(await screen.findByRole("switch", { name: "Nach neuen Versionen suchen" }));
+    const ready = { updater_ready: true, updater_seen_at: new Date().toISOString(), updater_kind: "container" } as const;
+    updateStatus(core, { ...ready, updater_version: "0.2.1" });
+    await userEvent.click(screen.getByRole("link", { name: "Weiter" }));
+    await userEvent.click(await screen.findByRole("link", { name: "Zurück" }));
+    expect(await screen.findByText("Der Updater ist älter als Stowly: Befehl erneut ausführen.")).toBeInTheDocument();
+
+    const load = vi.spyOn(core.integrations, "load");
+    await act(() => vi.advanceTimersByTimeAsync(UPDATE_POLL_MS));
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Der Updater ist älter als Stowly: Befehl erneut ausführen.")).toBeInTheDocument();
+    // Der Befehl ist ausgeführt: Der neue Updater meldet die Version von Stowly.
+    updateStatus(core, { ...ready, updater_version: "0.3.0" });
+    await act(() => vi.advanceTimersByTimeAsync(UPDATE_POLL_MS));
+    await waitFor(() => expect(screen.queryByText("Der Updater ist älter als Stowly: Befehl erneut ausführen.")).not.toBeInTheDocument());
+    expect(screen.queryByRole("group", { name: "Befehl für den Updater" })).not.toBeInTheDocument();
+    expect(screen.getByText(/^Updater-Container bereit, zuletzt /)).toBeInTheDocument();
+    // Danach fragt der Schritt nicht mehr nach.
+    await act(() => vi.advanceTimersByTimeAsync(3 * UPDATE_POLL_MS));
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
   it("zeigt den Befehl wieder, wenn ein Update seit über einer Stunde hängt, mit dem Rat, erst ins Log zu sehen", async () => {
     const core = await openStep({ scenarios: ["setup-open"] }, "updates");
     await userEvent.click(await screen.findByRole("switch", { name: "Nach neuen Versionen suchen" }));

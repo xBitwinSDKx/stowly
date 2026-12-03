@@ -4717,6 +4717,14 @@ def test_the_release_starts_its_image_before_it_uploads_exactly_that_image() -> 
     assert sent["outputs"] == "type=image,push-by-digest=true,name-canonical=true,push=true"
     assert sent["tags"] == "${{ steps.version.outputs.images }}"
     assert 'echo "images<<EOF"' in steps[1]["run"] and 'echo "tags<<EOF"' in steps[1]["run"]
+    # Erst alle Versionen, dann alle latest: Scheitert ein Tag, zeigt latest nirgends schon auf das Neue,
+    # während die Version noch fehlt.
+    assert (
+        '  for image in $images; do echo "$image:$version"; done\n'
+        '  if [ "$latest" = true ]; then\n'
+        '    for image in $images; do echo "$image:latest"; done\n'
+        "  fi\n"
+    ) in steps[1]["run"]
     assert {key: value for key, value in sent.items() if key not in ("outputs", "tags")} == {
         key: value for key, value in built.items() if key not in ("load", "provenance", "tags")
     }
@@ -4739,9 +4747,22 @@ def test_the_release_starts_its_image_before_it_uploads_exactly_that_image() -> 
         "DIGEST": "${{ steps.hochgeladen.outputs.digest }}",
         "TAGS": "${{ steps.version.outputs.tags }}",
     }
-    assert 'docker buildx imagetools create --tag "$tag" "${tag%:*}@$DIGEST"' in tagging["run"]
-    assert tagging["run"].rstrip().endswith('done <<< "$TAGS"')
+    assert tagging["run"] == (
+        'if [ -z "$TAGS" ]; then\n'
+        '  echo "::error title=Release::Keine Tags zu setzen; das Release unterbleibt."\n'
+        "  exit 1\n"
+        "fi\n"
+        "while IFS= read -r tag; do\n"
+        '  if [ -z "$tag" ]; then continue; fi\n'
+        '  echo "$tag: ${tag%:*}@$DIGEST"\n'
+        '  docker buildx imagetools create --tag "$tag" "${tag%:*}@$DIGEST" </dev/null\n'
+        'done <<< "$TAGS"\n'
+    )
     assert all("steps.version.outputs.tags" not in str(step) for step in steps[:10])
+    # Vergleich und Tags laufen nur nach Erfolg, und ein Fehler bricht ab: kein "if:", kein
+    # "continue-on-error", kein "|| true".
+    assert set(compare) == set(tagging) == {"name", "env", "run"}
+    assert "|| true" not in compare["run"] and "||" not in tagging["run"]
 
     # Die Frist: wie bei jedem Push der schlechteste Fall des Tests samt Bau; hochgeladen wird nur nach einem
     # bestandenen Test. Der Kommentar über dem Job nennt dieselben Zahlen.

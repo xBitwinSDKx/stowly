@@ -130,7 +130,7 @@ Hinweise:
 >
 > Die `.env` braucht es danach nicht mehr; sie enthält Passwort und Tokens, also löschen, ebenso den Ordner `updater/`.
 >
-> **Eigene Umgebungsvariablen.** Mit einer gestrichenen startet 0.7.0 nicht und nennt sie. Das gilt ebenso für eigene Variablen an einem Container per Mausklick in DSM (Abschnitt 19): Dort läuft nach einem Update per Knopf dann 0.6.1 weiter, und den Grund zeigt `update/log` im Datenordner (am NAS in der File Station). Vorher also die Zeile löschen, neu starten und den Wert in der App eintragen:
+> **Eigene Umgebungsvariablen.** Mit einer gestrichenen startet 0.7.0 nicht und nennt sie. Das gilt ebenso für eigene Variablen an einem Container per Mausklick in DSM (Abschnitt 19): Dort läuft nach einem Update per Knopf dann 0.6.1 weiter, und den Grund zeigt `update/log` im Datenordner (am NAS in der File Station). Vorher also (in DSM erst `latest` neu laden, Abschnitt 19) die Zeile löschen, neu starten und den Wert in der App eintragen:
 >
 > | Variable | Wohin |
 > |---|---|
@@ -502,7 +502,8 @@ Für einen Container, der per Mausklick in DSM entstand (Abschnitt 19). Der Serv
 Für einen Container aus der Compose-Datei (Abschnitt 3), im Ordner der Datei:
 
 1. In der App „Jetzt sichern“ und die Sicherung herunterladen (Abschnitt 8).
-2. Das neue Image holen und den Container damit neu anlegen:
+2. Steht in der Zeile `image` eine feste Version (Abschnitt 3), dort die neue eintragen.
+3. Das neue Image holen und den Container damit neu anlegen:
 
    ```
    docker compose pull
@@ -510,7 +511,7 @@ Für einen Container aus der Compose-Datei (Abschnitt 3), im Ordner der Datei:
    docker compose logs --tail 50 stowly
    ```
 
-Steht in der Zeile `image` eine feste Version (Abschnitt 3), dort vorher die neue eintragen. Nach etwa einer halben Minute zeigt `docker compose ps` wieder „healthy“.
+Nach etwa einer halben Minute zeigt `docker compose ps` wieder „healthy“.
 
 Neben einem Container aus Docker Compose den Updater-Container (19.3) nicht anlegen, und den Container nicht in der Docker-Oberfläche von DSM bearbeiten: Compose ist dann nicht mehr im Bilde.
 
@@ -522,7 +523,7 @@ Am Entwicklungsrechner, im Repository:
 
 1. In `CHANGELOG.md` einen Abschnitt `## X.Y.Z` schreiben. Muss beim Umstieg etwas von Hand geschehen, kommt es dort unter „Von Hand".
 2. `python scripts/release.py X.Y.Z` setzt die Nummer an allen Stellen. Danach alle Prüfungen laufen lassen, committen („Version X.Y.Z") und das Tag setzen: `git tag vX.Y.Z`.
-3. `git push` und `git push origin vX.Y.Z`. GitHub Actions (`.github/workflows/release.yml`) testet, baut das Image ohne die Brother-Bibliothek und startet es, bevor es hochgeladen wird: Der Image-Test (`scripts/image_smoke.py`) prüft das Image selbst, die Compose-Datei aus Abschnitt 3 samt den freiwilligen Zeilen, einen Container mit den Resten von 0.6.1 und ein Update wie per Knopf in DSM. Ist er rot, wird nichts veröffentlicht. Sonst lädt GitHub Actions das Image hoch, zunächst ohne Tag; erst wenn es dieselbe Image-ID hat wie das geprüfte, bekommt es seine Tags, und danach erscheint das Release als „latest". Erst dann sieht es der Server. Als „latest" (Image `:latest` und Release) gilt nur die höchste Version unter allen Tags `vX.Y.Z`; die vorige verliert die Markierung dabei von selbst. Eine später nachgereichte ältere Nummer bekommt sie nicht.
+3. `git push` und `git push origin vX.Y.Z`. GitHub Actions (`.github/workflows/release.yml`) testet, baut das Image ohne die Brother-Bibliothek und startet es, bevor es hochgeladen wird: Der Image-Test (`scripts/image_smoke.py`) prüft das Image selbst, die Compose-Datei aus Abschnitt 3 samt den freiwilligen Zeilen, einen Container mit den Resten von 0.6.1 und ein Update wie per Knopf in DSM. Ist er rot, wird nichts veröffentlicht. Sonst lädt GitHub Actions das Image hoch, zunächst ohne Tag; erst wenn es dieselbe Image-ID hat wie das geprüfte, bekommt es seine Tags, und danach erscheint das Release als „latest". Erst dann sieht es der Server. Scheitert ein Tag, bleiben die schon gesetzten stehen (alle auf dem geprüften Image), und es gibt kein Release; „Re-run failed jobs“ wiederholt den Job. Als „latest" (Image `:latest` und Release) gilt nur die höchste Version unter allen Tags `vX.Y.Z`; die vorige verliert die Markierung dabei von selbst. Eine später nachgereichte ältere Nummer bekommt sie nicht.
 
 Ein Tag mit Zusatz (`vX.Y.Z-rc.1`) durchläuft dasselbe als Vorabversion: Das Image heißt `:X.Y.Z-rc.1`, es gibt kein `:latest`, und das Release ist als Vorabversion markiert. Der Server bietet es nicht an; so lässt sich die Pipeline gefahrlos ausprobieren. Bei jedem Push läuft der Image-Test vollständig, mit allen Stufen (`.github/workflows/tests.yml`).
 
@@ -582,7 +583,7 @@ Im Log des Servers (`docker compose logs stowly`) stehen Zugriffe und Hinweise, 
 | Etiketten für einen Drucker am Server bleiben „ausstehend" | Sagt die App „Der Druckdienst des Servers läuft nicht": Im Log steht „Der Druckdienst des Servers ließ sich nicht starten", meist ist `/data/print` nicht beschreibbar (`docker compose exec stowly ls -ld /data/print`); `/print/…` antwortet dann mit 503. Sonst ist das Etikett noch nicht abgeglichen; die App versucht es nach dem nächsten Abgleich wieder („Jetzt drucken" gleicht vorher ab). |
 | Im Log „Schrift DejaVuSans… fehlt" | Die Etiketten entstehen mit einer Ersatzschrift ohne Umlaute. Die Schriften liegen im Paket `stowly_print` (Ordner `fonts`) und im Image zusätzlich als `fonts-dejavu-core`; fehlen sie an beiden Stellen, ist die Installation unvollständig: ein selbst gebautes Image mit `docker build --no-cache` neu bauen (Abschnitt 12), beim fertigen Image bitte melden; ohne Docker `sudo apt install fonts-dejavu-core` und den Server neu starten. |
 | Ein Brother am Server meldet `config` | Modell, Adresse oder Rolle passen nicht, oder die Brother-Bibliothek fehlt: Im fertigen Image fehlt sie immer (Abschnitte 12 und 14.5). Grund im Log (Abschnitt 14). |
-| Der Container startet nicht; im Log „Konfigurationsfehler: STOWLY_…" | Ein Wert unter `environment` hat die falsche Form: Die Meldung nennt die Variable und was erwartet ist, nie den Wert. Korrigieren, dann `docker compose up -d`; in DSM unter „Umgebung“ des Containers (Abschnitt 19.1). |
+| Der Container startet nicht; im Log „Konfigurationsfehler: STOWLY_…" | Ein Wert unter `environment` hat die falsche Form: Die Meldung nennt die Variable und was erwartet ist, nie den Wert. Korrigieren, dann `docker compose up -d`; in DSM (vorher `latest` neu laden, Abschnitt 19) unter „Umgebung“ des Containers (Abschnitt 19.1). |
 | Der Container startet nicht; im Log „Konfigurationsfehler: STOWLY_… gibt es nicht mehr. …“ | Am Container steht noch eine Variable, die es nicht mehr gibt. Die Zeile löschen (in DSM vorher `latest` neu laden, Abschnitt 19) und den Wert in der App eintragen; der Satz nach der Meldung nennt die Stelle, und das Log nennt alle Funde auf einmal. Wohin welcher Wert gehört: Kasten am Ende von Abschnitt 3. Nach einem Update per Knopf läuft die alte Version weiter; den Grund zeigt `update/log` im Datenordner. |
 | Im Log beim Start „Ohne Wirkung, nichts zu tun: …“ | Reste einer älteren Version am Container. Nichts zu tun; die Zeilen dürfen bleiben. |
 | Im Log beim Start „Unbekannt, ohne Wirkung: …“ | Ein Name mit `STOWLY_`, den Stowly nicht kennt, vielleicht ein Tippfehler wie `STOWLY_OFF_ENABLD`. Stowly läuft, aber die Einstellung wirkt nicht: den Namen mit der Tabelle in Abschnitt 3 vergleichen. |
@@ -656,7 +657,7 @@ Jede Antwort der Web-App trägt eine Content-Security-Policy (Kopfzeile `Content
 | `off` | keine Policy |
 | etwas anderes | genau dieser Wert ersetzt die Vorgabe |
 
-In der Compose-Datei steht ein eigener Wert als ganze Zeile in doppelten Anführungszeichen, denn die Policy enthält `: ` und `;`, etwa `- "STOWLY_CSP=default-src 'self'; img-src 'self' blob: data:"`. In DSM kommt der Wert ohne Anführungszeichen unter „Umgebung“ des Containers.
+In der Compose-Datei steht ein eigener Wert als ganze Zeile in doppelten Anführungszeichen, denn die Policy enthält `: ` und `;`, etwa `- "STOWLY_CSP=default-src 'self'; img-src 'self' blob: data:"`. In DSM kommt der Wert ohne Anführungszeichen unter „Umgebung“ des Containers (vorher `latest` neu laden, Abschnitt 19).
 
 Die Vorgabe ist vorsichtig gewählt, damit nichts bricht:
 
@@ -1067,7 +1068,7 @@ Der Befehl fragt das neue Passwort zweimal ab, ohne es anzuzeigen (mindestens 8 
 sudo /usr/local/bin/docker exec -it -u stowly <Container> python -m stowly --set-password
 ```
 
-Gehört die Datenbank selbst einem anderen Benutzer, etwa nach einem Umzug per File Station, weigert sich der Befehl auch als `stowly` und nennt den Ausweg: die Datei per SSH dem Benutzer des Containers geben (`sudo chown 10001:10001` auf `stowly.sqlite3` im Datenordner), dann den Befehl noch einmal.
+Gehört die Datenbank selbst einem anderen Benutzer, etwa nach einem Umzug per File Station, weigert sich der Befehl auch als `stowly` und nennt den Ausweg: per SSH den ganzen Datenordner dem Benutzer des Containers geben, wie bei der Hilfeseite (19.1), mit `sudo chown -R 10001:10001 <Ordner>` für den Ordner, den der Container als `/data` einbindet (etwa `/volume1/docker/stowly`). Dann den Befehl noch einmal aufrufen. Denselben Rat gibt er, wenn sich das Passwort nicht speichern lässt, weil neben der Datenbank Dateien oder der Ordner selbst einem anderen Benutzer gehören.
 
 ### 19.3 Der Updater-Container
 
@@ -1076,7 +1077,7 @@ DSM 6.2 kann in der Oberfläche den Socket von Docker nicht in einen Container e
 1. Systemsteuerung → **Aufgabenplaner** → Erstellen → **Geplante Aufgabe** → **Benutzerdefiniertes Skript**.
 2. Reiter **Allgemein:** Name `Stowly-Updater anlegen`, Benutzer `root`. Reiter **Zeitplan:** beliebig, die Aufgabe wird nur einmal von Hand ausgeführt.
 3. Reiter **Aufgabeneinstellungen:** den Befehl aus der App einfügen, wie er dort steht (im Assistenten Einrichtung → Updates; nach dem Abschluss der Einrichtung über Einstellungen → „Einrichtung und Zugang“). OK.
-4. Die Aufgabe markieren → **Ausführen**. Nach wenigen Sekunden zeigt die App „Updater bereit".
+4. Die Aufgabe markieren → **Ausführen**. Nach wenigen Sekunden steht in der App unter Einrichtung → Updates „Updater-Container bereit“.
 5. Die Aufgabe wieder löschen. Der Updater-Container `stowly-updater` läuft von selbst weiter, auch nach einem Neustart des NAS.
 
 Der Befehl fragt Docker zuerst nach dem Image des laufenden Stowly; so stammt der Updater immer aus demselben Image wie der Server, auch bei einer Vorabversion. Erst wenn diese Abfrage gelang, löscht er den alten Updater und legt den neuen an. Neben einem Container aus Docker Compose den Updater nicht anlegen (Abschnitt 9.3).
@@ -1375,8 +1376,8 @@ Mit der Liste, die ihr wirklich nutzt, oder mit einer Probe-Liste: Seit 0.4.0 ha
 | L5 | „Update installieren“, Rückfrage bestätigen | „Angefordert“, dann „Wird installiert“, dann nach ein bis zwei Minuten „Aktualisiert auf X.Y.Z“; Bestand und Geräte unverändert; auf den Handys „Jetzt aktualisieren“ |
 | L6 | In `update/` im Datenordner und in DSM beim Container `stowly` nachsehen | `before-<alt>-<zeit>.sqlite3`; der Container läuft mit dem Image der neuen Version, mit denselben Ports, Ordnern und derselben Umgebung |
 | L7 | Eine Anforderung für eine Version, die es nicht gibt (von Hand: `update/request` mit `version=9.9.9`) | Nach einer Minute „gescheitert“: Das Image ließ sich nicht laden; die alte Version läuft weiter |
-| L8 | Den Container `stowly-updater` zehn Minuten lang anhalten, danach wieder starten | Die App sagt, dass sich der Updater nicht meldet, und bietet kein Installieren an; nach dem Start wieder „Updater bereit“ |
-| L9 | Nur mit Docker Compose: den Befehl aus Einrichtung → Updates trotzdem ausführen (unter Debian vorher `sudo ln -s /usr/bin/docker /usr/local/bin/docker`, denn der Befehl ruft Docker dort auf, wie am NAS), danach `docker rm -f stowly-updater` | Der Container `stowly-updater` läuft, aber die App zeigt nie „Updater bereit“ und bietet kein Installieren an |
+| L8 | Den Container `stowly-updater` elf Minuten lang anhalten, dann Einrichtung → Updates öffnen (eine schon offene Seite neu laden); danach den Container wieder starten | In der Einrichtung im Schritt „Updates“ statt „Updater-Container bereit, zuletzt …“ die Anleitung mit „Wartet auf den Updater“; nach dem Start nach wenigen Sekunden wieder „Updater-Container bereit, zuletzt …“. Unter „Aktualisierung“ nur bei einer neueren Version „Stowly X.Y.Z lässt sich nicht installieren“ („Der Updater auf dem Rechner meldet sich nicht …“) statt „Update installieren“ |
+| L9 | Nur mit Docker Compose: den Befehl aus Einrichtung → Updates trotzdem ausführen (unter Debian vorher `sudo ln -s /usr/bin/docker /usr/local/bin/docker`, denn der Befehl ruft Docker dort auf, wie am NAS), nach einer Minute nachsehen, danach `docker rm -f stowly-updater` | Vor dem Löschen: `docker ps` zeigt `stowly-updater`, im Datenordner fehlt `update/updater`, und Einrichtung → Updates zeigt weiter „Wartet auf den Updater“ |
 
 ### M. Einrichtung per Mausklick und HTTPS durch Stowly (0.3.0)
 
@@ -1390,13 +1391,13 @@ Mit der Liste, die ihr wirklich nutzt, oder mit einer Probe-Liste: Seit 0.4.0 ha
 | M6 | Name Constraints: in Safari eine Seite im Internet öffnen | Funktioniert wie vorher; die CA beglaubigt nur Adressen im Heimnetz (Einzelheiten [`integrationen.md`](integrationen.md), 11.2) |
 | M7 | „Zur sicheren Adresse wechseln“, dort anmelden | `https://<NAS>:8443/einrichtung` ohne Warnung; der Assistent macht beim Drucker weiter |
 | M8 | Drucker: Befehl am frischen Pi ausführen | Die App zeigt „Der Pi richtet sich ein …“, dann „Gekoppelt“; der Pi druckt ein Testetikett; „Verbindung prüfen“ gelingt am iPhone über HTTPS |
-| M9 | Updates: Schalter ein, Updater-Container über den Aufgabenplaner anlegen (19.3) | „Updater bereit“ nach wenigen Sekunden; in DSM ein Container `stowly-updater` |
+| M9 | Updates: Schalter ein, Updater-Container über den Aufgabenplaner anlegen (19.3) | „Updater-Container bereit“ nach wenigen Sekunden; in DSM ein Container `stowly-updater` |
 | M10 | Benachrichtigungen: Kontakt eintragen, in der installierten App einschalten, Testnachricht | Die Testnachricht kommt an |
 | M11 | Eine neue Version veröffentlichen, dann „Update installieren“ | Der Updater-Container tauscht den Container aus; „Aktualisiert auf X.Y.Z“; Daten, Ports, Ordner und Neustart-Regel bleiben; in DSM keine Reste wie `stowly-vorher` |
 | M12 | Container in DSM neu starten | Stowly kommt mit denselben Zertifikaten zurück; kein neues Profil nötig |
 | M13 | Compose-Installation mit Reverse Proxy auf 0.3.0 aktualisieren | Anmeldung mit dem bisherigen Passwort geht weiter; der Assistent öffnet sich nicht von selbst; unter Einstellungen → „Einrichtung und Zugang“ steht „Sichere Verbindung“ als erledigt, sobald die App über HTTPS läuft |
 | M14 | Ab 0.5.1: „Update installieren“, dann noch während „wird installiert“ Einrichtung → Updates öffnen | Statt „Der Updater ist älter als Stowly: Befehl erneut ausführen.“ steht „Gerade läuft ein Update. Den Updater erst danach erneuern; der Befehl würde das Update abbrechen.“, ohne Befehl; nach „Aktualisiert auf X.Y.Z“ erscheinen Hinweis und Befehl |
-| M15 | Den Updater danach mit dem Befehl aus Einrichtung → Updates erneuern (19.3) | „Updater bereit“, der gelbe Hinweis ist weg; in DSM läuft `stowly-updater` mit dem Image der neuen Version |
+| M15 | Den Updater danach mit dem Befehl aus Einrichtung → Updates erneuern (19.3) | „Updater-Container bereit“; der gelbe Hinweis verschwindet von selbst, etwa eine halbe Minute nachdem der neue Updater läuft, auch auf der offenen Seite; in DSM läuft `stowly-updater` mit dem Image der neuen Version |
 
 ### N. Sicherung und Home Assistant in der App (0.4.0)
 

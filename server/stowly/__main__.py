@@ -293,11 +293,22 @@ PASSWORD_SET = (
 SET_PASSWORD_COMMAND = "docker exec -it -u stowly <Container> python -m stowly --set-password"
 
 
+def _chown_advice(path: Path) -> str:
+    """Der Ausweg, wenn stowly im Datenordner nicht schreiben darf: wie auf der Hilfeseite (``rescue.page``)
+    den ganzen Ordner stowly geben, denn neben der Datenbank liegen womöglich ``-wal`` und ``-shm``."""
+    return (
+        f"Bitte den Ordner, den Docker als {path.parent} einbindet, stowly geben, auf dem Rechner (am NAS per "
+        f"SSH): sudo chown -R {rescue.IMAGE_UID}:{rescue.IMAGE_UID} <Ordner>. Am NAS ist <Ordner> etwa "
+        "/volume1/docker/stowly; bei einem Volume nennt ihn docker volume inspect. Dann den Befehl noch einmal "
+        "aufrufen."
+    )
+
+
 def _owner_problem(path: Path) -> str | None:
     """Läuft dieser Aufruf unter einem anderen Benutzer, als dem die Datenbank gehört (etwa als root)? Dann
     entstünden Dateien neben ihr, die der Server nicht schreiben kann. Läuft er schon als stowly, gehört die
-    Datei jemand anderem, etwa nach einem Umzug per File Station; dann hilft nur, sie stowly zu geben. Unter
-    Windows gibt es keine Nummer des Benutzers und nichts zu prüfen."""
+    Datei jemand anderem, etwa nach einem Umzug per File Station; dann hilft nur, den Datenordner stowly zu
+    geben. Unter Windows gibt es keine Nummer des Benutzers und nichts zu prüfen."""
     effective_uid = getattr(os, "geteuid", None)
     if effective_uid is None:
         return None
@@ -306,9 +317,8 @@ def _owner_problem(path: Path) -> str | None:
         return None
     if uid == rescue.IMAGE_UID:
         return (
-            f"Die Datenbank gehört dem Benutzer mit der Nummer {owner}, nicht stowly ({uid}), als der dieser "
-            f"Aufruf läuft. Nichts geändert. Bitte die Datei stowly geben, mit chown {uid}:{uid} auf "
-            "stowly.sqlite3 im Datenordner (am NAS per SSH mit sudo), dann den Befehl noch einmal aufrufen."
+            f"Die Datenbank {path} gehört dem Benutzer mit der Nummer {owner}; dieser Aufruf läuft als stowly "
+            f"({uid}). Nichts geändert. {_chown_advice(path)}"
         )
     return (
         f"Die Datenbank gehört dem Benutzer mit der Nummer {owner}, dieser Aufruf läuft als {uid}; so "
@@ -336,7 +346,8 @@ def set_password(settings: Settings, ask: Callable[[str], str] | None = None) ->
     Hash, und angemeldete Geräte bleiben angemeldet. Legt nichts an: Ohne Datenbank endet der Befehl.
 
     Exit-Code 0 nach dem Setzen, 2 unter einem anderen Benutzer als dem Besitzer der Datenbank, sonst 1
-    (keine Datenbank, eine Eingabe, die nicht taugt, ein Abbruch).
+    (keine Datenbank, eine Eingabe, die nicht taugt, ein Abbruch, ein Datenordner, in den stowly nicht
+    schreiben darf).
     """
     ask = ask or getpass.getpass
     path = settings.database_path
@@ -364,7 +375,12 @@ def set_password(settings: Settings, ask: Callable[[str], str] | None = None) ->
         finally:
             con.close()
     except sqlite3.Error as exc:
-        _say(f"Das Passwort ließ sich nicht speichern ({exc}); nichts geändert.")
+        message = f"Das Passwort ließ sich nicht speichern ({exc}); nichts geändert."
+        code = getattr(exc, "sqlite_errorcode", None)
+        if isinstance(code, int) and code & 0xFF in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_CANTOPEN):
+            # Die Datei gehört stowly, aber nicht -wal, -shm oder der Ordner (nur die Datei per chown).
+            message += f" {_chown_advice(path)}"
+        _say(message)
         return TASK_FAILURE
     print(PASSWORD_SET)
     return 0

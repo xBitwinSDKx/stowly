@@ -142,8 +142,10 @@ export function BackupFolder({ config }: { config: BackupConfig }) {
           <p>Am besten liegen die Sicherungen auf einem anderen Datenträger als die Datenbank. Zwei Wege:</p>
           <ol className={styles.steps}>
             <li>
-              Einen zweiten Ordner als <span className={styles.mono}>/backups</span> einbinden: Container Manager → Container „stowly“ stoppen → Bearbeiten → Volume-Einstellungen →
-              Ordner hinzufügen, etwa <span className={styles.mono}>docker/stowly-backups</span>, Einhängepfad <span className={styles.mono}>/backups</span> → Container starten.
+              Einen zweiten Ordner als <span className={styles.mono}>/backups</span> einbinden: zuerst unter Registrierung{" "}
+              <span className={styles.mono}>xbitwinsdkx/stowly</span> mit dem Tag <span className={styles.mono}>latest</span> neu herunterladen, sonst nimmt DSM beim
+              Bearbeiten womöglich ein altes Image. Dann Container Manager (DSM 6.2: Docker) → Container „stowly“ stoppen → Bearbeiten → Volume-Einstellungen → Ordner
+              hinzufügen, etwa <span className={styles.mono}>docker/stowly-backups</span>, Einhängepfad <span className={styles.mono}>/backups</span> → Container starten.
               Stowly findet den Ordner von selbst. Er braucht Schreibrecht für den Benutzer 10001.
             </li>
             <li>Oder diesen Ordner mit Hyper Backup oder Cloud Sync regelmäßig auf ein anderes Gerät oder in die Cloud kopieren.</li>

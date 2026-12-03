@@ -22,7 +22,7 @@ function kindText(update: UpdateStatus): string {
   return update.updater_kind === "container" ? "Updater-Container" : update.updater_kind === "script" ? "Update-Skript auf dem Rechner" : "Updater";
 }
 
-/** Die Zeile „Updater bereit": bereit, zuletzt vor 1 Minute; mit Hinweis, wenn er älter ist als Stowly. */
+/** Die Zeile „Updater-Container bereit, zuletzt vor 1 Minute.“, je nach Art des Updaters. */
 export function updaterText(update: UpdateStatus, now: number): string {
   const seen = update.updater_seen_at ? `, zuletzt ${timeAgo(update.updater_seen_at, now)}` : "";
   return `${kindText(update)} bereit${seen}.`;
@@ -59,7 +59,8 @@ function updateStuck(update: UpdateStatus): boolean {
  * auf den Rechner kommt (docs/betrieb.md, Abschnitt 9): mit Docker Compose von Hand, per Mausklick
  * angelegt mit dem Updater-Container. Meldet der sich nicht, die Anleitung für den Aufgabenplaner von
  * DSM mit dem fertigen Befehl; die App fragt dann alle 10 Sekunden nach. Ebenso, solange ein Update
- * läuft: Danach erscheint gegebenenfalls der Hinweis zum Erneuern.
+ * läuft (danach erscheint gegebenenfalls der Hinweis zum Erneuern) und solange der Updater älter ist als
+ * Stowly: So verschwindet der Hinweis von selbst, sobald sich der erneuerte meldet.
  */
 export function UpdatesStep({ onChanged }: { onChanged: () => void }) {
   const core = useCore();
@@ -72,12 +73,14 @@ export function UpdatesStep({ onChanged }: { onChanged: () => void }) {
   const update = integrations.state.status === "ready" ? integrations.state.value.update : null;
   const enabled = config?.update.enabled ?? update?.configured ?? false;
 
-  // Bis „Updater bereit" erscheint und solange ein Update läuft: alle 10 Sekunden nachfragen, nur bei
-  // sichtbarer Seite.
+  // Bis sich der Updater meldet, solange ein Update läuft und solange er älter ist als Stowly (bis sich der
+  // erneuerte meldet): alle 10 Sekunden nachfragen, nur bei sichtbarer Seite.
   useVisibleInterval(
     integrations.reload,
     UPDATE_POLL_MS,
-    enabled && update !== null && (!update.updater_ready || update.state === "requested" || update.state === "installing"),
+    enabled &&
+      update !== null &&
+      (!update.updater_ready || update.state === "requested" || update.state === "installing" || isOlderVersion(update.updater_version, update.current)),
   );
 
   async function toggle(next: boolean) {
@@ -186,7 +189,7 @@ function Updater({ update, now }: { update: UpdateStatus; now: number }) {
           <li>Reiter „Allgemein“: Benutzer root.</li>
           <li>Reiter „Aufgabeneinstellungen“: den Befehl unten einfügen, OK.</li>
           <li>Die Aufgabe markieren → „Ausführen“.</li>
-          <li>Sobald hier „Updater bereit“ steht, die Aufgabe wieder löschen.</li>
+          <li>Sobald hier „Updater-Container bereit“ steht, die Aufgabe wieder löschen.</li>
         </ol>
         {command ? (
           <CopyField value={command} label="Befehl für den Updater" />

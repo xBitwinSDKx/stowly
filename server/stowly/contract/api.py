@@ -497,7 +497,7 @@ class PushStatus(Model):
 class UpdateState(StrEnum):
     """Wo ein Update steht (docs/integrationen.md, 10.4)."""
 
-    IDLE = "idle"  # nichts angefordert, oder das Ergebnis betrifft eine andere Version
+    IDLE = "idle"  # nichts angefordert, oder das Ergebnis ist überholt (10.4, Regel 6)
     REQUESTED = "requested"  # angefordert, der Updater hat es noch nicht aufgenommen
     INSTALLING = "installing"  # der Updater arbeitet daran
     DONE = "done"  # installiert: Dieser Server läuft mit state_version

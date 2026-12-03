@@ -1315,6 +1315,12 @@ describe("Aktualisierung", () => {
 
     expect(describeUpdateState(updateStatus())).toBeNull();
     expect(describeUpdateState(updateStatus({ state: "failed", state_version: "0.2.0" }))).toEqual({ tone: "danger", title: "Update auf 0.2.0 gescheitert", text: "Die bisherige Version läuft weiter." });
+    // Ohne gültige Version nennt der Titel keine, auch nicht die neueste: Die läuft womöglich schon.
+    expect(describeUpdateState(updateStatus({ state: "failed", state_version: null, latest: "0.2.0", state_message: "Die Anforderung nennt keine gültige Version." }))).toEqual({
+      tone: "danger",
+      title: "Update gescheitert",
+      text: "Die Anforderung nennt keine gültige Version.",
+    });
     expect(describeUpdateState(updateStatus({ state: "requested", state_version: "0.2.0" }))?.tone).toBe("info");
     expect(describeUpdateState(updateStatus({ state: "requested", state_version: "0.2.0", state_message: "Läuft die Aufgabe?" }))?.tone).toBe("warn");
     expect(describeUpdateState(updateStatus({ state: "done", state_version: "0.2.0", state_at: null }))).toEqual({ tone: "success", title: "Aktualisiert auf 0.2.0", text: "" });
