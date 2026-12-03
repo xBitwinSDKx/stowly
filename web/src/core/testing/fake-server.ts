@@ -76,7 +76,7 @@
  * - Home Assistant (Stufe B): Es gibt kein HA. „Verbindung prüfen" liefert `haCheckResult`
  *   (ohne Token: "token_needed"); die Prüfungen stehen in `haChecks`.
  * - Updates (`/api/update/…`, docs/integrationen.md 10): Vorgabe „nicht eingerichtet"
- *   (`updateRepo` null). Statt GitHub zu fragen, nimmt die Nachbildung `githubRelease` (oder
+ *   (`updateSwitch` null). Statt GitHub zu fragen, nimmt die Nachbildung `githubRelease` (oder
  *   scheitert mit `githubError`); den Updater auf dem Rechner spielt der Test über
  *   `updaterSeenAt`, `updaterState` und `updateRequest` nach, die Dateien in `/data/update`.
  *   `current` ist `updateCurrent` (Vorgabe 0.1.0), nicht `FAKE_VERSION`. Es gibt keine
@@ -94,8 +94,8 @@
  *   `startPairing`, `completePairing` und `expirePairing`; die Aufrufe des Pi selbst
  *   (`/api/pi/pair…`, Startskript, Paket) gibt es nicht. Ein gekoppelter Pi wird ein direkter
  *   Drucker wie beim Server, aber ohne Uhr je Feld.
- * - Updates schaltet ohne `updateRepo` (STOWLY_UPDATE_REPO) der Schalter der App (`updateSwitch`)
- *   mit `updateRepoDefault` ein; Push hängt am Kontakt (`pushContact`, Vorgabe aus der Umgebung).
+ * - Updates schaltet der Schalter der App (`updateSwitch`) ein, mit dem fest eingebauten
+ *   Repository `FAKE_UPDATE_REPO`; Push hängt am Kontakt (`pushContact`). Alles lässt sich in der App ändern.
  * - KI-Vorschläge (seit 0.6.0, `/api/server-config/ai…` und `/api/cook/ideas…`): Es gibt kein
  *   Anthropic. „Prüfen" liefert `aiCheckState`; ein Auftrag bleibt `cookRunningPolls` Abfragen lang
  *   "running" und endet dann mit `cookOutcome` (Vorgabe: ein Vorschlag aus den ersten Produkten des
@@ -132,7 +132,6 @@ import {
   type Changes,
   type Command,
   type CommandResult,
-  type ConfigSource,
   type CookFailure,
   type CookIdeas,
   type CookJob,
@@ -157,7 +156,6 @@ import {
   type LookupResult,
   type Package,
   type PairedPrinter,
-  type PasswordSource,
   type PiInfo,
   type PiPairing,
   type PiPairingState,
@@ -235,7 +233,7 @@ export interface FakeServerOptions {
    * null = nie. Vorgabe null.
    */
   lookupDelayMs?: number | null;
-  /** false: Das Nachschlagen ist abgeschaltet (wie STOWLY_OFF_ENABLED=0). Vorgabe true. */
+  /** false: Das Nachschlagen ist am Server abgeschaltet (Open Food Facts aus). Vorgabe true. */
   lookupEnabled?: boolean;
   /**
    * Der Druckdienst unter `/print`: Mit `realWait` dauert ein Druck `printMs` und `wait` wartet
@@ -627,7 +625,7 @@ export const HA_OFF: HaStatus = { configured: false, problem: null, entity: null
 const PUSH_TEST_RESULTS: Record<PushTestStatus, PushTestResult> = {
   sent: { status: "sent", http_status: 201, message: "Der Push-Dienst hat die Nachricht angenommen." },
   gone: { status: "gone", http_status: 410, message: "Der Push-Dienst kennt das Abo nicht mehr; es ist gelöscht." },
-  rejected: { status: "rejected", http_status: 403, message: "Der Push-Dienst lehnt ab (403). Stimmt STOWLY_PUSH_CONTACT?" },
+  rejected: { status: "rejected", http_status: 403, message: "Der Push-Dienst lehnt ab (403). Stimmt der Kontakt für die Push-Dienste?" },
   failed: { status: "failed", http_status: 503, message: "Der Push-Dienst ist gerade nicht erreichbar (503)." },
 };
 
@@ -670,6 +668,8 @@ const UPDATE_REQUEST_STALE_MS = 600_000;
 const UPDATE_INSTALLING_STALE_MS = 15 * 60_000;
 /** Eine Version wie 1.2.3 (`VERSION_PATTERN` im Server). */
 const VERSION_RE = /^([0-9]+)\.([0-9]+)\.([0-9]+)$/;
+/** Das Repository der Releases, beim Server fest eingebaut (`UpdateConfig.repo`). */
+export const FAKE_UPDATE_REPO = "beispiel/stowly";
 
 // ------------------------------------------------------------------------------------------
 // Einrichtung (docs/sync-protokoll.md 11.6 bis 11.8, docs/integrationen.md 11 und 12)
@@ -951,32 +951,24 @@ export class FakeServer {
   /** Protokollversion, die der Server verlangt. */
   protocol: number = PROTOCOL_VERSION;
   /**
-   * false = es gibt noch kein Haushalts-Passwort (weder STOWLY_PASSWORD noch aus der App): Die
-   * Anmeldung antwortet 503, `POST /api/setup/password` setzt es.
+   * false = es gibt noch kein Haushalts-Passwort: Die Anmeldung antwortet 503,
+   * `POST /api/setup/password` setzt es.
    */
   configured = true;
-  /** Woher das Passwort kommt: "env" ist nur in der Umgebung änderbar (409), "app" auch in der App. */
-  passwordSource: PasswordSource = "app";
   /** Alle Sync-Anfragen in der Reihenfolge ihres Eintreffens. */
   readonly syncRequests: Record<string, unknown>[] = [];
   /** Der Druckdienst des Servers unter `/print` (src/core/testing/fake-print.ts). */
   readonly print: FakePrintService;
-  /** Kontakt für die Push-Dienste; null = keiner: Alles unter `/api/push` antwortet mit 503. */
+  /** Kontakt für die Push-Dienste, in der App eingetragen; null = keiner: Alles unter `/api/push` antwortet mit 503. */
   pushContact: string | null = "mailto:haushalt@example.org";
-  /** Woher der Kontakt kommt: "env" (STOWLY_PUSH_CONTACT, in der App nicht änderbar), "app" oder "default" (keiner). */
-  pushContactSource: ConfigSource = "env";
   /** Was der Push-Dienst auf die nächsten Testnachrichten antwortet. */
   pushTestStatus: PushTestStatus = "sent";
   /** Die Testnachrichten, die der Server verschickt hätte, in ihrer Reihenfolge. */
   readonly pushMessages: { device_id: string; endpoint: string; payload: PushPayload }[] = [];
-  /** Zeitzone des Servers (STOWLY_TIMEZONE): für die Monate der Statistik und `GET /api/integrations`. */
+  /** Zeitzone des Servers: für die Monate der Statistik und `GET /api/integrations`. */
   timezone = "Europe/Berlin";
   /** Zustand von Home Assistant in `GET /api/integrations` (docs/integrationen.md, 5.6 und 8). */
   haStatus: HaStatus = HA_OFF;
-  /** STOWLY_UPDATE_REPO: gesetzt sind Updates immer an. null (Vorgabe) = es entscheidet `updateSwitch`. */
-  updateRepo: string | null = null;
-  /** STOWLY_UPDATE_REPO_DEFAULT: das Repository, das der Schalter der App einschaltet; null = das Image kennt keins. */
-  updateRepoDefault: string | null = "beispiel/stowly";
   /** Der Schalter „Nach Updates suchen" in der App; null = nie geschaltet (aus). */
   updateSwitch: boolean | null = null;
   /** Was der Updater zuletzt in `updater` geschrieben hat: Art und Version (10.3); null = nichts. */
@@ -1003,14 +995,8 @@ export class FakeServer {
   /** Die Anforderung für den Updater (Datei `request`); null = keine. Der Updater löscht sie, wenn er fertig ist. */
   updateRequest: FakeUpdateRequest | null = null;
 
-  // Stufe B: Sicherung (docs/plan-einrichtung-b.md, 1). Was in der Umgebung steht, gibt der Test vor.
-  /** STOWLY_BACKUP_RECIPIENTS; leer = die Schlüssel kommen aus der App. */
-  backupEnvRecipients: string[] = [];
-  /** STOWLY_BACKUP_TIME; null = aus der App oder die Vorgabe 03:30. */
-  backupEnvTime: string | null = null;
-  /** STOWLY_BACKUP_DIR; null = `/backups`, wenn eingebunden (`backupMounted`), sonst `/data/backups`. */
-  backupEnvDir: string | null = null;
-  /** In DSM ist ein zweiter Ordner als /backups eingebunden und beschreibbar. */
+  // Stufe B: Sicherung (docs/plan-einrichtung-b.md, 1), aus der App. Den Ordner gibt der Test vor.
+  /** In DSM ist ein zweiter Ordner als /backups eingebunden und beschreibbar; sonst `/data/backups`. */
   backupMounted = false;
   /** Warum der Ordner nicht taugt; null = er taugt. */
   backupFolderProblem: string | null = null;
@@ -1028,12 +1014,8 @@ export class FakeServer {
    * `GET /api/restore` "pending", `GET /api/health` beim ersten Start `configured: false`. Vorgabe 0.
    */
   restartPolls = 0;
-  // Stufe B: Home Assistant aus der App (3). Die Umgebung gibt der Test vor.
-  /** STOWLY_HA_URL, STOWLY_HA_TOKEN, STOWLY_HA_TODO_ENTITY; gesetzt = die Verbindung kommt aus der Umgebung. */
-  haEnv: { url: string; entity: string } | null = null;
-  /** STOWLY_HA_SUMMARY_TOKEN; null = keiner (dann gilt der aus der App). */
-  haSensorEnv: string | null = null;
-  /** STOWLY_HA_CA ist gesetzt. */
+  // Stufe B: Home Assistant aus der App (3).
+  /** Der Server hat eine eigene Zertifizierungsstelle für Home Assistant (`HaConfig.ca`). */
   haCa = false;
   /** Was „Verbindung prüfen" ergibt (`POST /api/server-config/ha/check`). */
   haCheckResult: HaCheck = FAKE_HA_CHECK;
@@ -1051,8 +1033,6 @@ export class FakeServer {
   /** Die Vorschauen, wie sie ankamen (`POST /api/labels/preview`). */
   readonly previews: Record<string, unknown>[] = [];
   // Seit 0.6.0: KI-Vorschläge (docs/plan-0.6.md, 2). Anthropic gibt es hier nicht.
-  /** STOWLY_ANTHROPIC_API_KEY; null = keiner (dann gilt der aus der App). */
-  aiEnvKey: string | null = null;
   /** Was „Prüfen" bei Anthropic ergibt (`POST /api/server-config/ai/check`). */
   aiCheckState: AiCheckState = "ok";
   /** Die Prüfungen, wie sie kamen: mit eigenem Schlüssel (sonst der wirksame) und mit welchem Modell. */
@@ -1205,10 +1185,8 @@ export class FakeServer {
   set pushConfigured(value: boolean) {
     if (!value) {
       this.pushContact = null;
-      this.pushContactSource = "default";
     } else if (this.pushContact === null) {
       this.pushContact = "mailto:haushalt@example.org";
-      this.pushContactSource = "env";
     }
   }
 
@@ -1261,12 +1239,12 @@ export class FakeServer {
     }
   }
 
-  /** `UpdateStatus` nach den Regeln aus docs/integrationen.md 10.4; bei `state` gilt die erste passende. */
-  /** Das wirksame Repository (docs/integrationen.md, 12): STOWLY_UPDATE_REPO, sonst der Schalter der App; null = aus. */
+  /** Das wirksame Repository (docs/integrationen.md, 12): mit dem Schalter der App das eingebaute; null = aus. */
   get effectiveUpdateRepo(): string | null {
-    return this.updateRepo ?? (this.updateSwitch === true ? this.updateRepoDefault : null);
+    return this.updateSwitch === true ? FAKE_UPDATE_REPO : null;
   }
 
+  /** `UpdateStatus` nach den Regeln aus docs/integrationen.md 10.4; bei `state` gilt die erste passende. */
   updateStatus(): UpdateStatus {
     const nowMs = this.now().getTime();
     const release = this.updateSeen.release;
@@ -1341,7 +1319,7 @@ export class FakeServer {
       home_assistant: this.haConfig().configured,
     };
     return {
-      password_source: this.passwordSource,
+      password_source: "app",
       steps: SETUP_STEP_IDS.map((id) => ({ id, state: this.setupSteps.get(id)?.state ?? "open", ready: ready[id], changed_at: this.setupSteps.get(id)?.changed_at ?? null })),
       finished_at: this.setupFinishedAt,
       paired_printers: this.pairedPrinters(),
@@ -1366,13 +1344,8 @@ export class FakeServer {
   /** `ServerConfig` (11.7): die wirksamen Werte mit ihrer Quelle. */
   serverConfig(): ServerConfig {
     return {
-      push: { contact: this.pushContact, source: this.pushContactSource },
-      update: {
-        enabled: this.effectiveUpdateRepo !== null,
-        repo: this.updateRepo ?? this.updateRepoDefault,
-        source: this.updateRepo !== null ? "env" : this.updateSwitch === null ? "default" : "app",
-        available: this.updateRepo === null && this.updateRepoDefault !== null,
-      },
+      push: { contact: this.pushContact, source: this.pushContact === null ? "default" : "app" },
+      update: { enabled: this.updateSwitch === true, repo: FAKE_UPDATE_REPO, source: this.updateSwitch === null ? "default" : "app", available: true },
       backup: this.backupConfig(),
     };
   }
@@ -1381,19 +1354,16 @@ export class FakeServer {
 
   /** `ServerConfig.backup`: die wirksamen Werte mit ihrer Quelle (docs/plan-einrichtung-b.md, 1). */
   backupConfig(): BackupConfig {
-    const fromEnv = this.backupEnvRecipients.length > 0;
     const short = (key: string) => `${key.slice(0, 8)}…${key.slice(-4)}`;
     return {
-      enabled: fromEnv || (this.backupSwitch ?? true),
-      enabled_source: fromEnv ? "env" : this.backupSwitch === null ? "default" : "app",
-      recipients: fromEnv
-        ? this.backupEnvRecipients.map((key) => ({ key, short: short(key), added_at: null }))
-        : this.backupRecipientsApp.map(({ key, added_at }) => ({ key, short: short(key), added_at })),
-      recipients_source: fromEnv ? "env" : this.backupRecipientsApp.length > 0 ? "app" : "default",
-      time: this.backupEnvTime ?? this.backupTimeApp ?? BACKUP_TIME_DEFAULT,
-      time_source: this.backupEnvTime !== null ? "env" : this.backupTimeApp !== null ? "app" : "default",
-      folder: this.backupEnvDir ?? (this.backupMounted ? "/backups" : "/data/backups"),
-      folder_source: this.backupEnvDir !== null ? "env" : this.backupMounted ? "mounted" : "data",
+      enabled: this.backupSwitch ?? true,
+      enabled_source: this.backupSwitch === null ? "default" : "app",
+      recipients: this.backupRecipientsApp.map(({ key, added_at }) => ({ key, short: short(key), added_at })),
+      recipients_source: this.backupRecipientsApp.length > 0 ? "app" : "default",
+      time: this.backupTimeApp ?? BACKUP_TIME_DEFAULT,
+      time_source: this.backupTimeApp !== null ? "app" : "default",
+      folder: this.backupMounted ? "/backups" : "/data/backups",
+      folder_source: this.backupMounted ? "mounted" : "data",
       folder_problem: this.backupFolderProblem,
       folder_hint: this.backupFolderHint,
     };
@@ -1520,13 +1490,6 @@ export class FakeServer {
 
   /** Die Felder `backup_*` von `PATCH /api/server-config`: die Antwort, wenn etwas nicht passt, sonst wie es sich ändert. */
   private patchBackup(changes: ServerConfigChanges): FakeResponseData | (() => void) {
-    const fromEnv = this.backupEnvRecipients.length > 0;
-    if ((changes.backup_enabled !== undefined || changes.backup_recipients !== undefined) && fromEnv) {
-      return failure(409, "conflict", "Die Schlüssel der Sicherung kommen aus der Umgebung (STOWLY_BACKUP_RECIPIENTS).");
-    }
-    if (changes.backup_time !== undefined && this.backupEnvTime !== null) {
-      return failure(409, "conflict", "Die Uhrzeit der Sicherung kommt aus der Umgebung (STOWLY_BACKUP_TIME).");
-    }
     let recipients: { key: string; added_at: string }[] | undefined;
     if (changes.backup_recipients !== undefined) {
       const keys: string[] = [];
@@ -1734,7 +1697,6 @@ export class FakeServer {
     this.swapIn(snapshot);
     this.password = snapshot.password ?? password;
     this.configured = true;
-    this.passwordSource = "app";
     this.devices.clear();
     if (snapshot.password !== null) {
       // Mit dem Passwort aus der Sicherung gelten ihre Geräte weiter.
@@ -1817,14 +1779,12 @@ export class FakeServer {
 
   /** `HaConfig`: die wirksame Einrichtung mit Quelle; nie ein Token. */
   haConfig(): HaConfig {
-    const env = this.haEnv;
     const app = this.haApp;
-    const sensor = { source: (this.haSensorEnv !== null ? "env" : this.haSensorApp ? "app" : "default") as ConfigSource, set: this.haSensorEnv !== null || this.haSensorApp !== null, set_at: this.haSensorApp?.set_at ?? null };
-    if (env) {
-      return { source: "env", url: env.url, entity: env.entity, token_set: true, token_set_at: null, ca: this.haCa, configured: true, problem: null, sensor };
-    }
     const any = app.url !== null || app.entity !== null || app.token !== null;
     const configured = app.url !== null && app.entity !== null && app.token !== null;
+    // Was noch fehlt, im Satz des Servers.
+    const missing = [app.url === null && "die Adresse", app.token === null && "der Token", app.entity === null && "die To-do-Liste"].filter((part) => part !== false);
+    const last = missing.pop();
     return {
       source: any ? "app" : "default",
       url: app.url,
@@ -1833,14 +1793,14 @@ export class FakeServer {
       token_set_at: app.token_set_at,
       ca: this.haCa,
       configured,
-      problem: any && !configured ? (app.url === null ? "Für Home Assistant fehlen noch die Adresse und der Token." : app.token === null ? "Für Home Assistant fehlt noch der Token." : "Es ist noch keine Liste gewählt.") : null,
-      sensor,
+      problem: !any || configured ? null : missing.length === 0 ? `Für Home Assistant fehlt noch ${String(last)}.` : `Für Home Assistant fehlen noch ${missing.join(", ")} und ${String(last)}.`,
+      sensor: { source: this.haSensorApp ? "app" : "default", set: this.haSensorApp !== null, set_at: this.haSensorApp?.set_at ?? null },
     };
   }
 
   /** Der Token, mit dem der Sensor liest; null = keiner (der Sensor antwortet dann mit 503). */
   get sensorToken(): string | null {
-    return this.haSensorEnv ?? this.haSensorApp?.token ?? null;
+    return this.haSensorApp?.token ?? null;
   }
 
   /** Nach einer Änderung: der Zustand des Abgleichs folgt der Einrichtung, der erste Abgleich steht aus. */
@@ -1855,9 +1815,6 @@ export class FakeServer {
   private patchHa(body: unknown): FakeResponseData {
     if (!object({ url: opt(nullable(text(1, LIMITS.ha_url))), entity: opt(nullable(text(1, 255))), token: opt(nullable(text(1, LIMITS.ha_token))) })(body)) {
       return failure(422, "invalid_request", "Die Anfrage verletzt den Vertrag.", { errors: [] });
-    }
-    if (this.haEnv) {
-      return failure(409, "conflict", "Die Verbindung zu Home Assistant steht in der Umgebung (STOWLY_HA_URL, STOWLY_HA_TOKEN, STOWLY_HA_TODO_ENTITY) und lässt sich nur dort ändern.");
     }
     const changes = body as HaConfigChanges;
     if (typeof changes.url === "string" && !HA_URL.test(changes.url)) {
@@ -1900,9 +1857,6 @@ export class FakeServer {
       return failure(422, "invalid_request", "Die Anfrage verletzt den Vertrag.", { errors: [] });
     }
     const input = (body ?? {}) as { url?: string; token?: string };
-    if (this.haEnv && (input.url !== undefined || input.token !== undefined)) {
-      return failure(409, "conflict", "Die Verbindung kommt aus der Umgebung; geprüft wird die von dort.");
-    }
     const nowMs = this.now().getTime();
     if (this.lastHaCheck !== null && nowMs - this.lastHaCheck < HA_CHECK_GAP_MS) {
       const wait = Math.max(1, Math.ceil((this.lastHaCheck + HA_CHECK_GAP_MS - nowMs) / 1000));
@@ -1926,11 +1880,8 @@ export class FakeServer {
     return json(200, { ...this.haCheckResult, message, entity_found: found });
   }
 
-  /** `/api/server-config/ha/sensor-token`: erzeugen, anzeigen, entfernen; aus der Umgebung 409. */
+  /** `/api/server-config/ha/sensor-token`: erzeugen, anzeigen, entfernen. */
   private sensorTokenRequest(method: string): FakeResponseData {
-    if (this.haSensorEnv !== null) {
-      return failure(409, "conflict", "Der Sensor-Token kommt aus der Umgebung (STOWLY_HA_SUMMARY_TOKEN).");
-    }
     if (method === "POST") {
       this.haSensorApp = { token: hex(32), set_at: this.stamp() };
       this.haStatus = { ...this.haStatus, sensor: true };
@@ -1995,17 +1946,16 @@ export class FakeServer {
 
   /** `AiConfig`: die wirksame Einrichtung mit Quelle; nie der Schlüssel. */
   aiConfig(): AiConfig {
-    const env = this.aiEnvKey !== null;
     const app = this.aiAppKey !== null;
     return {
       // Wie der Server: Ein Schlüssel, der nach dem Zurückspielen fehlt, kam aus der App.
-      source: env ? "env" : app || this.aiKeySetAt !== null ? "app" : "default",
-      key_set: env || app,
-      key_set_at: !env && app ? this.aiKeySetAt : null,
+      source: app || this.aiKeySetAt !== null ? "app" : "default",
+      key_set: app,
+      key_set_at: app ? this.aiKeySetAt : null,
       model: this.aiModel ?? AI_MODEL_DEFAULT,
       model_source: this.aiModel === null ? "default" : "app",
-      configured: env || app,
-      problem: !env && !app && this.aiKeySetAt !== null ? FAKE_AI_KEY_LOST : null,
+      configured: app,
+      problem: !app && this.aiKeySetAt !== null ? FAKE_AI_KEY_LOST : null,
       used_today: this.aiUsedToday(),
       daily_limit: FAKE_AI_DAILY_MAX,
     };
@@ -2017,9 +1967,6 @@ export class FakeServer {
       return failure(422, "invalid_request", "Die Anfrage verletzt den Vertrag.", { errors: [] });
     }
     const changes = (body ?? {}) as { key?: string | null; model?: AiModel };
-    if (changes.key !== undefined && this.aiEnvKey !== null) {
-      return failure(409, "conflict", "Der API-Schlüssel kommt aus der Umgebung (STOWLY_ANTHROPIC_API_KEY) und lässt sich nur dort ändern.");
-    }
     const problem = typeof changes.key === "string" ? aiKeyProblem(changes.key) : null;
     if (problem !== null) {
       // Wie der Server: die Stelle und ein Satz, nie der Wert.
@@ -2041,9 +1988,6 @@ export class FakeServer {
       return failure(422, "invalid_request", "Die Anfrage verletzt den Vertrag.", { errors: [] });
     }
     const input = (body ?? {}) as { key?: string; model?: AiModel };
-    if (input.key !== undefined && this.aiEnvKey !== null) {
-      return failure(409, "conflict", "Der Schlüssel kommt aus der Umgebung; geprüft wird der von dort.");
-    }
     const problem = input.key === undefined ? null : aiKeyProblem(input.key);
     if (problem !== null) {
       return failure(422, "invalid_request", problem, { errors: [{ loc: ["body", "key"], msg: problem, type: "value_error" }] });
@@ -2123,7 +2067,7 @@ export class FakeServer {
     }
     const input = (body ?? {}) as { wish?: string; focus?: string[] };
     if (!this.aiConfig().configured) {
-      return failure(503, "not_configured", "Für Vorschläge von Claude fehlt der API-Schlüssel.", { reason: this.aiKeySetAt !== null && this.aiEnvKey === null ? "lost" : "missing" });
+      return failure(503, "not_configured", "Für Vorschläge von Claude fehlt der API-Schlüssel.", { reason: this.aiKeySetAt !== null ? "lost" : "missing" });
     }
     if (this.namedStock().length === 0) {
       return failure(409, "conflict", "Im Bestand ist kein Produkt mit Namen.");
@@ -2920,7 +2864,6 @@ export class FakeServer {
     const { password, device_name: name } = body as { password: string; device_name: string };
     this.password = password;
     this.configured = true;
-    this.passwordSource = "app";
     return json(200, this.newDevice(name));
   }
 
@@ -2932,9 +2875,6 @@ export class FakeServer {
     const locked = this.lockout();
     if (locked) {
       return locked;
-    }
-    if (this.passwordSource === "env") {
-      return failure(409, "conflict", "Das Passwort kommt aus der Umgebung (STOWLY_PASSWORD) und lässt sich nur dort ändern.");
     }
     const { current_password: current, new_password: next } = body as { current_password: string; new_password: string };
     if (current !== this.password) {
@@ -3121,7 +3061,7 @@ export class FakeServer {
     return { status: 200, headers, body: new Uint8Array([0x30, 0x82, 0x01, 0x0a]) };
   }
 
-  /** `PATCH /api/server-config` (11.7): Was aus der Umgebung kommt, ist nur zu sehen (409). */
+  /** `PATCH /api/server-config` (11.7): Alles lässt sich in der App ändern. */
   private patchServerConfig(body: unknown): FakeResponseData {
     const valid = object({
       push_contact: opt(nullable(text(1, LIMITS.push_contact))),
@@ -3142,24 +3082,14 @@ export class FakeServer {
     }
     let contact: string | null | undefined;
     if (changes.push_contact !== undefined) {
-      if (this.pushContactSource === "env") {
-        return failure(409, "conflict", "Der Kontakt kommt aus der Umgebung (STOWLY_PUSH_CONTACT).");
-      }
       contact = changes.push_contact === null ? null : pushContactOf(changes.push_contact);
       if (contact === null && changes.push_contact !== null) {
         const msg = "Erwartet ist mailto:<Adresse> oder eine https-Adresse.";
         return failure(422, "invalid_request", msg, { errors: [{ loc: ["body", "push_contact"], msg, type: "value_error" }] });
       }
     }
-    if (changes.update_enabled !== undefined && this.updateRepo !== null) {
-      return failure(409, "conflict", "Updates sind über STOWLY_UPDATE_REPO fest eingeschaltet.");
-    }
-    if (changes.update_enabled !== undefined && this.updateRepoDefault === null) {
-      return failure(409, "conflict", "Dieses Image kennt kein Repository für Updates.");
-    }
     if (contact !== undefined) {
       this.pushContact = contact;
-      this.pushContactSource = contact === null ? "default" : "app";
     }
     if (changes.update_enabled !== undefined) {
       this.updateSwitch = changes.update_enabled;

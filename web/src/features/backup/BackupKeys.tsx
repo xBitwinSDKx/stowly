@@ -10,7 +10,7 @@ import styles from "./Backup.module.css";
 import { FilePicker, readText, saveBlob } from "./files";
 import type { AgeKeyPair, KeyCheckResult } from "./keys";
 import { loadKeys } from "./load";
-import { envText, keyErrorText, SAVE_OFFLINE } from "./texts";
+import { keyErrorText, SAVE_OFFLINE } from "./texts";
 
 const LOAD_FAILED = "Der Teil für Schlüssel ließ sich nicht laden. Bitte die Seite neu laden.";
 const PASSWORD_MISSING = "Bitte das Haushalts-Passwort eingeben.";
@@ -43,11 +43,6 @@ function HouseholdPassword({ value, onChange, error }: { value: string; onChange
   );
 }
 
-/** Die öffentlichen Schlüssel aus der App, wie der Server sie kennt. */
-function appKeys(config: BackupConfig): string[] {
-  return config.recipients_source === "env" ? [] : config.recipients.map((recipient) => recipient.key);
-}
-
 export interface BackupKeysProps {
   config: BackupConfig;
   /** Der Server hat die Schlüssel gespeichert: seine Antwort. */
@@ -61,16 +56,15 @@ export interface BackupKeysProps {
  * „Entfernen", „Schlüssel erzeugen" (das Paar entsteht im Browser, der geheime Teil bleibt hier) und
  * „Öffentlichen Schlüssel hinzufügen" für einen, der schon anderswo liegt. Beides fragt nach dem
  * Haushalts-Passwort, denn ein neuer Schlüssel öffnet jede künftige Sicherung; Entfernen geht ohne.
- * Kommen die Schlüssel aus der Umgebung, sind sie nur zu sehen.
  */
 export function BackupKeys({ config, onSaved, variant = "settings" }: BackupKeysProps) {
   const core = useCore();
   const toast = useToast();
-  const fromEnv = config.recipients_source === "env";
-  const empty = config.recipients.length === 0;
-  const [mode, setMode] = useState<"idle" | "create" | "add">(variant === "wizard" && empty && !fromEnv ? "create" : "idle");
+  const keys = config.recipients.map((recipient) => recipient.key);
+  const empty = keys.length === 0;
+  const [mode, setMode] = useState<"idle" | "create" | "add">(variant === "wizard" && empty ? "create" : "idle");
   const [removing, setRemoving] = useState<string | null>(null);
-  const full = config.recipients.length >= LIMITS.backup_recipients;
+  const full = keys.length >= LIMITS.backup_recipients;
 
   function done(saved: ServerConfig) {
     onSaved(saved);
@@ -78,7 +72,7 @@ export function BackupKeys({ config, onSaved, variant = "settings" }: BackupKeys
   }
 
   async function remove(key: string) {
-    const next = appKeys(config).filter((candidate) => candidate !== key);
+    const next = keys.filter((candidate) => candidate !== key);
     onSaved(await core.serverConfig.update({ backup_recipients: next }));
     setRemoving(null);
     toast.show({ message: "Schlüssel entfernt.", tone: "success" });
@@ -96,23 +90,19 @@ export function BackupKeys({ config, onSaved, variant = "settings" }: BackupKeys
                 <Badge className={styles.mono} title={recipient.key}>
                   {recipient.short}
                 </Badge>
-                <span className={styles.small}>{recipient.added_at ? `hinzugefügt am ${formatTimestamp(recipient.added_at)}` : "aus der Umgebung"}</span>
+                {recipient.added_at ? <span className={styles.small}>hinzugefügt am {formatTimestamp(recipient.added_at)}</span> : null}
               </span>
-              {fromEnv ? null : (
-                <Button size="sm" variant="ghost" icon={<TrashIcon />} aria-label={`Schlüssel ${recipient.short} entfernen`} onClick={() => setRemoving(recipient.key)}>
-                  Entfernen
-                </Button>
-              )}
+              <Button size="sm" variant="ghost" icon={<TrashIcon />} aria-label={`Schlüssel ${recipient.short} entfernen`} onClick={() => setRemoving(recipient.key)}>
+                Entfernen
+              </Button>
             </li>
           ))}
         </ul>
       )}
-      {fromEnv ? (
-        <p className={styles.small}>{envText("env", "STOWLY_BACKUP_RECIPIENTS")}</p>
-      ) : mode === "create" ? (
-        <KeyCreator existing={appKeys(config)} onSaved={done} onCancel={() => setMode("idle")} />
+      {mode === "create" ? (
+        <KeyCreator existing={keys} onSaved={done} onCancel={() => setMode("idle")} />
       ) : mode === "add" ? (
-        <AddRecipient existing={appKeys(config)} onSaved={done} onCancel={() => setMode("idle")} />
+        <AddRecipient existing={keys} onSaved={done} onCancel={() => setMode("idle")} />
       ) : (
         <div className={styles.actions}>
           <Button variant={empty ? "primary" : "secondary"} icon={<KeyIcon />} disabled={full} onClick={() => setMode("create")}>

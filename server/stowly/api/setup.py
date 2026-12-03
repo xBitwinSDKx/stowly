@@ -33,7 +33,7 @@ NOT_AT_HOME = (
     "lokalen Namen öffnen (etwa http://192.168.1.10:8010)."
 )
 ALREADY_SET = "Es gibt schon ein Passwort. Bitte damit anmelden."
-NO_CA = "Es gibt keine nutzbare CA (Einzelheiten unter Einstellungen → Einrichtung)."
+NO_CA = "Es gibt keine nutzbare CA (Einzelheiten unter Einstellungen → Einrichtung und Zugang)."
 
 
 class _Restoring(Exception):
@@ -72,12 +72,11 @@ def setup_password(body: SetupPasswordInput, request: Request, response: Respons
     """Ohne Anmeldung, nur solange es kein Passwort gibt: setzt das erste Haushalts-Passwort, legt
     das Gerät an und liefert dessen Token genau einmal, wie die Anmeldung.
 
-    409 ``conflict``, wenn es schon ein Passwort gibt (auch aus STOWLY_PASSWORD); 400
-    ``invalid_request``, wenn die Kopfzeile Host nicht ins Heimnetz zeigt (private IP, einteiliger
-    Name oder lokale Endung); 429 ``rate_limited`` wie bei der Anmeldung; 422 bei zu kurzem Passwort.
-    Lernt die Adresse aus Host fürs Zertifikat.
+    409 ``conflict``, wenn es schon ein Passwort gibt; 400 ``invalid_request``, wenn die Kopfzeile
+    Host nicht ins Heimnetz zeigt (private IP, einteiliger Name oder lokale Endung); 429
+    ``rate_limited`` wie bei der Anmeldung; 422 bei zu kurzem Passwort. Lernt die Adresse aus Host fürs
+    Zertifikat.
     """
-    settings = get_settings(request)
     if not wizard.first_password_host(request.headers.get("host")):
         raise ApiError(
             400,
@@ -85,7 +84,7 @@ def setup_password(body: SetupPasswordInput, request: Request, response: Respons
             NOT_AT_HOME,
             {"errors": [{"loc": ["header", "host"], "msg": NOT_AT_HOME, "type": "setup_host"}]},
         )
-    if auth.has_password(settings, con):
+    if auth.has_password(con):
         raise ApiError(409, ErrorCode.CONFLICT, ALREADY_SET)
     # Beim ersten Start kann statt des Passworts eine Sicherung kommen (stowly/restore.py): Liegt sie bereit,
     # bringt sie ihr Passwort mit. Geprüft unter dem Lock der Bremse, wie das Anwenden dort.

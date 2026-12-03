@@ -1,13 +1,12 @@
 # Release von Stowly (docs/betrieb.md, Abschnitt 9.4).
 #
 # Ausgelöst durch ein Tag vX.Y.Z (oder vX.Y.Z-rc.N für eine Vorabversion):
-#   1. test:    alle Tests (Server, Druckdienst, Updater, Web-App) und die Prüfung des Vertrags,
-#               aus tests.yml
+#   1. test:    alle Tests (Server, Druckdienst, Web-App) und die Prüfung des Vertrags, aus tests.yml
 #   2. image:   prüft die Versionsnummern im Code und dass UPDATE_REPO in server/stowly/config.py dieses
-#               Repository nennt, baut das Image einmal, ohne die Brother-Bibliothek
-#               (GPL-3.0), und lädt es nach ghcr.io/<konto>/stowly:X.Y.Z, dazu nach Docker Hub
-#               (docker.io/<DOCKERHUB_IMAGE>:X.Y.Z), wenn dafür alles eingerichtet ist. Bei einer echten
-#               Version, und nur bei der höchsten, kommt überall auch :latest dazu
+#               Repository nennt, baut das Image einmal, ohne die Brother-Bibliothek (GPL-3.0), und startet
+#               es im Image-Test. Erst danach lädt es dasselbe Image nach ghcr.io/<konto>/stowly:X.Y.Z, dazu
+#               nach Docker Hub (docker.io/<DOCKERHUB_IMAGE>:X.Y.Z), wenn dafür alles eingerichtet ist. Bei
+#               einer echten Version, und nur bei der höchsten, kommt überall auch :latest dazu
 #   3. release: erst wenn das Image da ist, das Release mit dem Abschnitt aus CHANGELOG.md; eine
 #               echte Version als "latest" (die bietet der NAS an), eine Vorabversion als prerelease
 #
@@ -39,10 +38,28 @@ jobs:
   test:
     uses: ./.github/workflows/tests.yml
 
+  # Der Image-Test im Release (scripts/image_smoke.py; docs/plan-0.7.md, Abschnitt 5): Das Image wird gebaut
+  # und in das Docker des Runners geladen wie bei jedem Push (tests.yml) und dann wirklich gestartet, mit den
+  # Stufen 1 das Image selbst und ein Start ohne jede Variable, 2 Compose, 3 die Reste von 0.6.1 am Container
+  # und 5 der Weg des Anwenders (Update von 0.6.1, der Befehl der App für den Updater, ein zweites Update,
+  # zurück auf 0.6.1). Die Gegenproben (Stufe 7) prüfen Code, nicht den Bau; sie bleiben dem Push. Scheitert
+  # eine Stufe, endet der Job vor dem Hochladen: Es wird nichts veröffentlicht, und es gibt kein Release.
+  #
+  # Hochgeladen wird danach derselbe Bau noch einmal, mit denselben Argumenten und Labels; jede Schicht kommt
+  # aus dem Cache des ersten. Seine Image-ID muss die des geprüften Images sein. Weicht sie ab, endet der Job
+  # rot, und das Release unterbleibt; die Tags auf den Registries nennt dann die Annotation.
+  #
+  # Rechte: Der Image-Test braucht keine. Wie in tests.yml fragt er ghcr.io ohne Anmeldung nach den Images
+  # 0.6.1 und 0.5.1 (sonst Docker Hub); angemeldet wird erst nach ihm, zum Hochladen.
+  #
+  # Frist: Das Skript endet von selbst nach höchstens 25 Minuten für alle Stufen und räumt danach je Stufe
+  # bis zu 2 Minuten auf (TOTAL_S und CLEANUP_S in scripts/image_smoke.py); dazu kommen der Bau und, nur nach
+  # einem bestandenen Test, das Hochladen aus dem Cache. Die Frist des Jobs liegt darüber, damit der Hinweis
+  # am Ende auch im schlechtesten Fall noch geschrieben wird.
   image:
     needs: test
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
       packages: write
@@ -92,6 +109,43 @@ jobs:
 
       - uses: docker/setup-buildx-action@v3
 
+      # Derselbe Bau wie im Image-Test bei jedem Push (tests.yml): ohne die Brother-Bibliothek, nur "load".
+      # Das Image geht in das Docker dieses Runners und noch nirgends sonst hin, ohne Provenienz: So ist es ein
+      # einzelnes Manifest, und "imageid" ist der Digest seiner Konfiguration.
+      - name: Image bauen und laden
+        id: kandidat
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          build-args: |
+            STOWLY_BROTHER=0
+          load: true
+          provenance: false
+          tags: stowly:kandidat
+          labels: |
+            org.opencontainers.image.title=Stowly
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Wie in tests.yml: Der Befehl der App für den Updater ruft Docker unter /usr/local/bin/docker auf, wie
+      # auf dem NAS (server/stowly/updater/command.py), und Stufe 5 führt ihn in sh und bash aus. Fehlt der
+      # Verweis und lässt er sich nicht anlegen, sagt es ein Hinweis; Stufe 5 scheitert dann, und der Job
+      # endet vor dem Hochladen.
+      - name: Docker unter /usr/local/bin
+        run: |
+          if [ ! -e /usr/local/bin/docker ] && ! sudo ln -s "$(command -v docker)" /usr/local/bin/docker; then
+            echo "::warning title=Image-Test::/usr/local/bin/docker fehlt und ließ sich nicht anlegen; Stufe 5 scheitert daran."
+          fi
+
+      # exec: Das Skript tritt an die Stelle der Shell. Bricht GitHub den Schritt ab, schickt der Runner
+      # seine Signale nur an diesen einen Prozess; so erreichen sie das Skript, und es räumt noch auf.
+      - name: Image-Test (Stufen 1, 2, 3 und 5)
+        run: exec python3 scripts/image_smoke.py --image stowly:kandidat --stages 1,2,3,5 --compose docker-compose.yml
+
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -105,8 +159,12 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Ein Bau für alle Tags: Auf ghcr.io und Docker Hub liegt dasselbe Image.
-      - uses: docker/build-push-action@v6
+      # Ein Bau für alle Tags: Auf ghcr.io und Docker Hub liegt dasselbe Image. Argumente, Labels und Cache wie
+      # beim Bau oben, so kommt jede Schicht aus dem Cache; anders sind nur das Ziel und die Provenienz, die
+      # wie bisher mit hochgeladen wird.
+      - name: Image hochladen
+        id: hochgeladen
+        uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
@@ -121,6 +179,29 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Hochgeladen ist, was der Image-Test gestartet hat: dieselbe Image-ID, der Digest der Konfiguration.
+      # Beim geladenen Image nennt ihn der Bau. Hochgeladen ist ein Index (das Image und seine Provenienz), und
+      # dessen Digest ist keine Image-ID: Die steht im Manifest für linux/amd64, wie die Registry es liefert.
+      - name: Hochgeladen ist das geprüfte Image
+        env:
+          TESTED: ${{ steps.kandidat.outputs.imageid }}
+          DIGEST: ${{ steps.hochgeladen.outputs.digest }}
+          TAGS: ${{ steps.version.outputs.tags }}
+        run: |
+          repository=$(printf '%s\n' "$TAGS" | head -n 1 | sed 's/:[^:/]*$//')
+          manifest=$(docker buildx imagetools inspect --raw "$repository@$DIGEST")
+          platform=$(printf '%s' "$manifest" | jq -r '[.manifests[]? | select(.platform.os == "linux" and .platform.architecture == "amd64") | .digest][0] // empty')
+          if [ -n "$platform" ]; then
+            manifest=$(docker buildx imagetools inspect --raw "$repository@$platform")
+          fi
+          uploaded=$(printf '%s' "$manifest" | jq -r '.config.digest // empty')
+          echo "Image-ID geprüft: $TESTED, hochgeladen: $uploaded ($repository@$DIGEST)"
+          if [ -z "$TESTED" ] || [ "$TESTED" != "$uploaded" ]; then
+            tags=$(printf '%s' "$TAGS" | tr '\n' ' ')
+            echo "::error title=Release::Hochgeladen ist nicht das geprüfte Image (Image-ID '$uploaded' statt '$TESTED'). Das Release unterbleibt; diese Tags zeigen schon auf das hochgeladene Image: $tags"
+            exit 1
+          fi
 
   release:
     needs: image

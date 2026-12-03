@@ -15,7 +15,7 @@ from datetime import timedelta
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from support import EAN_A, EAN_B, EAN_C, EAN_STORE, TEST_PASSWORD, Device, ServerClock, events_of
+from support import EAN_A, EAN_B, EAN_C, EAN_STORE, Device, ServerClock, events_of
 
 from stowly import __version__, db, off
 from stowly.app import create_app, prepare_database
@@ -332,7 +332,7 @@ def test_the_user_agent_names_only_stowly_and_its_version(bench):
     einer älteren Version steht: Den Namen liest der Server nicht mehr."""
     assert off.USER_AGENT == f"Stowly/{__version__}"
     leftover = Settings.from_env(
-        {"STOWLY_PASSWORD": TEST_PASSWORD, "STOWLY_OFF_CONTACT": "betreiber@example.org"},
+        {"STOWLY_OFF_CONTACT": "betreiber@example.org"},
         data_dir=bench.settings.data_dir,
         web_dir=bench.settings.web_dir,
     )

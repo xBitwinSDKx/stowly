@@ -1,6 +1,41 @@
 # Änderungen
 
-Jede Version, die auf GitHub erscheint, steht hier. Der Abschnitt einer Version wird zum Text ihres Releases; die App zeigt ihn unter Einstellungen → Aktualisierung. Muss beim Umstieg etwas von Hand geschehen (`docker-compose.yml`, `.env`, der Updater), steht es unter „Von Hand".
+Jede Version, die auf GitHub erscheint, steht hier. Der Abschnitt einer Version wird zum Text ihres Releases; die App zeigt ihn unter Einstellungen → Aktualisierung. Muss beim Umstieg etwas von Hand geschehen (Compose-Datei, Umgebungsvariablen, der Updater), steht es unter „Von Hand“.
+
+## 0.7.0
+
+Von Hand, je nachdem, wie Stowly läuft:
+
+- **Per Mausklick in DSM, ohne eigene Umgebungsvariablen:** vorher nichts. Danach in DSM unter Registrierung `latest` von `xbitwinsdkx/stowly` neu laden, bevor am Container etwas bearbeitet wird; sonst legt DSM ihn womöglich aus einem alten Image neu an. Dann den Updater erneuern: den neuen Befehl aus Einrichtung → Updates einmal ausführen (docs/betrieb.md, Abschnitt 19.3). Alte Zeilen unter „Umgebung“ dürfen bleiben.
+- **Eigene Umgebungsvariablen:** Steht eine gestrichene noch am Container, startet 0.7.0 nicht und nennt sie samt Abhilfe. Per Knopf läuft dann 0.6.1 weiter; den Grund zeigt `update/log` im Datenordner. Deshalb vorher die Zeile löschen, neu starten und den Wert eintragen, meist in der App unter Einstellungen:
+  - `STOWLY_PUSH_CONTACT`: Einrichtung und Zugang.
+  - `STOWLY_BACKUP_RECIPIENTS`: Sicherung.
+  - `STOWLY_HA_URL`, `STOWLY_HA_TOKEN`, `STOWLY_HA_TODO_ENTITY`: Home Assistant und Bring!.
+  - `STOWLY_HA_SUMMARY_TOKEN`: dort „Sensor-Token erzeugen“, den neuen Token in die `secrets.yaml` von Home Assistant, dann HA neu starten.
+  - `STOWLY_ANTHROPIC_API_KEY`: KI-Vorschläge.
+  - `STOWLY_UPDATE_REPO`: Aktualisierung, Schalter „Nach neuen Versionen suchen“.
+  - `STOWLY_PASSWORD`: Das Passwort gilt weiter, wenn 0.3.0 oder neuer einmal damit lief. Vergessen: `python -m stowly --set-password` im Terminal des Containers.
+  - Eigener Wert in `STOWLY_HOST`, `STOWLY_PORT` oder `STOWLY_HTTPS_PORT`: die Port-Zuordnung von Docker, etwa `9000:8010`; in `STOWLY_BACKUP_DIR`: den Ordner als `/backups` einbinden.
+  - `STOWLY_BACKUP_TIME` darf bleiben; die Uhrzeit steht in der App, Vorgabe 03:30.
+- **Docker Compose,** in dieser Reihenfolge:
+  1. Noch unter 0.6.1 die gestrichenen Zeilen aus der `.env` nehmen, wie eben. Die neue Datei liest keine `.env`: Was dort bliebe, fiele ohne Meldung aus, auch die Sicherung.
+  2. Die neue `docker-compose.yml` mit dem alten Volume, sonst startet Stowly leer: unter `stowly-data` die Zeilen `external: true` und `name: stowly_stowly-data` (den Namen zeigt `docker volume ls`). Was weiter gelten soll, etwa `STOWLY_OFF_ENABLED=0`, kommt unter `environment`, der Ordner `./backups` als `- ./backups:/backups`.
+  3. Ports: Bisher war nur `127.0.0.1:8010` offen, jetzt sind es 8010 und 8443 im Heimnetz. Liegt ein Reverse Proxy auf 8443, die Zeile ändern.
+  4. Die Aufgabe löschen, die das Update-Skript jede Minute startete; mit der neuen Datei kann es nicht arbeiten.
+
+  Mehr in docs/betrieb.md, Abschnitt 3.
+- **Ohne Docker** läuft Stowly nur noch aus dem geklonten Repository.
+
+Compose-Datei zum Kopieren, Einstellungen nur noch in der App.
+
+- **Compose-Datei zum Kopieren:** `docker-compose.yml` startet das fertige Image `xbitwinsdkx/stowly:latest`, ohne Bau und ohne `.env`. Aktualisiert wird damit von Hand: „Jetzt sichern“, `docker compose pull`, `docker compose up -d`.
+- **5 statt 29 Umgebungsvariablen:** `STOWLY_TIMEZONE`, `STOWLY_OFF_ENABLED`, `STOWLY_LOG_LEVEL`, `STOWLY_CSP`, `STOWLY_HA_CA`. Alles andere steht in der App und ist dort nicht mehr gesperrt. Andere Namen nennt der Start im Protokoll, nie mit dem Wert.
+- **Image ohne `ENV`:** Ports und Ordner stehen im Code; in DSM zeigt ein neuer Container unter „Umgebung“ nur noch die Zeilen des Basis-Images.
+- **Neue Probe:** Der Healthcheck fragt über die Netzadresse des Containers statt über 127.0.0.1.
+- **Passwort vergessen:** `python -m stowly --set-password` setzt ein neues, ohne Neustart.
+- **Updater-Befehl:** Er fragt Docker nach dem Image des laufenden Containers.
+- **Image-Test:** Vor jedem Release startet und prüft GitHub Actions das Image, auch mit einem Update von 0.6.1; erst dann wird es hochgeladen.
+- **Entfällt:** das Update-Skript für Docker Compose, `.env.example` und `docker-compose.usb.yml` (Brother direkt am Server: selbst bauen, docs/betrieb.md, Abschnitt 12).
 
 ## 0.6.1
 

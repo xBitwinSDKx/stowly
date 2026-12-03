@@ -7,8 +7,8 @@
 
 -- Einstellungen des Servers, die auch in der App gehen, und was der Server über sich lernt.
 -- Ein Schlüssel je Zeile, der Wert als JSON. Nie ein Geheimnis: Die Tabelle steht in jeder Sicherung.
---   push_contact       Kontakt für die Push-Dienste (STOWLY_PUSH_CONTACT geht vor)
---   update_enabled     Schalter „Nach Updates suchen" (STOWLY_UPDATE_REPO geht vor)
+--   push_contact       Kontakt für die Push-Dienste
+--   update_enabled     Schalter „Nach neuen Versionen suchen“
 --   setup_steps        je Schritt des Assistenten Zustand und Zeitpunkt
 --   setup_finished_at  wann die Einrichtung abgeschlossen wurde
 --   tls_addresses      Adressen fürs Zertifikat, je mit Quelle (gelernt, von Hand)

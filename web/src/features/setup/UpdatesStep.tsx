@@ -4,7 +4,7 @@ import { useCore, type UpdateStatus } from "@/contract";
 import { useIntegrations } from "@/features/settings/integrations";
 import { loadedValue, useLoaded } from "@/features/settings/loaded";
 import settingsStyles from "@/features/settings/SettingsPage.module.css";
-import { UPDATE_POLL_MS, updateSwitchHint } from "@/features/settings/UpdateSection";
+import { ScriptNotice, UPDATE_POLL_MS, updateSwitchHint } from "@/features/settings/UpdateSection";
 import { errorText, List, Notice, timeAgo, useNow, useVisibleInterval } from "@/ui";
 import { Spinner, Switch, useToast } from "@/ui/base";
 import { CircleCheckIcon, CloudOffIcon, InfoIcon, WarningIcon } from "@/ui/icons";
@@ -14,9 +14,12 @@ import styles from "./SetupPage.module.css";
 import { isOlderVersion } from "./steps";
 import { SETUP_OFFLINE } from "./useSetup";
 
+/** Die zwei Befehle für ein Update mit Docker Compose (docs/betrieb.md, Abschnitt 9). */
+export const COMPOSE_UPDATE = "docker compose pull\ndocker compose up -d";
+
 /** Welcher Updater sich meldet, in Worten. */
 function kindText(update: UpdateStatus): string {
-  return update.updater_kind === "container" ? "Updater-Container" : update.updater_kind === "script" ? "Updater-Skript auf dem Rechner" : "Updater";
+  return update.updater_kind === "container" ? "Updater-Container" : update.updater_kind === "script" ? "Update-Skript auf dem Rechner" : "Updater";
 }
 
 /** Die Zeile „Updater bereit": bereit, zuletzt vor 1 Minute; mit Hinweis, wenn er älter ist als Stowly. */
@@ -52,10 +55,11 @@ function updateStuck(update: UpdateStatus): boolean {
 }
 
 /**
- * „Updates": der Schalter „Nach neuen Versionen suchen" (gesperrt, wenn die Umgebung entscheidet),
- * dazu der Updater, der Updates per Knopf installiert. Meldet er sich nicht, die Anleitung für den
- * Aufgabenplaner von DSM mit dem fertigen Befehl; die App fragt dann alle 10 Sekunden nach. Ebenso,
- * solange ein Update läuft: Danach erscheint gegebenenfalls der Hinweis zum Erneuern.
+ * „Updates": der Schalter „Nach neuen Versionen suchen", dazu die zwei Wege, auf denen eine neue Version
+ * auf den Rechner kommt (docs/betrieb.md, Abschnitt 9): mit Docker Compose von Hand, per Mausklick
+ * angelegt mit dem Updater-Container. Meldet der sich nicht, die Anleitung für den Aufgabenplaner von
+ * DSM mit dem fertigen Befehl; die App fragt dann alle 10 Sekunden nach. Ebenso, solange ein Update
+ * läuft: Danach erscheint gegebenenfalls der Hinweis zum Erneuern.
  */
 export function UpdatesStep({ onChanged }: { onChanged: () => void }) {
   const core = useCore();
@@ -93,7 +97,7 @@ export function UpdatesStep({ onChanged }: { onChanged: () => void }) {
 
   return (
     <>
-      <p className={styles.lead}>Neue Versionen von Stowly erscheinen auf GitHub. Der Server sucht danach; installiert wird auf Knopfdruck in den Einstellungen.</p>
+      <p className={styles.lead}>Neue Versionen von Stowly erscheinen auf GitHub. Der Server sucht danach; wie sie auf den Rechner kommen, hängt davon ab, wie Stowly angelegt ist.</p>
       {failed ? (
         <Notice tone={failed.offline ? "warn" : "danger"} icon={failed.offline ? <CloudOffIcon /> : <WarningIcon />} role="status">
           {failed.message}
@@ -106,7 +110,7 @@ export function UpdatesStep({ onChanged }: { onChanged: () => void }) {
               label="Nach neuen Versionen suchen"
               hint={updateSwitchHint(config.update)}
               checked={config.update.enabled}
-              disabled={toggling || config.update.source === "env" || !config.update.available}
+              disabled={toggling}
               onChange={(next) => void toggle(next)}
             />
           </div>
@@ -117,11 +121,19 @@ export function UpdatesStep({ onChanged }: { onChanged: () => void }) {
         </p>
       )}
       {enabled && update ? <Updater update={update} now={now} /> : null}
-      <details className={styles.details}>
-        <summary>Stowly läuft mit Docker Compose?</summary>
-        <p>Dann übernimmt das Skript updater/stowly-update.sh die Updates; es läuft über den Aufgabenplaner oder einen systemd-Timer. Die Anleitung steht in docs/betrieb.md, Abschnitt 9.</p>
-      </details>
     </>
+  );
+}
+
+/** Mit Docker Compose: von Hand, nach einer Sicherung; einen Updater-Container gibt es dort nicht. */
+function ComposeWay() {
+  return (
+    <section className={styles.block}>
+      <h3 className={styles.subtitle}>Mit Docker Compose</h3>
+      <p>Aktualisiert wird von Hand: in den Einstellungen unter „Sicherung“ erst „Jetzt sichern“, dann auf dem Rechner im Ordner der Compose-Datei:</p>
+      <CopyField value={COMPOSE_UPDATE} label="Befehle für Docker Compose" />
+      <p>Den Updater unten nicht anlegen. Anleitung: docs/betrieb.md, Abschnitt 9.</p>
+    </section>
   );
 }
 
@@ -138,6 +150,7 @@ function Updater({ update, now }: { update: UpdateStatus; now: number }) {
         <Notice tone="success" role="status" icon={<CircleCheckIcon />} title={updaterText(update, now)}>
           Updates lassen sich in den Einstellungen unter „Aktualisierung“ installieren.
         </Notice>
+        {update.updater_kind === "script" ? <ScriptNotice /> : null}
         {outdated && running ? (
           <Notice tone="info" icon={<InfoIcon />}>
             Gerade läuft ein Update. Den Updater erst danach erneuern; der Befehl würde das Update abbrechen.
@@ -158,33 +171,35 @@ function Updater({ update, now }: { update: UpdateStatus; now: number }) {
     );
   }
   return (
-    <section className={styles.block}>
-      <h3 className={styles.subtitle}>Updater anlegen</h3>
-      {running ? (
-        <Notice tone="warn" icon={<WarningIcon />}>
-          Gerade läuft ein Update, aber der Updater meldet sich nicht; beim Laden eines großen Images kann das dauern. Den Befehl erst ausführen, wenn sich nach einigen Minuten nichts ändert: Er bricht ein laufendes Update ab.
-        </Notice>
-      ) : null}
-      <p>Für Updates per Knopf braucht Stowly einen kleinen zweiten Container, den Updater. Er wird einmal über den Aufgabenplaner von DSM angelegt:</p>
-      <ol className={styles.steps}>
-        <li>Systemsteuerung → Aufgabenplaner → Erstellen → Geplante Aufgabe → Benutzerdefiniertes Skript.</li>
-        <li>Reiter „Allgemein“: Benutzer root.</li>
-        <li>Reiter „Aufgabeneinstellungen“: den Befehl unten einfügen, OK.</li>
-        <li>Die Aufgabe markieren → „Ausführen“.</li>
-        <li>Sobald hier „Updater bereit“ steht, die Aufgabe wieder löschen.</li>
-      </ol>
-      {command ? (
-        <CopyField value={command} label="Befehl für den Updater" />
-      ) : (
-        <Notice tone="info" icon={<InfoIcon />}>
-          Dieses Image kennt keinen fertigen Befehl für den Updater-Container (es fehlt STOWLY_IMAGE_REF, oder Stowly erkennt seinen Container nicht). Den Updater-Container
-          beschreibt docs/betrieb.md, Abschnitt 19.3; mit Docker Compose gilt Abschnitt 9.
-        </Notice>
-      )}
-      <p className={styles.actions}>
-        <Spinner size={18} />
-        <span>Wartet auf den Updater; Stowly fragt alle {String(UPDATE_POLL_MS / 1000)} Sekunden nach.</span>
-      </p>
-    </section>
+    <>
+      <ComposeWay />
+      <section className={styles.block}>
+        <h3 className={styles.subtitle}>Per Mausklick angelegt</h3>
+        {running ? (
+          <Notice tone="warn" icon={<WarningIcon />}>
+            Gerade läuft ein Update, aber der Updater meldet sich nicht; beim Laden eines großen Images kann das dauern. Den Befehl erst ausführen, wenn sich nach einigen Minuten nichts ändert: Er bricht ein laufendes Update ab.
+          </Notice>
+        ) : null}
+        <p>Etwa in DSM: Für Updates per Knopf braucht Stowly einen kleinen zweiten Container, den Updater. Er wird einmal über den Aufgabenplaner von DSM angelegt:</p>
+        <ol className={styles.steps}>
+          <li>Systemsteuerung → Aufgabenplaner → Erstellen → Geplante Aufgabe → Benutzerdefiniertes Skript.</li>
+          <li>Reiter „Allgemein“: Benutzer root.</li>
+          <li>Reiter „Aufgabeneinstellungen“: den Befehl unten einfügen, OK.</li>
+          <li>Die Aufgabe markieren → „Ausführen“.</li>
+          <li>Sobald hier „Updater bereit“ steht, die Aufgabe wieder löschen.</li>
+        </ol>
+        {command ? (
+          <CopyField value={command} label="Befehl für den Updater" />
+        ) : (
+          <Notice tone="info" icon={<InfoIcon />}>
+            Stowly erkennt seinen Container nicht, deshalb gibt es hier keinen fertigen Befehl. Den Updater-Container beschreibt docs/betrieb.md, Abschnitt 19.3.
+          </Notice>
+        )}
+        <p className={styles.actions}>
+          <Spinner size={18} />
+          <span>Wartet auf den Updater; Stowly fragt alle {String(UPDATE_POLL_MS / 1000)} Sekunden nach.</span>
+        </p>
+      </section>
+    </>
   );
 }

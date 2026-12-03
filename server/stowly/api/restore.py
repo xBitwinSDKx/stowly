@@ -61,7 +61,7 @@ def _access(request: Request, *, password_set_conflict: bool = False) -> sqlite3
             if device is None:
                 raise unauthorized()
             return device
-        if auth.has_password(settings, con):
+        if auth.has_password(con):
             if password_set_conflict:
                 raise ApiError(409, ErrorCode.CONFLICT, restore.PASSWORD_SET_MEANWHILE)
             raise unauthorized()

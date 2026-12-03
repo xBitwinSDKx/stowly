@@ -24,13 +24,14 @@ from collections.abc import Mapping
 from datetime import timedelta
 from typing import Any
 
-from stowly import auth, autobackup, db, haconfig, push, serverconfig
+from stowly import autobackup, db, haconfig, push, serverconfig
 from stowly.config import Settings
 from stowly.contract import timeutil
 from stowly.contract.api import (
     HTTPS_PORT_DEFAULT,
     AddressSource,
     ErrorCode,
+    PasswordSource,
     PortSource,
     SetupChanges,
     SetupStepId,
@@ -460,11 +461,11 @@ def ready(settings: Settings, con: sqlite3.Connection) -> dict[str, bool]:
     return {
         SetupStepId.HTTPS.value: _timestamp(serverconfig.get(con, serverconfig.HTTPS_SEEN_AT)) is not None,
         SetupStepId.PRINTER.value: printer is not None,
-        SetupStepId.UPDATES.value: serverconfig.update_repo(settings, con) is not None,
-        SetupStepId.NOTIFICATIONS.value: serverconfig.push_contact(settings, con) is not None,
+        SetupStepId.UPDATES.value: serverconfig.update_repo(con) is not None,
+        SetupStepId.NOTIFICATIONS.value: serverconfig.push_contact(con) is not None,
         # Sicherung: wirksam (an, Schlüssel, Ordner) und mindestens eine gelungene (autobackup.ready).
         SetupStepId.BACKUP.value: autobackup.ready(settings, con),
-        # Home Assistant: Adresse, Token und Liste sind wirksam (Umgebung oder App, haconfig.effective).
+        # Home Assistant: Adresse, Token und Liste aus der App sind wirksam (haconfig.effective).
         SetupStepId.HOME_ASSISTANT.value: haconfig.effective(settings, con).configured,
     }
 
@@ -539,7 +540,8 @@ def status(
     steps = _steps(con)
     done = ready(settings, con)
     return {
-        "password_source": auth.password_source(settings, con),
+        # Das Passwort gibt es nur noch in der App; das Feld bleibt für ältere Apps.
+        "password_source": PasswordSource.APP,
         "steps": [
             {
                 "id": step.value,

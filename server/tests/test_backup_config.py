@@ -1,12 +1,11 @@
 """Sicherung aus der App (docs/plan-einrichtung-b.md, Abschnitt 1; docs/integrationen.md, Abschnitte 3 und 12).
 
-Schlüssel, Uhrzeit und Schalter kommen aus der Umgebung oder der App, der Ordner aus einem eingebundenen
-``/backups`` oder dem Datenordner. Der Zeitplan liest das bei jedem Takt; eine Änderung
-weckt ihn. „Jetzt sichern" legt dieselbe Sicherung in den Ordner, herunterladen lassen sich nur eigene
-Dateien. Die Schlüsselpaare stammen aus ``docs/vectors.json`` (pyrage).
+Schlüssel, Uhrzeit und Schalter kommen aus der App, der Ordner aus einem eingebundenen ``/backups`` oder dem
+Datenordner. Der Zeitplan liest das bei jedem Takt; eine Änderung weckt ihn. „Jetzt sichern" legt dieselbe
+Sicherung in den Ordner, herunterladen lassen sich nur eigene Dateien. Die Schlüsselpaare stammen aus
+``docs/vectors.json`` (pyrage).
 """
 
-import dataclasses
 import gzip
 import json
 import logging
@@ -20,7 +19,7 @@ from pathlib import Path
 import pyrage
 import pytest
 from fastapi.testclient import TestClient
-from support import TEST_PASSWORD, Device, events_of, mount_backups
+from support import TEST_PASSWORD, Device, events_of, mount_backups, store_server_config, without_password
 
 from stowly import autobackup, db, scheduler, serverconfig
 from stowly.api import backup as backup_api
@@ -30,7 +29,7 @@ from stowly.contract.api import BackupStatus, IntegrationStatus, ServerConfig
 
 POSIX = os.name == "posix"
 ROOT = POSIX and os.geteuid() == 0
-NO_KEY = "Es fehlt ein öffentlicher Schlüssel (in der App oder in STOWLY_BACKUP_RECIPIENTS)."
+NO_KEY = "Es fehlt ein öffentlicher Schlüssel; er gehört in die Einstellungen unter „Sicherung“."
 
 
 def utc(*parts: int) -> datetime:
@@ -219,43 +218,30 @@ def test_time_and_switch_from_the_app(bench, settings, pairs):
         assert patch(client, device, **body).status_code == 422, body
 
 
-def test_the_environment_goes_first(settings, pairs, tmp_path, monkeypatch):
+def test_no_field_is_locked_and_a_mounted_folder_is_named(settings, pairs, tmp_path, monkeypatch):
+    """Schlüssel, Schalter und Uhrzeit kommen nur aus der App: Keines antwortet mit 409. Den Ordner wählt der
+    Server selbst."""
     folder = tmp_path / "eigener-ordner"
     folder.mkdir()
     mount_backups(monkeypatch, folder)
-    fixed = dataclasses.replace(settings, backup_recipients=(pairs[0]["public"],), backup_time="02:15")
-    with server(fixed) as client:
+    with server(settings) as client:
         device = Device(client, "Handy")
-        # Was in der App steht, zählt nicht, solange die Umgebung etwas sagt.
-        con = db.connect(fixed.database_path)
-        try:
-            with db.transaction(con):
-                serverconfig.put(
-                    con, serverconfig.BACKUP_ENABLED, False, now="2026-11-16T09:00:00.000Z", by=None
-                )
-                serverconfig.put(
-                    con,
-                    serverconfig.BACKUP_RECIPIENTS,
-                    [{"key": pairs[1]["public"], "added_at": "2026-11-16T09:00:00.000Z"}],
-                    now="2026-11-16T09:00:00.000Z",
-                    by=None,
-                )
-        finally:
-            con.close()
-        backup = read(client, device)
-        assert backup == {
+        response = patch(client, device, backup_recipients=[pairs[0]["public"]], backup_time="02:15")
+        assert response.status_code == 200, response.text
+        added = response.json()["backup"]["recipients"][0]["added_at"]
+        assert read(client, device) == {
             "enabled": True,
-            "enabled_source": "env",
+            "enabled_source": "default",
             "recipients": [
                 {
                     "key": pairs[0]["public"],
                     "short": serverconfig.short_key(pairs[0]["public"]),
-                    "added_at": None,
+                    "added_at": added,
                 }
             ],
-            "recipients_source": "env",
+            "recipients_source": "app",
             "time": "02:15",
-            "time_source": "env",
+            "time_source": "app",
             "folder": str(folder),
             "folder_source": "mounted",
             "folder_problem": None,
@@ -269,19 +255,12 @@ def test_the_environment_goes_first(settings, pairs, tmp_path, monkeypatch):
             {"backup_time": None},
         ):
             response = patch(client, device, **body)
-            assert response.status_code == 409, body
-            assert response.json()["error"]["code"] == "conflict"
-
-
-def test_only_the_time_from_the_environment_leaves_keys_and_switch_to_the_app(settings, pairs):
-    timed = dataclasses.replace(settings, backup_time="05:00")
-    with server(timed) as client:
-        device = Device(client, "Handy")
-        assert patch(client, device, backup_time="04:00").status_code == 409
-        response = patch(client, device, backup_recipients=[pairs[0]["public"]], backup_enabled=True)
-        assert response.status_code == 200
-        backup = response.json()["backup"]
-        assert (backup["time"], backup["time_source"], backup["enabled_source"]) == ("05:00", "env", "app")
+            assert response.status_code == 200, body
+            backup = response.json()["backup"]
+            assert {backup["enabled_source"], backup["recipients_source"], backup["time_source"]} <= {
+                "app",
+                "default",
+            }
 
 
 # --- Ein neuer Schlüssel braucht das Haushalts-Passwort ------------------------------------------
@@ -306,7 +285,7 @@ def test_adding_a_key_needs_the_household_password(bench, settings, pairs, caplo
     assert stored(settings, serverconfig.BACKUP_RECIPIENTS) is None  # nichts geändert
     assert client.get("/api/server-config", headers=device.headers).status_code == 200  # weiter angemeldet
 
-    # Das Passwort aus der Umgebung (STOWLY_PASSWORD) gilt.
+    # Das Haushalts-Passwort gilt.
     assert patch(client, device, backup_recipients=[first]).status_code == 200
     assert patch(client, device, password=None, backup_recipients=[second, first]).status_code == 422
     assert patch(client, device, backup_recipients=[second, first]).status_code == 200
@@ -335,7 +314,7 @@ def test_a_wrong_password_for_a_key_counts_in_the_login_guard(bench, pairs):
 
 
 def test_the_password_set_in_the_app_counts_too(settings, pairs):
-    bare = dataclasses.replace(settings, password=None)
+    bare = without_password(settings)
     with server(bare) as client:
         first = client.post("/api/setup/password", json={"password": "aus-der-app-1", "device_name": "Handy"})
         headers = {"Authorization": f"Bearer {first.json()['token']}"}
@@ -419,7 +398,6 @@ def test_a_mounted_folder_that_is_missing_falls_back_to_the_data_folder(
     settings, tmp_path, monkeypatch, caplog
 ):
     caplog.set_level(logging.WARNING, logger="stowly")
-    settings.data_dir.mkdir(parents=True)
     missing = tmp_path / "weg"
     monkeypatch.setattr(serverconfig, "MOUNTED_BACKUPS", missing)
     monkeypatch.setattr(serverconfig, "MOUNTINFO", mountinfo(tmp_path, missing.as_posix()))
@@ -450,7 +428,6 @@ def test_a_mounted_folder_that_uid_10001_cannot_write_falls_back(settings, tmp_p
 def test_the_mounted_folder_is_never_created(settings, tmp_path, monkeypatch):
     """Fehlt ``/backups`` trotz Eintrag in ``mountinfo``, legt Stowly ihn auch vor einem Lauf nicht an: Er
     läge sonst im Container statt auf dem Laufwerk. Die Sicherung geht in den Datenordner."""
-    settings.data_dir.mkdir(parents=True)
     missing = tmp_path / "fehlt"
     monkeypatch.setattr(serverconfig, "MOUNTED_BACKUPS", missing)
     monkeypatch.setattr(serverconfig, "MOUNTINFO", mountinfo(tmp_path, missing.as_posix()))
@@ -607,14 +584,12 @@ def test_backup_now_needs_a_key_and_a_folder(bench, settings, pairs):
     )
     # Der Ordner im Datenordner lässt sich nicht anlegen: Dort liegt schon eine Datei.
     (settings.data_dir / "backups").write_bytes(b"")
-    missing = dataclasses.replace(settings, backup_recipients=(pairs[0]["public"],))
-    with server(missing) as other:
-        phone = Device(other, "Handy")
-        response = other.post("/api/backup/run", headers=phone.headers)
-        assert (response.status_code, response.json()["error"]["message"]) == (
-            503,
-            serverconfig.BACKUP_MISSING_DIR,
-        )
+    store_server_config(settings, backup_recipients=[pairs[0]["public"]])
+    response = client.post("/api/backup/run", headers=device.headers)
+    assert (response.status_code, response.json()["error"]["message"]) == (
+        503,
+        serverconfig.BACKUP_MISSING_DIR,
+    )
 
 
 def test_backup_now_also_works_when_the_daily_backup_is_off(bench, pairs):
@@ -666,10 +641,10 @@ def test_a_failing_backup_now_says_why_and_is_remembered(bench, settings, pairs,
 
 def test_the_daily_run_waits_while_a_manual_one_runs(settings, pairs):
     create_app(settings)
-    keyed = dataclasses.replace(settings, backup_recipients=(pairs[0]["public"],))
+    store_server_config(settings, backup_recipients=[pairs[0]["public"]])
     assert autobackup._RUNNING.acquire(blocking=False)
     try:
-        assert autobackup.run_backup(keyed, utc(2026, 11, 14, 2, 30)) is False
+        assert autobackup.run_backup(settings, utc(2026, 11, 14, 2, 30)) is False
     finally:
         autobackup._RUNNING.release()
     con = db.connect(settings.database_path)
@@ -792,8 +767,8 @@ def test_the_setup_step_is_ready_with_keys_and_a_first_backup(bench, pairs):
 
 def test_the_start_names_the_backup_in_the_log(settings, pairs, caplog):
     caplog.set_level(logging.INFO, logger="stowly")
-    keyed = dataclasses.replace(settings, backup_recipients=(pairs[0]["public"],), backup_time="04:45")
-    with server(keyed):
+    store_server_config(settings, backup_recipients=[pairs[0]["public"]], backup_time="04:45")
+    with server(settings):
         pass
     assert "Automatische Sicherung täglich um 04:45" in caplog.text
     assert pairs[0]["public"] not in caplog.text

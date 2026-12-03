@@ -1,8 +1,8 @@
 /**
  * Einstellungen → „KI-Vorschläge" auf der Attrappe (docs/plan-0.6.md, 3): Schlüssel eintragen (mit
  * derselben Vorprüfung wie am Server), ersetzen, entfernen; „Prüfen" mit Abstand; das Modell, sofort
- * gespeichert; der Tageszähler; ein Schlüssel aus der Umgebung ist gesperrt; der Hinweis zum
- * Datenschutz steht immer da; die Zeile unter „Über".
+ * gespeichert; der Tageszähler; der Hinweis zum Datenschutz steht immer da; die Zeile unter
+ * „Über".
  */
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -91,15 +91,14 @@ describe("Schlüssel", () => {
     expect(within(region).getByText("aus")).toBeInTheDocument();
   });
 
-  it("sperrt einen Schlüssel aus der Umgebung; Prüfen und Modell gehen trotzdem", async () => {
-    const core = open(["ai-env"]);
+  it("prüft einen gespeicherten Schlüssel ohne Eingabe; Ersetzen, Entfernen und Modell gehen", async () => {
+    const core = open(["ai-ready"]);
     const check = vi.spyOn(core.ai, "check");
     const region = await section();
-    expect(within(region).getByText("Kommt aus der Umgebung (STOWLY_ANTHROPIC_API_KEY) und ist nur dort änderbar.")).toBeInTheDocument();
-    expect(within(region).getByText("gesetzt")).toBeInTheDocument();
     expect(within(region).queryByLabelText("API-Schlüssel von Anthropic")).not.toBeInTheDocument();
-    expect(within(region).queryByRole("button", { name: "Ersetzen" })).not.toBeInTheDocument();
-    expect(within(region).queryByRole("button", { name: "Entfernen" })).not.toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Ersetzen" })).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Entfernen" })).toBeInTheDocument();
+    expect(region).not.toHaveTextContent("nur dort änderbar");
     await userEvent.click(within(region).getByRole("button", { name: "Prüfen" }));
     expect(await within(region).findByText("Schlüssel und Modell passen (Claude Opus 5.5).")).toBeInTheDocument();
     expect(check).toHaveBeenCalledWith({});

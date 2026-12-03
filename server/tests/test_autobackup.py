@@ -5,7 +5,6 @@ Verschlüsselt wird an Testschlüssel, die der Test selbst erzeugt; entschlüsse
 """
 
 import asyncio
-import dataclasses
 import errno
 import gzip
 import os
@@ -19,7 +18,7 @@ from pathlib import Path
 import pyrage
 import pytest
 from fastapi.testclient import TestClient
-from support import TEST_PASSWORD, Device, mount_backups
+from support import Device, mount_backups, store_server_config
 
 from stowly import autobackup, db, scheduler, serverconfig
 from stowly.app import create_app
@@ -48,18 +47,11 @@ def folder(tmp_path) -> Path:
 
 
 @pytest.fixture
-def backup_settings(tmp_path, web_dir, folder, identities, monkeypatch) -> Settings:
-    """Sicherung mit zwei Schlüsseln aus der Umgebung; ``folder`` ist als ``/backups`` eingebunden."""
+def backup_settings(settings, folder, identities, monkeypatch) -> Settings:
+    """Sicherung mit zwei Schlüsseln aus der App; ``folder`` ist als ``/backups`` eingebunden."""
     mount_backups(monkeypatch, folder)
-    return Settings.from_env(
-        {
-            "STOWLY_PASSWORD": TEST_PASSWORD,
-            "STOWLY_OFF_ENABLED": "0",
-            "STOWLY_BACKUP_RECIPIENTS": ",".join(str(identity.to_public()) for identity in identities),
-        },
-        data_dir=tmp_path / "data",
-        web_dir=web_dir,
-    )
+    store_server_config(settings, backup_recipients=[str(identity.to_public()) for identity in identities])
+    return settings
 
 
 @pytest.fixture
@@ -430,9 +422,11 @@ class FakeClock:
 
 
 def test_the_backup_on_the_days_of_the_time_change(backup_settings, household, folder):
-    settings = dataclasses.replace(backup_settings, backup_time="02:30")
+    store_server_config(backup_settings, backup_time="02:30")
     clock = FakeClock(utc(2026, 3, 29, 0, 59))
-    jobs = scheduler.Scheduler(settings.database_path, [autobackup.BackupJob(settings)], clock=clock)
+    jobs = scheduler.Scheduler(
+        backup_settings.database_path, [autobackup.BackupJob(backup_settings)], clock=clock
+    )
 
     assert asyncio.run(jobs.run_once()) == []
     clock.value = utc(2026, 3, 29, 1, 0)  # 02:30 gibt es nicht: der erste Takt nach dem Sprung
@@ -482,12 +476,12 @@ def test_after_an_outage_the_server_catches_up_at_start(backup_settings, househo
 
 
 def test_the_backup_job_rests_without_keys_and_needs_no_mounted_folder(backup_settings, data_backups):
-    db.initialise(backup_settings.database_path)
     noon = utc(2026, 11, 14, 12, 0)
-    no_keys = dataclasses.replace(backup_settings, backup_recipients=())
-    assert not autobackup.BackupJob(no_keys).due(scheduler.JobRun("backup"), noon)
+    job = autobackup.BackupJob(backup_settings)
     # Ohne eingebundenen Ordner gehen die Sicherungen in den Datenordner (serverconfig.backup_folder).
-    assert autobackup.BackupJob(backup_settings).due(scheduler.JobRun("backup"), noon)
+    assert job.due(scheduler.JobRun("backup"), noon)
+    store_server_config(backup_settings, backup_recipients=None)
+    assert not job.due(scheduler.JobRun("backup"), noon)
 
 
 # --- Zustand für die App (3.6) -------------------------------------------------------------
@@ -499,8 +493,8 @@ def state_of(settings: Settings, run: scheduler.JobRun, now: datetime) -> dict:
 
 
 def test_the_status_of_a_backup_that_is_not_set_up(backup_settings, data_backups):
-    off = dataclasses.replace(backup_settings, backup_recipients=())
-    status = state_of(off, scheduler.JobRun("backup"), utc(2026, 11, 14, 12, 0))
+    store_server_config(backup_settings, backup_recipients=None)
+    status = state_of(backup_settings, scheduler.JobRun("backup"), utc(2026, 11, 14, 12, 0))
     assert status == {
         "configured": False,
         "folder": str(data_backups),
@@ -516,12 +510,12 @@ def test_the_status_of_a_backup_that_is_not_set_up(backup_settings, data_backups
         "next_at": None,
         "warning": False,
     }
-    # Halb eingerichtet: eine Uhrzeit, aber kein Schlüssel.
-    half = dataclasses.replace(backup_settings, backup_recipients=(), backup_time="03:30")
-    status = state_of(half, scheduler.JobRun("backup"), utc(2026, 11, 14, 12, 0))
+    # Halb eingerichtet: eine Uhrzeit in der App, aber kein Schlüssel.
+    store_server_config(backup_settings, backup_time="03:30")
+    status = state_of(backup_settings, scheduler.JobRun("backup"), utc(2026, 11, 14, 12, 0))
     assert (status["configured"], status["problem"], status["time"], status["next_at"]) == (
         False,
-        "Es fehlt ein öffentlicher Schlüssel (in der App oder in STOWLY_BACKUP_RECIPIENTS).",
+        "Es fehlt ein öffentlicher Schlüssel; er gehört in die Einstellungen unter „Sicherung“.",
         "03:30",
         None,
     )

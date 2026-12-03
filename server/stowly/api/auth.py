@@ -3,13 +3,12 @@
 from fastapi import APIRouter, Request, Response
 
 from stowly import auth, records
-from stowly.api.deps import CurrentDevice, Db, get_settings
+from stowly.api.deps import CurrentDevice, Db
 from stowly.contract.api import ErrorCode, LoginRequest, LoginResponse, PasswordChangeInput
 from stowly.errors import ApiError
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-FROM_ENVIRONMENT = "Das Passwort steht in der Umgebung (STOWLY_PASSWORD) und lässt sich nur dort ändern."
 CHANGED_MEANWHILE = "Das Passwort wurde gerade auf einem anderen Gerät geändert. Bitte noch einmal versuchen."
 
 
@@ -27,7 +26,7 @@ def rate_limited(retry_after: int) -> ApiError:
 @router.post("/login", operation_id="login", response_model=LoginResponse)
 def login(body: LoginRequest, request: Request, response: Response, con: Db) -> dict:
     """Ohne Anmeldung. Legt ein Gerät an und liefert dessen Token genau einmal."""
-    check = auth.password_check(get_settings(request), con, body.password)
+    check = auth.password_check(con, body.password)
     if check is None:
         raise ApiError(503, ErrorCode.NOT_CONFIGURED, auth.NO_PASSWORD)
 
@@ -55,11 +54,9 @@ def change_password(device: CurrentDevice, body: PasswordChangeInput, request: R
 
     401 ``invalid_password``, wenn ``current_password`` nicht stimmt (zählt in der Bremse der
     Anmeldung; das Gerät bleibt angemeldet); 429 ``rate_limited`` mit ``Retry-After``; 409
-    ``conflict``, wenn das Passwort aus STOWLY_PASSWORD kommt; 422 bei zu kurzem neuen Passwort.
+    ``conflict``, wenn sich das Passwort währenddessen anderswo geändert hat; 422 bei zu kurzem neuen
+    Passwort.
     """
-    settings = get_settings(request)
-    if settings.password is not None:
-        raise ApiError(409, ErrorCode.CONFLICT, FROM_ENVIRONMENT)
     stored = auth.stored_hash(con)
     if stored is None:
         raise ApiError(503, ErrorCode.NOT_CONFIGURED, auth.NO_PASSWORD)

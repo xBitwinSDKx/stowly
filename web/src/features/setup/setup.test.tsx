@@ -15,8 +15,7 @@ import { certificateWarningTitle, piCertificateWarning } from "@/features/printe
 import { countdownText, pairedText, PAIRING_POLL_MS } from "@/features/printers/PairPi";
 import { setupProgressText } from "@/features/settings/SetupSection";
 import { UPDATE_POLL_MS } from "@/features/settings/UpdateSection";
-import { createMockCore, LiveValue, MOCK_PASSWORD, MockScanPage, PRINTER_IDS, type MockCore } from "@/mock";
-import { MOCK_UPDATER_COMMAND } from "@/mock/core";
+import { createMockCore, LiveValue, MOCK_PASSWORD, MOCK_UPDATER_COMMAND, MockScanPage, PRINTER_IDS, type MockCore } from "@/mock";
 import { COPIED_MS, CopyField } from "@/ui/CopyField";
 import { copyText } from "@/ui/copy";
 import { ToastProvider } from "@/ui/base";
@@ -26,6 +25,7 @@ import { navigateAway, securePage, SETUP_MOVED_KEY } from "./navigateAway";
 import { certificateUrl, phoneHost, SecureStep } from "./SecureStep";
 import { doneCount, firstOpenStep, isOlderVersion, nextStep, previousStep, progressOf, stepNumber, stepOf } from "./steps";
 import { guideFor, TrustGuide } from "./TrustGuide";
+import { COMPOSE_UPDATE } from "./UpdatesStep";
 
 vi.mock("./navigateAway", async (importOriginal) => {
   const original = await importOriginal<typeof import("./navigateAway")>();
@@ -829,7 +829,50 @@ describe("Updates", () => {
     updateStatus(core, { updater_command: null });
     await userEvent.click(screen.getByRole("link", { name: "Weiter" }));
     await userEvent.click(await screen.findByRole("link", { name: "Zurück" }));
-    expect(await screen.findByText(/Dieses Image kennt keinen fertigen Befehl für den Updater-Container/)).toBeInTheDocument();
+    expect(
+      await screen.findByText("Stowly erkennt seinen Container nicht, deshalb gibt es hier keinen fertigen Befehl. Den Updater-Container beschreibt docs/betrieb.md, Abschnitt 19.3."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Befehl für den Updater" })).not.toBeInTheDocument();
+  });
+
+  it("nennt zwei Wege: mit Docker Compose von Hand, per Mausklick mit dem Updater-Container", async () => {
+    const core = await openStep({ scenarios: ["setup-open"] }, "updates");
+    expect(screen.getByText("Neue Versionen von Stowly erscheinen auf GitHub. Der Server sucht danach; wie sie auf den Rechner kommen, hängt davon ab, wie Stowly angelegt ist.")).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("switch", { name: "Nach neuen Versionen suchen" }));
+
+    expect(await screen.findByRole("heading", { name: "Mit Docker Compose" })).toBeInTheDocument();
+    expect(
+      screen.getByText("Aktualisiert wird von Hand: in den Einstellungen unter „Sicherung“ erst „Jetzt sichern“, dann auf dem Rechner im Ordner der Compose-Datei:"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("group", { name: "Befehle für Docker Compose" }).querySelector("code")?.textContent).toBe(COMPOSE_UPDATE);
+    expect(COMPOSE_UPDATE).toBe("docker compose pull\ndocker compose up -d");
+    expect(screen.getByText("Den Updater unten nicht anlegen. Anleitung: docs/betrieb.md, Abschnitt 9.")).toBeInTheDocument();
+    // Darunter der Weg per Mausklick: der Updater-Container mit dem Befehl des Servers.
+    const headings = screen.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent);
+    expect(headings.slice(headings.indexOf("Mit Docker Compose"))).toEqual(["Mit Docker Compose", "Per Mausklick angelegt"]);
+    expect(screen.getByRole("group", { name: "Befehl für den Updater" })).toHaveTextContent(MOCK_UPDATER_COMMAND);
+    expect(document.body).not.toHaveTextContent(/Updater?-Skript|stowly-update\.sh/);
+
+    // Meldet sich der Updater-Container, gilt nur noch er.
+    updateStatus(core, { updater_ready: true, updater_seen_at: new Date().toISOString(), updater_kind: "container", updater_version: "0.3.0" });
+    await userEvent.click(screen.getByRole("link", { name: "Weiter" }));
+    await userEvent.click(await screen.findByRole("link", { name: "Zurück" }));
+    expect(await screen.findByText(/^Updater-Container bereit, zuletzt /)).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Mit Docker Compose" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Befehl für den Updater" })).not.toBeInTheDocument();
+  });
+
+  it("sagt beim Update-Skript, dass es nur mit der früheren Compose-Datei arbeitet", async () => {
+    const core = await openStep({ scenarios: ["setup-open"] }, "updates");
+    await userEvent.click(await screen.findByRole("switch", { name: "Nach neuen Versionen suchen" }));
+    updateStatus(core, { updater_ready: true, updater_seen_at: new Date().toISOString(), updater_kind: "script" });
+    await userEvent.click(screen.getByRole("link", { name: "Weiter" }));
+    await userEvent.click(await screen.findByRole("link", { name: "Zurück" }));
+    expect(await screen.findByText(/^Update-Skript auf dem Rechner bereit, zuletzt /)).toBeInTheDocument();
+    expect(screen.getByText("Das frühere Update-Skript meldet sich noch")).toBeInTheDocument();
+    expect(
+      screen.getByText("Es arbeitet nur mit der früheren Compose-Datei. Wer die neue nutzt, löscht seine Aufgabe auf dem Rechner und aktualisiert von Hand (docs/betrieb.md, Abschnitt 9)."),
+    ).toBeInTheDocument();
   });
 
   // Am NAS beim Update auf 0.5.0: Der Hinweis erschien mitten im Update, und jedes Ausführen des Befehls
@@ -939,13 +982,16 @@ describe("Updates", () => {
     expect(screen.getByRole("group", { name: "Befehl für den Updater" })).toBeInTheDocument();
   });
 
-  it("sperrt den Schalter, wenn die Umgebung entscheidet", async () => {
-    await openStep({ scenarios: ["setup-env"] }, "updates");
+  it("lässt den Schalter auch dann schalten, wenn Updates schon an sind und der Updater bereit ist", async () => {
+    await openStep({}, "updates");
     const toggle = await screen.findByRole("switch", { name: "Nach neuen Versionen suchen" });
     expect(toggle).toBeChecked();
-    expect(toggle).toBeUnavailable();
-    expect(screen.getByText("Fest eingeschaltet über STOWLY_UPDATE_REPO und nur dort änderbar.")).toBeInTheDocument();
+    expect(toggle).toBeAvailable();
+    expect(screen.getByText("An: Der Server fragt GitHub regelmäßig nach neuen Versionen (beispiel/stowly).")).toBeInTheDocument();
     expect(await screen.findByText(/^Updater-Container bereit, zuletzt/)).toBeInTheDocument();
+    await userEvent.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(screen.getByText("Aus: Der Server fragt GitHub nicht nach neuen Versionen.")).toBeInTheDocument();
   });
 });
 
@@ -976,11 +1022,12 @@ describe("Benachrichtigungen", () => {
     expect(await screen.findByRole("link", { name: "Weiter" })).toBeInTheDocument();
   });
 
-  it("zeigt einen Kontakt aus der Umgebung nur an und auf dem iPhone die Anleitung für den Home-Bildschirm", async () => {
-    await openStep({ scenarios: ["setup-env", "ios"] }, "notifications");
-    expect(await screen.findByText("haushalt@example.org")).toBeInTheDocument();
-    expect(screen.getByText("Kommt aus der Umgebung (STOWLY_PUSH_CONTACT) und ist nur dort änderbar.")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Kontakt-Adresse (E-Mail)")).not.toBeInTheDocument();
+  it("zeigt einen gespeicherten Kontakt zum Ändern und auf dem iPhone die Anleitung für den Home-Bildschirm", async () => {
+    await openStep({ scenarios: ["ios"] }, "notifications");
+    expect(await screen.findByLabelText("Kontakt-Adresse (E-Mail)")).toHaveValue("haushalt@example.org");
+    // Unverändert gibt es nichts zu speichern.
+    expect(screen.getByRole("button", { name: "Speichern" })).toBeUnavailable();
+    expect(screen.queryByText(/nur dort änderbar/)).not.toBeInTheDocument();
     expect(screen.getByText(/Zum Home-Bildschirm/, { selector: "strong" })).toBeInTheDocument();
   });
 
@@ -1077,15 +1124,16 @@ describe("Einstellungen: Einrichtung und Zugang", () => {
     await expect(core.session.login("ein neues Passwort", "Flur")).resolves.toBeUndefined();
   });
 
-  it("lässt ändern, was aus der Umgebung kommt, nur dort", async () => {
-    renderApp({ scenarios: ["setup-env"] }, ROUTES.settings);
+  it("lässt Passwort, Kontakt und Updates in der App ändern", async () => {
+    renderApp({}, ROUTES.settings);
     await screen.findByRole("heading", { name: "Einstellungen" });
     const setup = section("Einrichtung und Zugang");
-    expect(await within(setup).findByText("nur dort änderbar")).toBeInTheDocument();
-    expect(within(setup).queryByRole("button", { name: "Passwort ändern" })).not.toBeInTheDocument();
-    expect(within(setup).getByText("Kommt aus der Umgebung (STOWLY_PUSH_CONTACT) und ist nur dort änderbar.")).toBeInTheDocument();
-    // Updates ebenso: der Schalter in „Aktualisierung" ist gesperrt.
-    expect(await within(section("Aktualisierung")).findByRole("switch", { name: "Nach neuen Versionen suchen" })).toBeUnavailable();
+    expect(await within(setup).findByRole("button", { name: "Passwort ändern" })).toBeAvailable();
+    expect(setup).toHaveTextContent("Damit melden sich neue Geräte an. Ändern meldet kein Gerät ab.");
+    expect(await within(setup).findByLabelText("Kontakt-Adresse (E-Mail)")).toHaveValue("haushalt@example.org");
+    expect(setup).not.toHaveTextContent("nur dort änderbar");
+    // Updates ebenso: der Schalter in „Aktualisierung" geht.
+    expect(await within(section("Aktualisierung")).findByRole("switch", { name: "Nach neuen Versionen suchen" })).toBeAvailable();
   });
 
   it("speichert den Kontakt für Push auch in den Einstellungen", async () => {

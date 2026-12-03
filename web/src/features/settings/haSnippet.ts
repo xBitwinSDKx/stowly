@@ -5,14 +5,11 @@
  * Test vergleicht das Ergebnis mit den Blöcken in docs/betrieb.md.
  */
 
-/** Statt des Tokens, wenn er aus der Umgebung kommt (STOWLY_HA_SUMMARY_TOKEN): Die App kennt ihn nicht. */
-export const ENV_TOKEN_PLACEHOLDER = "<Token aus STOWLY_HA_SUMMARY_TOKEN>";
-
 export interface HaSnippetInput {
   /** Die Adresse von Stowly, unter der HA den Sensor liest (`location.origin`). */
   origin: string;
-  /** Der Sensor-Token; null, wenn er aus der Umgebung kommt: dann ein Platzhalter. */
-  token: string | null;
+  /** Der Sensor-Token aus der App. */
+  token: string;
   /** Stowly läuft mit seiner eigenen Zertifizierungsstelle, die HA nicht kennt (`verify_ssl: false`). */
   ownCa: boolean;
 }
@@ -92,7 +89,7 @@ function resource(origin: string, path: string, sensor: readonly string[], ownCa
 /** `secrets.yaml` und `configuration.yaml` für Home Assistant. */
 export function haSnippet({ origin, token, ownCa }: HaSnippetInput): HaSnippet {
   const base = origin.replace(/\/+$/, "");
-  const secrets = ["# secrets.yaml", `stowly_summary_auth: "Bearer ${token ?? ENV_TOKEN_PLACEHOLDER}"`, ""].join("\n");
+  const secrets = ["# secrets.yaml", `stowly_summary_auth: "Bearer ${token}"`, ""].join("\n");
   const configuration = [
     "# configuration.yaml",
     "rest:",

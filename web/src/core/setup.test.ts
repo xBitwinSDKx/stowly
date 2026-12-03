@@ -127,10 +127,12 @@ describe("Passwort ändern", () => {
     expect(value(core.sync.status).last_error).toBeNull();
   });
 
-  it("meldet conflict, wenn das Passwort aus der Umgebung kommt", async () => {
-    const { core, server } = await signedIn();
-    server.passwordSource = "env";
-    await expectCoreError(core.session.changePassword("stowly", NEW_PASSWORD), "conflict");
+  it("meldet conflict, wenn sich das Passwort inzwischen anderswo geändert hat; das Gerät bleibt angemeldet", async () => {
+    const { core, network } = await signedIn();
+    const meanwhile = "Das Passwort wurde gerade auf einem anderen Gerät geändert. Bitte noch einmal versuchen.";
+    network.respondWith = (call) => (call.path === ENDPOINTS.change_password.path ? jsonResponse({ error: { code: "conflict", message: meanwhile, details: null } }, 409) : null);
+    expect((await expectCoreError(core.session.changePassword("stowly", NEW_PASSWORD), "conflict")).message).toBe(meanwhile);
+    network.respondWith = null;
     expect(value(core.session.state).status).toBe("signed_in");
   });
 });
@@ -186,23 +188,22 @@ describe("Einstellungen des Servers", () => {
     await expect.poll(() => value(core.push.state)).toBe("off");
   });
 
-  it("prüft den Kontakt vorher und meldet, was aus der Umgebung kommt", async () => {
-    const { core, server, network } = await signedIn();
+  it("prüft den Kontakt vorher; Kontakt und Schalter für Updates lassen sich in der App ändern", async () => {
+    const { core, network } = await signedIn();
     const before = network.calls.length;
     await expectCoreError(core.serverConfig.update({ push_contact: "kein Kontakt" }), "invalid");
     expect(network.calls).toHaveLength(before);
 
-    // Vorgabe der Nachbildung: der Kontakt aus STOWLY_PUSH_CONTACT.
-    await expectCoreError(core.serverConfig.update({ push_contact: "haushalt@example.org" }), "conflict");
-    expect((await core.serverConfig.load()).push.source).toBe("env");
+    // Vorgabe der Nachbildung: ein Kontakt aus der App; er lässt sich ersetzen.
+    expect((await core.serverConfig.load()).push).toEqual({ contact: "mailto:haushalt@example.org", source: "app" });
+    expect((await core.serverConfig.update({ push_contact: "familie@example.org" })).push).toEqual({ contact: "mailto:familie@example.org", source: "app" });
 
-    // Der Schalter für Updates.
+    // Der Schalter für Updates: nie geschaltet ist er aus.
+    expect((await core.serverConfig.load()).update).toEqual({ enabled: false, repo: "beispiel/stowly", source: "default", available: true });
     const on = await core.serverConfig.update({ update_enabled: true });
     expect(on.update).toEqual({ enabled: true, repo: "beispiel/stowly", source: "app", available: true });
     expect((await core.integrations.load()).update).toMatchObject({ configured: true, repo: "beispiel/stowly" });
-    server.updateRepoDefault = null;
-    server.updateSwitch = null;
-    await expectCoreError(core.serverConfig.update({ update_enabled: true }), "conflict");
+    expect((await core.serverConfig.update({ update_enabled: false })).update).toEqual({ enabled: false, repo: "beispiel/stowly", source: "app", available: true });
   });
 });
 
@@ -317,7 +318,7 @@ describe("Antworten, die nicht vom Stowly-Server stammen", () => {
 
   it("lässt die neuen Felder von UpdateStatus zu, auch wenn ein älterer Server sie weglässt", async () => {
     const { core, server, network } = await signedIn();
-    server.updateRepo = "beispiel/stowly";
+    server.updateSwitch = true;
     const { updater_kind: _kind, updater_version: _version, updater_command: _command, ...older } = server.updateStatus();
     network.respondWith = (call) => (call.path === ENDPOINTS.check_update.path ? jsonResponse(older) : null);
     expect(await core.update.check()).toMatchObject({ configured: true, repo: "beispiel/stowly" });

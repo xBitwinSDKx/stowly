@@ -18,10 +18,7 @@ export interface PushContactFormProps {
   onSaved: (config: ServerConfig) => void;
 }
 
-/**
- * Der Kontakt für die Push-Dienste (`ServerConfig.push`, docs/integrationen.md 12): ein Feld mit
- * „Speichern". Kommt er aus der Umgebung (STOWLY_PUSH_CONTACT), steht er nur da.
- */
+/** Der Kontakt für die Push-Dienste (`ServerConfig.push`, docs/integrationen.md 12): ein Feld mit „Speichern". */
 export function PushContactForm({ config, onSaved }: PushContactFormProps) {
   const core = useCore();
   const toast = useToast();
@@ -35,15 +32,6 @@ export function PushContactForm({ config, onSaved }: PushContactFormProps) {
     setText(saved);
     setError(null);
   }, [saved]);
-
-  if (config.push.source === "env") {
-    return (
-      <p className={styles.fixed}>
-        <span className={styles.key}>{saved}</span>
-        <span className={styles.muted}>Kommt aus der Umgebung (STOWLY_PUSH_CONTACT) und ist nur dort änderbar.</span>
-      </p>
-    );
-  }
 
   async function save(event: FormEvent) {
     event.preventDefault();

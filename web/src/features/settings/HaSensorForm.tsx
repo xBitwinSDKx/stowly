@@ -22,8 +22,7 @@ export interface HaSensorFormProps {
 
 /**
  * Der Sensor für Home Assistant (docs/betrieb.md, 18): „Sensor-Token erzeugen" und das fertige YAML
- * zum Kopieren (`haSnippet`), für die Adresse dieser App. Ein Token aus der Umgebung
- * (STOWLY_HA_SUMMARY_TOKEN) kennt die App nicht: Im YAML steht dann ein Platzhalter.
+ * zum Kopieren (`haSnippet`), für die Adresse dieser App.
  */
 export function HaSensorForm({ config, setup, onChanged }: HaSensorFormProps) {
   const core = useCore();
@@ -34,7 +33,6 @@ export function HaSensorForm({ config, setup, onChanged }: HaSensorFormProps) {
   const [renewing, setRenewing] = useState(false);
   const [removing, setRemoving] = useState(false);
   const sensor = config.sensor;
-  const env = sensor.source === "env";
   const ownCa = usesOwnCa(window.location, setup?.https ?? null);
 
   async function create() {
@@ -64,7 +62,7 @@ export function HaSensorForm({ config, setup, onChanged }: HaSensorFormProps) {
     onChanged();
   }
 
-  const snippet = env || token !== null ? haSnippet({ origin: window.location.origin, token: env ? null : token, ownCa }) : null;
+  const snippet = token !== null ? haSnippet({ origin: window.location.origin, token, ownCa }) : null;
 
   return (
     <div className={styles.push}>
@@ -72,18 +70,14 @@ export function HaSensorForm({ config, setup, onChanged }: HaSensorFormProps) {
         <ListRow
           label="Sensor-Token"
           hint={
-            env
-              ? "Kommt aus der Umgebung (STOWLY_HA_SUMMARY_TOKEN) und ist nur dort änderbar."
-              : sensor.set
-                ? `Erzeugt am ${sensor.set_at ? formatTimestamp(sensor.set_at) : "–"}. Er gilt nur für die Zusammenfassung, nirgends sonst.`
-                : sensor.source === "app"
-                  ? "Er fehlt (steht in keiner Sicherung): bitte neu erzeugen und in Home Assistant eintragen."
-                  : "Home Assistant liest damit eine Zusammenfassung: bald fällig, abgelaufen, Einkaufsliste, Bestand."
+            sensor.set
+              ? `Erzeugt am ${sensor.set_at ? formatTimestamp(sensor.set_at) : "–"}. Er gilt nur für die Zusammenfassung, nirgends sonst.`
+              : sensor.source === "app"
+                ? "Er fehlt (steht in keiner Sicherung): bitte neu erzeugen und in Home Assistant eintragen."
+                : "Home Assistant liest damit eine Zusammenfassung: bald fällig, abgelaufen, Einkaufsliste, Bestand."
           }
         >
-          {env ? (
-            <span className={styles.value}>gesetzt</span>
-          ) : sensor.set ? (
+          {sensor.set ? (
             <div className={styles.pushActions}>
               {token === null ? (
                 <Button size="sm" icon={<KeyIcon />} busy={busy} onClick={() => void run(async () => setToken(await core.haConfig.sensorToken()))}>
@@ -113,7 +107,6 @@ export function HaSensorForm({ config, setup, onChanged }: HaSensorFormProps) {
         <>
           <p className={styles.muted}>
             In Home Assistant: den ersten Block in die <code>secrets.yaml</code>, den zweiten in die <code>configuration.yaml</code>, dann HA neu starten.
-            {env ? " Den Platzhalter durch den Token aus STOWLY_HA_SUMMARY_TOKEN ersetzen." : ""}
           </p>
           {ownCa ? (
             <Notice tone="info" icon={<LockOpenIcon />}>

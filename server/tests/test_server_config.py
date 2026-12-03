@@ -1,12 +1,11 @@
 """Einstellungen des Servers aus der App (docs/integrationen.md, Abschnitt 12; Protokoll 11.7).
 
-Die Umgebung geht vor; was die App setzt, wirkt ohne Neustart: Push liest den Kontakt bei jeder
+Jeder Wert gehört der App, und was sie setzt, wirkt ohne Neustart: Push liest den Kontakt bei jeder
 Zustellung, die Tagesnachricht bei jeder Prüfung, die Abfrage bei GitHub wacht nach dem Umschalten auf.
 """
 
 import asyncio
 import base64
-import dataclasses
 import json
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -25,7 +24,6 @@ from stowly.contract.api import UPDATE_CHECK_FIRST_S, IntegrationStatus, ServerC
 
 CONTACT = "mailto:betrieb@example.org"
 OTHER = "https://stowly.example/kontakt"
-REPO = "beispiel/stowly"
 # Die Releases von Stowly: Dort fragt der Server, sobald der Schalter in der App an ist.
 API = f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest"
 # Der Schalter, solange ihn niemand umgelegt hat: aus, aber wirksam.
@@ -83,7 +81,7 @@ def bench(settings) -> Iterator[tuple[TestClient, Device]]:
         yield client, Device(client, "Handy")
 
 
-# --- Vorgaben und Vorrang -----------------------------------------------------------------------
+# --- Vorgaben -----------------------------------------------------------------------------------
 
 
 def test_the_defaults(client, settings):
@@ -104,20 +102,20 @@ def test_every_server_offers_the_switch_for_the_releases_of_stowly(bench):
     assert read(client, device)["update"] == SWITCH_OFF
 
 
-def test_the_environment_goes_first_and_cannot_be_changed(settings):
-    fixed = dataclasses.replace(settings, push_contact=CONTACT, update_repo=REPO)
-    with TestClient(create_app(fixed)) as client:
-        device = Device(client, "Handy")
-        assert read(client, device) == {
-            "push": {"contact": CONTACT, "source": "env"},
-            "update": {"enabled": True, "repo": REPO, "source": "env", "available": False},
-            "backup": no_backup(fixed),
-        }
-        for body in ({"push_contact": OTHER}, {"push_contact": None}, {"update_enabled": False}):
-            response = patch(client, device, **body)
-            assert response.status_code == 409, body
-            assert response.json()["error"]["code"] == "conflict"
-    assert stored(fixed) == {}
+def test_no_field_is_locked(bench, settings):
+    """Kontakt und Schalter kommen nur aus der App: Kein Feld antwortet mit 409, jede Quelle ist die App oder
+    die Vorgabe."""
+    client, device = bench
+    for body in (
+        {"push_contact": CONTACT},
+        {"push_contact": None},
+        {"update_enabled": True},
+        {"update_enabled": False},
+    ):
+        response = patch(client, device, **body)
+        assert response.status_code == 200, body
+        assert {response.json()[part]["source"] for part in ("push", "update")} <= {"app", "default"}
+    assert stored(settings) == {"update_enabled": (False, device.id)}
 
 
 # --- Kontakt für die Push-Dienste ---------------------------------------------------------------
@@ -197,7 +195,7 @@ def test_a_broken_value_in_the_table_counts_as_none(client, settings):
     }
 
 
-# --- Der Schalter „Nach Updates suchen" ---------------------------------------------------------
+# --- Der Schalter „Nach neuen Versionen suchen“ -------------------------------------------------
 
 
 def test_switching_updates_on_and_off(bench, settings):

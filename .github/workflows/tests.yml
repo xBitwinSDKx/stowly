@@ -36,8 +36,8 @@ jobs:
 
       - name: Ruff
         run: |
-          python -m ruff check --output-format=github server print updater scripts
-          python -m ruff format --check server print updater scripts
+          python -m ruff check --output-format=github server print scripts
+          python -m ruff format --check server print scripts
 
       - name: Tests des Servers (samt Prüfung des Vertrags)
         run: sh scripts/ci_pytest.sh server/tests
@@ -45,10 +45,6 @@ jobs:
       - name: Tests des Druckdienstes
         if: success() || failure()
         run: sh scripts/ci_pytest.sh print/tests
-
-      - name: Tests des Updaters
-        if: success() || failure()
-        run: sh scripts/ci_pytest.sh updater/tests
 
       - uses: actions/setup-node@v5
         if: success() || failure()
@@ -70,7 +66,8 @@ jobs:
   # steht als Annotation am Lauf, was bestanden ist, am Ende in einem Hinweis.
   #
   # Nur bei einem Push auf einen Zweig: Ruft release.yml diese Datei für ein Tag auf, entfällt der Job
-  # (github.ref_type ist dann "tag"). Ins Release kommt der Image-Test in einer späteren Runde.
+  # (github.ref_type ist dann "tag"). Das Release startet sein Image selbst, mit den Stufen 1, 2, 3 und 5,
+  # bevor es hochgeladen wird (Job "image" in release.yml).
   #
   # Alle sieben Stufen: 1 das Image selbst und ein Start ohne jede Variable, 2 Compose, 3 die Reste von
   # 0.6.1 am Container, 4 Starts, die nicht gelingen dürfen, 5 der Weg des Anwenders (Update von 0.6.1, der
@@ -112,8 +109,8 @@ jobs:
       - uses: docker/setup-buildx-action@v3
 
       # Derselbe Bau wie in release.yml, mit dem einen Build-Argument des veröffentlichten Images: ohne die
-      # Brother-Bibliothek. Nur "load" statt "push": Das Image geht in das Docker dieses Runners und
-      # nirgends sonst hin.
+      # Brother-Bibliothek. Nur "load" statt "push", ohne Provenienz: Das Image geht in das Docker dieses
+      # Runners und nirgends sonst hin.
       - name: Image bauen und laden
         uses: docker/build-push-action@v6
         with:
@@ -122,6 +119,7 @@ jobs:
           build-args: |
             STOWLY_BROTHER=0
           load: true
+          provenance: false
           tags: stowly:kandidat
           labels: |
             org.opencontainers.image.title=Stowly
@@ -144,4 +142,4 @@ jobs:
       # exec: Das Skript tritt an die Stelle der Shell. Bricht GitHub den Schritt ab, schickt der Runner
       # seine Signale nur an diesen einen Prozess; so erreichen sie das Skript, und es räumt noch auf.
       - name: Image-Test (alle Stufen)
-        run: exec python3 scripts/image_smoke.py --image stowly:kandidat --stages 1,2,3,4,5,6,7 --compose docs/dockerhub.md
+        run: exec python3 scripts/image_smoke.py --image stowly:kandidat --stages 1,2,3,4,5,6,7 --compose docker-compose.yml

@@ -256,6 +256,14 @@ export function LoginPage({ reason, lastDeviceName = null, context, movedTo = nu
             <Button type="submit" variant="primary" size="lg" block busy={busy} disabled={locked}>
               Anmelden
             </Button>
+            {/* Ein vergessenes Passwort setzt nur der Server neu (docs/betrieb.md, Abschnitt 19). */}
+            <details className={styles.forgot}>
+              <summary>Passwort vergessen?</summary>
+              <p>
+                Ein neues setzt, wer den Server betreibt: im Terminal des Containers <code>python -m stowly --set-password</code> eingeben. Es gilt sofort, ohne Neustart;
+                angemeldete Geräte bleiben angemeldet. Anleitung: docs/betrieb.md, Abschnitt 19; mit Docker Compose Abschnitt 3.
+              </p>
+            </details>
           </form>
         </Card>
 

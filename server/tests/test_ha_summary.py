@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
-from support import EAN_A, Device, ServerClock
+from support import EAN_A, Device, ServerClock, store_ha
 
 from stowly import summary, texts
 from stowly.api import ha as endpoint
@@ -33,7 +33,9 @@ def clock(monkeypatch) -> ServerClock:
 
 @pytest.fixture
 def sensor_settings(settings):
-    return dataclasses.replace(settings, ha_summary_token=SENSOR, timezone="Pacific/Auckland")
+    """Ein Sensor-Token aus der App, der Server in Auckland."""
+    store_ha(settings, sensor=SENSOR)
+    return dataclasses.replace(settings, timezone="Pacific/Auckland")
 
 
 @pytest.fixture

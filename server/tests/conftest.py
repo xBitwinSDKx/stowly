@@ -16,7 +16,7 @@ from pathlib import Path
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from support import QUICK, TEST_PASSWORD, Device, Launch, ServerClock
+from support import QUICK, TEST_PASSWORD, Device, Launch, ServerClock, store_password
 
 import stowly.__main__ as entry
 from stowly import auth, config, db, pairing, serverconfig
@@ -33,8 +33,8 @@ IMAGE_DATA = config.INSTALLED.data_dir
 
 __all__ = ["REPO_ROOT", "TEST_PASSWORD"]
 
-# So rechnet scrypt in den Tests (N = 2^4 statt 2^15): Jeder Start übernimmt STOWLY_PASSWORD als Hash, und
-# mit voller Stärke kostete das je Test rund 60 Millisekunden.
+# So rechnet scrypt in den Tests (N = 2^4 statt 2^15): Fast jeder Test legt das Passwort als Hash an und meldet
+# Geräte damit an, und mit voller Stärke kostete jedes Mal rund 60 Millisekunden.
 QUICK_SCRYPT_LN = 4
 
 
@@ -243,11 +243,11 @@ def web_dir(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def settings(tmp_path: Path, web_dir: Path) -> Settings:
-    return Settings.from_env(
-        {"STOWLY_PASSWORD": TEST_PASSWORD, "STOWLY_OFF_ENABLED": "0"},
-        data_dir=tmp_path / "data",
-        web_dir=web_dir,
-    )
+    """Ein Server mit eigenem Datenordner, ohne Open Food Facts. Der Haushalt hat sein Passwort
+    ``TEST_PASSWORD`` schon (``store_password``); ohne Passwort: ``support.without_password``."""
+    settings = Settings.from_env({"STOWLY_OFF_ENABLED": "0"}, data_dir=tmp_path / "data", web_dir=web_dir)
+    store_password(settings, TEST_PASSWORD)
+    return settings
 
 
 @pytest.fixture

@@ -1,9 +1,8 @@
 """Home Assistant aus der App (docs/integrationen.md, Abschnitt 5 und 12; docs/plan-einrichtung-b.md, 3).
 
 Adresse und Liste stehen in ``server_config``, die Tokens in einem eigenen Speicher außerhalb der Datenbank
-und jeder Sicherung (``/data/secrets``). Kommt eine der Variablen STOWLY_HA_URL, STOWLY_HA_TOKEN oder
-STOWLY_HA_TODO_ENTITY aus der Umgebung, kommt die ganze Verbindung von dort und ist hier gesperrt (409).
-Pfade, Modelle und Beschreibungen sind Vertrag (``docs/openapi.json``); umsetzen heißt, die Rümpfe zu füllen.
+und jeder Sicherung (``/data/secrets``). Pfade, Modelle und Beschreibungen sind Vertrag
+(``docs/openapi.json``); umsetzen heißt, die Rümpfe zu füllen.
 
 Die Regeln stehen in ``stowly/haconfig.py`` (wirksame Werte, Ändern, Sensor-Token) und ``stowly/hacheck.py``
 (Prüfung). Jede Antwort hier trägt ``Cache-Control: no-store``.
@@ -49,13 +48,11 @@ def update_ha_config(
 ) -> HaConfig:
     """Ändert die vorhandenen Felder; der Abgleich übernimmt sie ohne Neustart.
 
-    409 ``conflict``, wenn die Verbindung aus der Umgebung kommt; 422 mit ``details.errors[].loc`` bei
-    einer ungültigen Adresse, Liste oder einem Token ohne Adresse; 500, wenn sich der Token nicht speichern
-    lässt. Eine neue Adresse ohne Token im selben Aufruf löscht den Token; dieselbe Adresse behält ihn.
+    422 mit ``details.errors[].loc`` bei einer ungültigen Adresse, Liste oder einem Token ohne Adresse; 500,
+    wenn sich der Token nicht speichern lässt. Eine neue Adresse ohne Token im selben Aufruf löscht den Token;
+    dieselbe Adresse behält ihn.
     """
-    changed = haconfig.change(
-        get_settings(request), con, _store(request), body, device_id=device["id"], now=timeutil.now()
-    )
+    changed = haconfig.change(con, _store(request), body, device_id=device["id"], now=timeutil.now())
     if changed:
         # Der Abgleich liest die Einrichtung neu, nach der Anfrage, die er gerade stellt.
         sync = getattr(request.app.state, "bring", None)
@@ -72,9 +69,8 @@ async def check_ha(
     """Prüft Adresse und Token (ohne Felder: die wirksamen) und liefert die To-do-Listen von HA.
 
     Speichert nichts. Feste Fristen, eine Prüfung zugleich, mindestens 3 Sekunden Abstand; sonst 429 mit
-    ``Retry-After``. 409, wenn die Verbindung aus der Umgebung kommt und trotzdem Felder angegeben sind;
-    422 an ``["body", "url"]``, wenn es keine Adresse gibt. Der gespeicherte Token geht nur an seine
-    Adresse. Antworten von HA gehen nie roh zurück.
+    ``Retry-After``. 422 an ``["body", "url"]``, wenn es keine Adresse gibt. Der gespeicherte Token geht nur
+    an seine Adresse. Antworten von HA gehen nie roh zurück.
     """
     settings = get_settings(request)
     current = await run_in_threadpool(haconfig.effective, settings, con, _store(request))
@@ -106,10 +102,8 @@ async def check_ha(
 def create_ha_sensor_token(
     device: CurrentDevice, request: Request, response: Response, con: Db
 ) -> HaSensorToken:
-    """Erzeugt einen neuen Sensor-Token (64 Hex-Zeichen) und ersetzt den bisherigen; 409 aus der Umgebung."""
-    token = haconfig.create_sensor_token(
-        get_settings(request), con, _store(request), device_id=device["id"], now=timeutil.now()
-    )
+    """Erzeugt einen neuen Sensor-Token (64 Hex-Zeichen) und ersetzt den bisherigen."""
+    token = haconfig.create_sensor_token(con, _store(request), device_id=device["id"], now=timeutil.now())
     response.headers["Cache-Control"] = NO_STORE
     return HaSensorToken(token=token)
 
@@ -118,16 +112,14 @@ def create_ha_sensor_token(
 def get_ha_sensor_token(
     device: CurrentDevice, request: Request, response: Response, con: Db
 ) -> HaSensorToken:
-    """Zeigt den Sensor-Token aus der App; 404, wenn es keinen gibt; 409, wenn er aus der Umgebung kommt."""
-    token = haconfig.stored_sensor_token(get_settings(request), con, _store(request))
+    """Zeigt den Sensor-Token aus der App; 404, wenn es keinen gibt."""
+    token = haconfig.stored_sensor_token(con, _store(request))
     response.headers["Cache-Control"] = NO_STORE
     return HaSensorToken(token=token)
 
 
 @router.delete("/sensor-token", operation_id="delete_ha_sensor_token", status_code=204)
 def delete_ha_sensor_token(device: CurrentDevice, request: Request, response: Response, con: Db) -> None:
-    """Entfernt den Sensor-Token aus der App (immer 204, auch ohne); danach antwortet der Sensor mit 503. 409 aus der Umgebung."""
-    haconfig.delete_sensor_token(
-        get_settings(request), con, _store(request), device_id=device["id"], now=timeutil.now()
-    )
+    """Entfernt den Sensor-Token aus der App (immer 204, auch ohne); danach antwortet der Sensor mit 503."""
+    haconfig.delete_sensor_token(con, _store(request), device_id=device["id"], now=timeutil.now())
     response.headers["Cache-Control"] = NO_STORE

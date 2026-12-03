@@ -44,7 +44,6 @@ export const AI_CHECK_TIMEOUT_MS = 30_000;
 /** Wartezeiten von `wait` zwischen den Abfragen: 1 Sekunde, 2 weitere, dann immer die letzte (3 Sekunden). */
 export const COOK_POLL_DELAYS_MS: readonly number[] = [1_000, 2_000, 3_000];
 
-const CONFIG_SOURCES: ReadonlySet<string> = new Set(["env", "app", "default"]);
 const JOB_STATES: ReadonlySet<string> = new Set<CookJobState>(["running", "done", "failed"]);
 const JOB_ID = /^[0-9a-f]{32}$/;
 
@@ -55,7 +54,6 @@ function isAiConfig(value: unknown): value is AiConfig {
   return (
     isRecord(value) &&
     isText(value.source) &&
-    CONFIG_SOURCES.has(value.source) &&
     isBool(value.key_set) &&
     isTextOrNull(value.key_set_at) &&
     isText(value.model) &&

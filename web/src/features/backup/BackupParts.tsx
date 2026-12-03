@@ -10,7 +10,7 @@ import { DatabaseIcon, DownloadIcon, InfoIcon, WarningIcon } from "@/ui/icons";
 
 import styles from "./Backup.module.css";
 import { saveBlob } from "./files";
-import { envText, folderText, retryAfter, scheduleHint } from "./texts";
+import { folderText, retryAfter, scheduleHint } from "./texts";
 
 const OFFLINE = "Dafür braucht es den Server, und der ist gerade nicht erreichbar.";
 
@@ -22,8 +22,8 @@ export interface BackupScheduleProps {
 }
 
 /**
- * Schalter und Uhrzeit der täglichen Sicherung (Vorgabe 03:30, Zeitzone des Servers). Was aus der
- * Umgebung kommt, ist gesperrt und so beschriftet. Die Uhrzeit gilt beim Verlassen des Felds.
+ * Schalter und Uhrzeit der täglichen Sicherung (Vorgabe 03:30, Zeitzone des Servers). Die Uhrzeit
+ * gilt beim Verlassen des Felds.
  */
 export function BackupSchedule({ config, timezone, onSaved }: BackupScheduleProps) {
   const core = useCore();
@@ -64,7 +64,6 @@ export function BackupSchedule({ config, timezone, onSaved }: BackupScheduleProp
     }
   }
 
-  const timeLocked = config.time_source === "env";
   return (
     <List>
       <div className={settingsStyles.switchRow}>
@@ -72,7 +71,7 @@ export function BackupSchedule({ config, timezone, onSaved }: BackupScheduleProp
           label="Automatische Sicherung"
           hint={scheduleHint(config, timezone)}
           checked={config.enabled}
-          disabled={busy || config.enabled_source === "env"}
+          disabled={busy}
           onChange={(enabled) => void update({ backup_enabled: enabled })}
         />
       </div>
@@ -84,34 +83,30 @@ export function BackupSchedule({ config, timezone, onSaved }: BackupScheduleProp
               {error}
             </span>
           ) : (
-            (envText(config.time_source, "STOWLY_BACKUP_TIME") ?? "Zeit des Servers. Vorgabe ist 03:30: nachts, wenn niemand einlagert.")
+            "Zeit des Servers. Vorgabe ist 03:30: nachts, wenn niemand einlagert."
           )
         }
       >
-        {timeLocked ? (
-          <span className={settingsStyles.value}>{config.time}</span>
-        ) : (
-          <TextField
-            className={styles.time}
-            label="Uhrzeit der Sicherung"
-            hideLabel
-            type="time"
-            step={60}
-            autoComplete="off"
-            disabled={busy}
-            value={time}
-            onChange={(event) => {
-              setTime(event.target.value);
-              setError(null);
-            }}
-            onBlur={commitTime}
-            onKeyDown={(event) => {
-              if (event.key === "Enter") {
-                event.currentTarget.blur();
-              }
-            }}
-          />
-        )}
+        <TextField
+          className={styles.time}
+          label="Uhrzeit der Sicherung"
+          hideLabel
+          type="time"
+          step={60}
+          autoComplete="off"
+          disabled={busy}
+          value={time}
+          onChange={(event) => {
+            setTime(event.target.value);
+            setError(null);
+          }}
+          onBlur={commitTime}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.currentTarget.blur();
+            }
+          }}
+        />
       </ListRow>
     </List>
   );

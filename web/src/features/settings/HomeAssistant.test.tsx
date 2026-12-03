@@ -1,8 +1,8 @@
 /**
  * Home Assistant aus der App, auf der Attrappe (docs/plan-einrichtung-b.md, 3): Adresse und Token
  * eintragen, Verbindung prüfen, Liste wählen (oder von Hand), speichern; der Token gilt nur für
- * seine Adresse; Rückfrage vor einem Wechsel der Liste; Verbindung entfernen; Umgebung nur zu sehen;
- * der Sensor-Token mit fertigem YAML.
+ * seine Adresse; Rückfrage vor einem Wechsel der Liste; Verbindung entfernen; der Sensor-Token mit
+ * fertigem YAML.
  */
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -13,7 +13,6 @@ import { renderApp } from "@/app/render.test-setup";
 import { HA_TOKEN_MISSING, MOCK_HA_URL } from "@/mock";
 
 import { checkTone, listLabel, normalizeHaUrl, switchListText } from "./HaConnectionForm";
-import { ENV_TOKEN_PLACEHOLDER } from "./haSnippet";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -151,18 +150,21 @@ describe("Verbindung zu Home Assistant", () => {
     expect(await within(ha).findByText(/^Nicht eingerichtet\. Unten Adresse, Token und Liste eintragen\./)).toBeInTheDocument();
   });
 
-  it("zeigt eine Verbindung aus der Umgebung nur an und prüft sie", async () => {
-    const core = renderApp({ scenarios: ["ha-env"] }, ROUTES.settings);
+  it("prüft eine gespeicherte Verbindung mit ihrem Token und lässt alles ändern", async () => {
+    const core = renderApp({ scenarios: ["ha-ok"] }, ROUTES.settings);
     const check = vi.spyOn(core.haConfig, "check");
     const ha = await haSection();
-    expect(await within(ha).findByText("Kommt aus der Umgebung (STOWLY_HA_URL, STOWLY_HA_TOKEN, STOWLY_HA_TODO_ENTITY) und ist nur dort änderbar.")).toBeInTheDocument();
-    expect(within(ha).getByText(MOCK_HA_URL)).toBeInTheDocument();
-    expect(within(ha).queryByLabelText("Adresse von Home Assistant")).not.toBeInTheDocument();
-    expect(within(ha).queryByRole("button", { name: "Speichern" })).not.toBeInTheDocument();
+    expect(await within(ha).findByLabelText("Adresse von Home Assistant")).toHaveValue(MOCK_HA_URL);
+    expect(within(ha).getByRole("button", { name: "Speichern" })).toBeInTheDocument();
+    expect(within(ha).getByRole("button", { name: "Verbindung entfernen" })).toBeInTheDocument();
+    expect(ha).not.toHaveTextContent("nur dort änderbar");
+    // Ohne neuen Token prüft der Server mit dem gespeicherten.
     await userEvent.click(within(ha).getByRole("button", { name: "Verbindung prüfen" }));
-    expect(check).toHaveBeenCalledWith({});
-    const lists = await within(ha).findByRole("list", { name: "Listen in Home Assistant" });
-    expect(within(lists).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["Baumarkt (0 offen) · todo.baumarkt", "Einkaufsliste (4 offen) · todo.einkaufsliste"]);
+    expect(check).toHaveBeenCalledWith({ url: MOCK_HA_URL });
+    expect(await within(ha).findByText("Verbindung zu Home Assistant steht; 2 To-do-Listen gefunden.")).toBeInTheDocument();
+    const list = within(ha).getByRole("combobox", { name: "Liste in Home Assistant" });
+    expect(list).toHaveValue("todo.einkaufsliste");
+    expect(within(list).getAllByRole("option").map((option) => option.textContent)).toEqual(["Bitte wählen …", "Baumarkt (0 offen)", "Einkaufsliste (4 offen)", "Von Hand eingeben …"]);
   });
 
   it("sagt nach einem Zurückspielen, dass der Token fehlt, und fragt ihn ab", async () => {
@@ -217,12 +219,13 @@ describe("Sensor für Home Assistant", () => {
     expect(await within(ha).findByRole("button", { name: "Sensor-Token erzeugen" })).toBeInTheDocument();
   });
 
-  it("setzt bei einem Token aus der Umgebung einen Platzhalter ein", async () => {
-    renderApp({ scenarios: ["ha-env"] }, ROUTES.settings);
+  it("setzt ins YAML immer den gespeicherten Token ein, nie einen Platzhalter", async () => {
+    const core = renderApp({ scenarios: ["ha-ok"] }, ROUTES.settings);
     const ha = await haSection();
-    expect(await within(ha).findByText("Kommt aus der Umgebung (STOWLY_HA_SUMMARY_TOKEN) und ist nur dort änderbar.")).toBeInTheDocument();
-    expect(within(ha).getByRole("group", { name: "secrets.yaml für Home Assistant" })).toHaveTextContent(`"Bearer ${ENV_TOKEN_PLACEHOLDER}"`);
-    expect(ha).toHaveTextContent("Den Platzhalter durch den Token aus STOWLY_HA_SUMMARY_TOKEN ersetzen.");
-    expect(within(ha).queryByRole("button", { name: "Sensor-Token erzeugen" })).not.toBeInTheDocument();
+    await userEvent.click(await within(ha).findByRole("button", { name: "YAML zeigen" }));
+    const token = await core.haConfig.sensorToken();
+    expect(token).not.toBe("");
+    expect(await within(ha).findByRole("group", { name: "secrets.yaml für Home Assistant" })).toHaveTextContent(`stowly_summary_auth: "Bearer ${token}"`);
+    expect(ha).not.toHaveTextContent("Platzhalter");
   });
 });

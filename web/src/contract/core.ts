@@ -178,7 +178,7 @@ export interface SessionApi {
    * Ändert das Haushalts-Passwort (`POST /api/auth/password`). Braucht den Server. Alle Geräte
    * bleiben angemeldet, dieses auch dann, wenn das bisherige Passwort nicht stimmt.
    * "invalid": Das neue Passwort passt nicht (`checkNewPassword`, ohne Anfrage).
-   * "conflict": Das Passwort kommt aus der Umgebung (STOWLY_PASSWORD) und ist nur dort änderbar.
+   * "conflict": Das Passwort wurde inzwischen auf einem anderen Gerät geändert; noch einmal versuchen.
    * @throws CoreError invalid_password | conflict | invalid | rate_limited | offline | unauthorized
    */
   changePassword(current: string, next: string): Promise<void>;
@@ -587,7 +587,7 @@ export interface ShoppingApi {
  * - "ios_install":    iPhone oder iPad im Browser: Push geht erst, wenn Stowly auf dem
  *                     Home-Bildschirm installiert ist. Die Oberfläche erklärt das, statt einen
  *                     Knopf zu zeigen.
- * - "not_configured": Der Server ist nicht für Push eingerichtet (STOWLY_PUSH_CONTACT).
+ * - "not_configured": Der Server hat noch keinen Kontakt für die Push-Dienste (`ServerConfig.push`).
  * - "off":            möglich, aber nicht eingeschaltet.
  * - "on":             eingeschaltet: Der Browser hat ein Abo, und der Server kennt es.
  * - "denied":         Die Erlaubnis ist im Browser verweigert; nur dessen Einstellungen ändern das.
@@ -725,8 +725,7 @@ export const SECURE_CHECK_TIMEOUT_MS = 4_000;
 /**
  * Einstellungen des Servers, die auch in der App gehen (docs/integrationen.md, Abschnitt 12):
  * Kontakt für die Push-Dienste, der Schalter für Updates und seit Stufe B die Sicherung (Schalter,
- * Uhrzeit, öffentliche Schlüssel). Die Umgebung geht vor; was dort steht, ist hier nur zu sehen
- * (`source: "env"`).
+ * Uhrzeit, öffentliche Schlüssel). Alles davon lässt sich hier ändern.
  */
 export interface ServerConfigApi {
   /** `GET /api/server-config`. @throws CoreError offline | unauthorized | not_supported */
@@ -737,8 +736,8 @@ export interface ServerConfigApi {
    * gilt sofort auch für `push.state`. `backup_recipients` ersetzt die öffentlichen Schlüssel aus
    * der App; ein geheimer Schlüssel gehört nie hierher (der Server lehnt ihn mit 422 ab). Kommt ein
    * Schlüssel hinzu, braucht es `current_password` (das Haushalts-Passwort); Entfernen nicht.
-   * @throws CoreError conflict (aus der Umgebung, oder das Image kennt kein Repository) | invalid (auch: Passwort
-   *   fehlt) | invalid_password (falsches Passwort; das Gerät bleibt angemeldet) | rate_limited | offline | unauthorized
+   * @throws CoreError invalid (auch: Passwort fehlt) | invalid_password (falsches Passwort; das Gerät bleibt
+   *   angemeldet) | rate_limited | offline | unauthorized
    */
   update(changes: ServerConfigChanges): Promise<ServerConfig>;
 }
@@ -846,9 +845,8 @@ export interface RestoreApi {
 
 /**
  * Home Assistant und Bring! aus der App (docs/integrationen.md, 5 und 12; docs/plan-einrichtung-b.md,
- * Abschnitt 3). Kommt die Verbindung aus der Umgebung (`HaConfig.source: "env"`), ist sie hier nur
- * zu sehen und zu prüfen. Der Token von Home Assistant steht nie in einer Antwort; den Sensor-Token
- * liefern nur `sensorToken` und `createSensorToken`.
+ * Abschnitt 3). Der Token von Home Assistant steht nie in einer Antwort; den Sensor-Token liefern nur
+ * `sensorToken` und `createSensorToken`.
  */
 export interface HaConfigApi {
   /** `GET /api/server-config/ha`: die wirksame Einrichtung mit Quelle. @throws CoreError offline | unauthorized | not_supported */
@@ -856,20 +854,20 @@ export interface HaConfigApi {
   /**
    * `PATCH /api/server-config/ha`: nur die vorhandenen Felder, null entfernt. Eine neue Adresse ohne
    * `token` im selben Aufruf löscht den gespeicherten Token. Der Abgleich übernimmt es ohne Neustart.
-   * @throws CoreError conflict (die Verbindung kommt aus der Umgebung) | invalid (Adresse oder Liste, `details.errors`) | offline | unauthorized
+   * @throws CoreError invalid (Adresse oder Liste, `details.errors`) | offline | unauthorized
    */
   update(changes: HaConfigChanges): Promise<HaConfig>;
   /**
    * `POST /api/server-config/ha/check`: prüft Adresse und Token (ohne Felder die wirksamen) und
    * liefert die To-do-Listen von HA. Was HA antwortet, ist kein Fehler dieses Aufrufs: Es steht in `state`.
-   * @throws CoreError rate_limited (eine Prüfung zugleich, mit Abstand) | conflict (aus der Umgebung, aber mit Feldern) | invalid | offline | unauthorized
+   * @throws CoreError rate_limited (eine Prüfung zugleich, mit Abstand) | invalid | offline | unauthorized
    */
   check(input?: HaCheckInput): Promise<HaCheck>;
-  /** `GET …/ha/sensor-token`: der Sensor-Token aus der App. @throws CoreError not_found (keiner) | conflict (aus der Umgebung) | offline | unauthorized */
+  /** `GET …/ha/sensor-token`: der Sensor-Token aus der App. @throws CoreError not_found (keiner) | offline | unauthorized */
   sensorToken(): Promise<string>;
-  /** `POST …/ha/sensor-token`: ein neuer Sensor-Token; der bisherige gilt nicht mehr. @throws CoreError conflict | offline | unauthorized */
+  /** `POST …/ha/sensor-token`: ein neuer Sensor-Token; der bisherige gilt nicht mehr. @throws CoreError offline | unauthorized */
   createSensorToken(): Promise<string>;
-  /** `DELETE …/ha/sensor-token`: entfernt ihn; der Sensor antwortet danach mit 503. @throws CoreError conflict | offline | unauthorized */
+  /** `DELETE …/ha/sensor-token`: entfernt ihn; der Sensor antwortet danach mit 503. @throws CoreError offline | unauthorized */
   deleteSensorToken(): Promise<void>;
 }
 
@@ -900,15 +898,14 @@ export interface AiApi {
    * `PATCH /api/server-config/ai`: nur die vorhandenen Felder; `key: null` entfernt den Schlüssel. Einen
    * Schlüssel prüft der Kern vorher wie der Server (`checkAiKey`, src/contract/ai.ts), ohne Anfrage und
    * ohne ihn im Satz zu wiederholen. Wirkt ohne Neustart.
-   * @throws CoreError invalid (Form des Schlüssels, `details.errors` an ["body","key"]) | conflict (der Schlüssel kommt
-   *   aus der Umgebung, STOWLY_ANTHROPIC_API_KEY) | offline | unauthorized
+   * @throws CoreError invalid (Form des Schlüssels, `details.errors` an ["body","key"]) | offline | unauthorized
    */
   update(changes: AiConfigChanges): Promise<AiConfig>;
   /**
    * `POST /api/server-config/ai/check`: prüft Schlüssel und Modell bei Anthropic, ohne Tokens zu kosten;
    * ohne Felder die wirksamen. Was Anthropic antwortet, ist kein Fehler dieses Aufrufs: Es steht in `state`.
    * @throws CoreError rate_limited (eine Prüfung zugleich, mit 3 Sekunden Abstand; `details.retry_after_s`)
-   *   | not_configured (kein Schlüssel) | conflict (aus der Umgebung, aber mit `key`) | invalid | offline | unauthorized
+   *   | not_configured (kein Schlüssel) | invalid | offline | unauthorized
    */
   check(input?: AiCheckInput): Promise<AiCheck>;
   /**

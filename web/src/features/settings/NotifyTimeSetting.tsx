@@ -42,7 +42,7 @@ export function notifyTimeHint(time: string, serverZone: string | null, pushConf
       : "War der Server zu dieser Zeit aus, kommt sie höchstens eine Stunde später und nicht nach Mitternacht.",
   ];
   if (pushConfigured === false) {
-    // Der Kontakt geht auch in der App (docs/integrationen.md, 12), nicht nur über STOWLY_PUSH_CONTACT.
+    // Den Kontakt trägt man in der App ein (docs/integrationen.md, 12).
     parts.push(
       "Der Server hat noch keine Kontakt-Adresse für die Push-Dienste: Bis dahin kommt keine. Eintragen lässt sie sich unter „Einrichtung und Zugang“ oder im Schritt „Benachrichtigungen“ der Einrichtung.",
     );

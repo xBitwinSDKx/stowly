@@ -1257,7 +1257,7 @@ class RestoreManager:
         settings = self.settings
         con = db.connect(settings.database_path)
         try:
-            check = auth.password_check(settings, con, password)
+            check = auth.password_check(con, password)
         finally:
             con.close()
         if check is None:
@@ -1288,7 +1288,7 @@ class RestoreManager:
             # Unter dem Lock der Bremse, wie das erste Passwort (api/setup.py): Genau einer gewinnt.
             con = db.connect(settings.database_path)
             try:
-                if auth.has_password(settings, con):
+                if auth.has_password(con):
                     raise PasswordSet
             finally:
                 con.close()

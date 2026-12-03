@@ -18,7 +18,7 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from ha_fake import BASE, COMPLETED, ENTITY, OPEN, TOKEN, Behaviour, FakeHA, bring_key, violations
-from support import EAN_A, Device, ServerClock, events_of, statuses
+from support import EAN_A, Device, ServerClock, events_of, statuses, store_ha
 
 from stowly import bring, db, off
 from stowly.app import create_app
@@ -147,9 +147,8 @@ def make_bench(settings, clock):
     created: list[bring.BringSync] = []
 
     def factory(behaviour: Behaviour | None = None, **overrides) -> Bench:
-        configured = dataclasses.replace(
-            settings, ha_url=BASE, ha_token=TOKEN, ha_todo_entity=ENTITY, **overrides
-        )
+        configured = dataclasses.replace(settings, **overrides)
+        store_ha(configured, url=BASE, token=TOKEN, entity=ENTITY)
         clock.value = START
         # Ohne „with": Der lifespan läuft nicht; den Abgleich treibt der Test selbst.
         client = TestClient(create_app(configured))
@@ -832,8 +831,8 @@ def test_the_loop_runs_at_start_and_after_a_change(settings, monkeypatch):
     """Im Betrieb: ein Lauf beim Start, dann frühestens SETTLE_S nach einer Änderung der Einkaufsliste."""
     monkeypatch.setattr(bring, "SETTLE_S", 0.2)
     ha = FakeHA()
-    configured = dataclasses.replace(settings, ha_url=BASE, ha_token=TOKEN, ha_todo_entity=ENTITY)
-    app = create_app(configured, ha_transport=httpx2.MockTransport(ha))
+    store_ha(settings, url=BASE, token=TOKEN, entity=ENTITY)
+    app = create_app(settings, ha_transport=httpx2.MockTransport(ha))
     with TestClient(app) as client:
         device = Device(client, "Handy")
         device.sync()
@@ -875,10 +874,10 @@ def test_without_ha_the_state_is_off_and_pending_before_the_first_run(settings):
     with TestClient(create_app(settings)) as client:
         device = Device(client, "Handy")
         assert client.get("/api/integrations", headers=device.headers).json()["ha"]["state"] == "off"
-    configured = dataclasses.replace(settings, ha_url=BASE, ha_token=TOKEN, ha_todo_entity=ENTITY)
+    store_ha(settings, url=BASE, token=TOKEN, entity=ENTITY)
     con = db.connect(settings.database_path)
     try:
-        assert integrations.ha_status(configured, con, None)["state"] == "pending"
+        assert integrations.ha_status(settings, con, None)["state"] == "pending"
     finally:
         con.close()
 
@@ -937,8 +936,8 @@ def test_a_slow_ha_is_given_up_after_the_time_limit(settings, clock, monkeypatch
         await asyncio.sleep(5)
         return httpx2.Response(200, json={"state": "0"})
 
-    configured = dataclasses.replace(settings, ha_url=BASE, ha_token=TOKEN, ha_todo_entity=ENTITY)
-    worker = bring.BringSync(configured, transport=httpx2.MockTransport(slow), clock=FollowClock(clock))
+    store_ha(settings, url=BASE, token=TOKEN, entity=ENTITY)
+    worker = bring.BringSync(settings, transport=httpx2.MockTransport(slow), clock=FollowClock(clock))
 
     async def scenario() -> bool:
         try:
@@ -946,7 +945,6 @@ def test_a_slow_ha_is_given_up_after_the_time_limit(settings, clock, monkeypatch
         finally:
             await worker.aclose()
 
-    create_app(configured)  # legt die Datenbank an
     started = time.monotonic()
     assert asyncio.run(scenario()) is False
     assert time.monotonic() - started < 3

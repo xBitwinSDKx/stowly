@@ -1,11 +1,11 @@
 """KI-Vorschläge einrichten: ``GET`` und ``PATCH /api/server-config/ai`` und ``POST /api/server-config/ai/check``
 (stowly/aiconfig.py, stowly/api/aiconfig.py; docs/plan-0.6.md, 2.2 und 2.7).
 
-Die Umgebung geht vor (409), ein Schlüssel in falscher Form ist 422 ohne seinen Wert, ein Merker ohne Datei
-heißt „fehlt nach dem Zurückspielen“, das Modell ist wählbar, das Ereignis nennt nur Schlüsselnamen. Die
+Der Schlüssel kommt nur aus der App: Ein Schlüssel in falscher Form ist 422 ohne seinen Wert, ein Merker ohne
+Datei heißt „fehlt nach dem Zurückspielen“, das Modell ist wählbar, das Ereignis nennt nur Schlüsselnamen. Die
 Prüfung hat ihre eigene Bremse und zählt nicht. Der Schlüssel steht nie in einer Antwort, im Log, in der
-Datenbank oder einer Sicherung; in ``server_config`` stehen nur drei Schlüssel. Dazu die Variable
-STOWLY_ANTHROPIC_API_KEY und das Argument ``--anthropic-url``.
+Datenbank oder einer Sicherung; in ``server_config`` stehen nur drei Schlüssel. Dazu die frühere Variable, die
+den Start verweigert, und das Argument ``--anthropic-url``.
 """
 
 import dataclasses
@@ -22,7 +22,7 @@ from support import Device, events_of
 from stowly import aiconfig, autobackup, claude, db, hacheck, off, serverconfig
 from stowly.__main__ import main
 from stowly.app import create_app
-from stowly.config import ANTHROPIC_KEY_ADMIN, ANTHROPIC_KEY_SHAPE, Settings
+from stowly.config import ANTHROPIC_KEY_ADMIN, ANTHROPIC_KEY_SHAPE, Settings, anthropic_key_problem
 from stowly.contract.api import AI_DAILY_MAX, AiCheck, AiConfig
 from stowly.secretstore import ANTHROPIC_KEY, SecretStore
 
@@ -228,30 +228,6 @@ def test_what_the_contract_refuses_is_422(client, device, key):
     assert "g" * 20 not in response.text
 
 
-def test_the_environment_goes_first(settings, fake, ticker):
-    env = dataclasses.replace(settings, anthropic_api_key=KEY)
-    with TestClient(create_app(env, ai_transport=httpx2.MockTransport(fake), ai_clock=ticker)) as client:
-        device = Device(client, "Handy")
-        result = get(client, device)
-        assert result == {**EMPTY, "source": "env", "key_set": True, "configured": True}
-        for body in ({"key": OTHER_KEY}, {"key": None}, {"key": OTHER_KEY, "model": "claude-haiku-5-5"}):
-            response = patch(client, device, **body)
-            assert response.status_code == 409, body
-            assert response.json()["error"]["message"] == aiconfig.KEY_FROM_ENVIRONMENT
-            assert response.headers["cache-control"] == "no-store"
-        assert get(client, device) == result  # nichts halb geändert
-        assert (
-            saved(client, device, model="claude-haiku-5-5")["model"] == "claude-haiku-5-5"
-        )  # das Modell schon
-        ticker.value += hacheck.GAP_S
-        refused = client.post(CHECK, json={"key": OTHER_KEY}, headers=device.headers)
-        assert (refused.status_code, refused.json()["error"]["message"]) == (409, aiconfig.CHECK_ENVIRONMENT)
-        assert checked(client, device, ticker)["state"] == "ok"
-        (request,) = fake.requests
-        assert request.headers["authorization"] == f"Bearer {KEY}"
-        assert request.url.path == "/v1/models/claude-haiku-5-5"
-
-
 def test_a_key_missing_after_a_restore_is_named(client, device, settings, ticker):
     saved(client, device, key=KEY)
     SecretStore(settings.secrets_dir).delete(ANTHROPIC_KEY)  # Zurückspielen oder Umzug
@@ -273,7 +249,6 @@ def test_a_key_missing_after_a_restore_is_named(client, device, settings, ticker
 
 
 def test_a_secrets_folder_that_cannot_be_written_is_named(settings, fake):
-    settings.data_dir.mkdir(parents=True)
     settings.secrets_dir.write_text("kein Ordner", encoding="utf-8")
     with TestClient(create_app(settings, ai_transport=httpx2.MockTransport(fake))) as client:
         device = Device(client, "Handy")
@@ -418,12 +393,11 @@ def test_the_start_names_source_and_model_never_the_key(settings, fake, caplog):
         pass
     assert f"KI-Vorschläge: {aiconfig.KEY_LOST}" in caplog.messages
     caplog.clear()
-    env = dataclasses.replace(
-        settings, anthropic_api_key=KEY, dev=True, anthropic_base_url="http://127.0.0.1:4010"
-    )
-    with TestClient(create_app(env, ai_transport=httpx2.MockTransport(fake))):
+    saved_key = dataclasses.replace(settings, dev=True, anthropic_base_url="http://127.0.0.1:4010")
+    SecretStore(settings.secrets_dir).put(ANTHROPIC_KEY, {"key": KEY, "set_at": "2026-11-17T09:00:00.000Z"})
+    with TestClient(create_app(saved_key, ai_transport=httpx2.MockTransport(fake))):
         pass
-    assert "KI-Vorschläge mit claude-sonnet-5-5, Schlüssel aus der Umgebung." in caplog.messages
+    assert "KI-Vorschläge mit claude-sonnet-5-5, Schlüssel aus der App." in caplog.messages
     assert any("http://127.0.0.1:4010" in message for message in caplog.messages)
     assert KEY not in caplog.text
 
@@ -431,28 +405,30 @@ def test_the_start_names_source_and_model_never_the_key(settings, fake, caplog):
 # --- Umgebung ----------------------------------------------------------------------------------
 
 
-def test_the_key_from_the_environment_is_checked_like_the_one_from_the_app():
-    settings = Settings.from_env({"STOWLY_ANTHROPIC_API_KEY": f"  {KEY}  "})
-    assert settings.anthropic_api_key == KEY and KEY not in repr(settings)
-    assert Settings.from_env({"STOWLY_ANTHROPIC_API_KEY": "  "}).anthropic_api_key is None
+def test_a_key_in_the_environment_ends_the_start_and_names_the_place(monkeypatch, capsys, tmp_path):
+    """Den Schlüssel gibt es nur in der App: Ein Wert in der Umgebung, ob gültig oder nicht, beendet den Start
+    mit Exit-Code 2 und nennt die Einstellungen, nie den Wert."""
+    for key in (KEY, "sk-ant-admin01-geheimnis"):
+        monkeypatch.setenv("STOWLY_ANTHROPIC_API_KEY", key)
+        assert main(["--data-dir", str(tmp_path / "daten")]) == 2
+        error = capsys.readouterr().err
+        assert "Konfigurationsfehler: STOWLY_ANTHROPIC_API_KEY gibt es nicht mehr." in error
+        assert "„KI-Vorschläge“" in error
+        assert key not in error and "geheimnis" not in error
+        assert not (tmp_path / "daten").exists()
+
+
+def test_the_shape_of_a_key():
+    """Die Prüfung des Schlüssels aus der App (``config.anthropic_key_problem``), nie mit seinem Wert."""
+    assert anthropic_key_problem(KEY) is None
     for key, message in (
         ("sk-ant-admin01-geheim", ANTHROPIC_KEY_ADMIN),
         ("geheim-ohne-anfang", ANTHROPIC_KEY_SHAPE),
         ("sk-ant-api03-geheim mit leer", ANTHROPIC_KEY_SHAPE),
         ("sk-ant-api03-" + "g" * 300, ANTHROPIC_KEY_SHAPE),
     ):
-        with pytest.raises(ValueError) as error:
-            Settings.from_env({"STOWLY_ANTHROPIC_API_KEY": key})
-        assert str(error.value) == f"STOWLY_ANTHROPIC_API_KEY: {message}"
-        assert "geheim" not in str(error.value)
-
-
-def test_a_wrong_key_in_the_environment_ends_the_start(monkeypatch, capsys, tmp_path):
-    monkeypatch.setenv("STOWLY_ANTHROPIC_API_KEY", "sk-ant-admin01-geheimnis")
-    assert main(["--data-dir", str(tmp_path / "daten")]) == 2
-    error = capsys.readouterr().err
-    assert "Konfigurationsfehler: STOWLY_ANTHROPIC_API_KEY" in error and "geheimnis" not in error
-    assert not (tmp_path / "daten").exists()
+        assert anthropic_key_problem(key) == message
+        assert "geheim" not in message
 
 
 def test_the_base_url_is_only_for_development():

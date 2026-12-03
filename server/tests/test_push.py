@@ -7,7 +7,6 @@ Test, indem er die Signatur mit dem öffentlichen Schlüssel nachrechnet.
 
 import asyncio
 import base64
-import dataclasses
 import hashlib
 import hmac
 import json
@@ -23,7 +22,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from fastapi.testclient import TestClient
-from support import Device
+from support import Device, store_server_config
 
 from stowly import db, push
 from stowly.app import create_app
@@ -217,7 +216,9 @@ class Browser:
 
 @pytest.fixture
 def push_settings(settings) -> Settings:
-    return dataclasses.replace(settings, push_contact=CONTACT)
+    """Ein Server mit dem Kontakt für die Push-Dienste aus der App."""
+    store_server_config(settings, push_contact=CONTACT)
+    return settings
 
 
 @pytest.fixture

@@ -1,13 +1,13 @@
 /**
  * Die Einrichtung gegen den echten Server (docs/sync-protokoll.md 5, 11.6 bis 11.8): das erste
- * Passwort ohne STOWLY_PASSWORD, Passwort ändern, Einstellungen des Servers und das Koppeln eines
- * Pi, den ein Gerät ohne Anmeldung spielt. Jeder Test startet seinen eigenen Server.
+ * Passwort, das Passwort des Entwicklungsmodus, Passwort ändern, Einstellungen des Servers und das
+ * Koppeln eines Pi, den ein Gerät ohne Anmeldung spielt. Jeder Test startet seinen eigenen Server.
  */
 import { afterEach, expect, it } from "vitest";
 
 import { ENDPOINTS, type ErrorBody, type ServerConfig } from "@/contract";
 
-import { disposeDevices, expectCoreError, newDevice, signedIn, value } from "./support/device";
+import { disposeDevices, expectCoreError, newDevice, PASSWORD, signedIn, value } from "./support/device";
 import { makeCsr } from "./support/pi";
 import { RawClient } from "./support/raw";
 import { freePort, startServer, type ServerHandle } from "./support/server";
@@ -32,7 +32,7 @@ const SECOND = "das zweite Haushalts-Passwort";
 /** Das Repository der Releases; es steht fest im Server (config.UPDATE_REPO). */
 const RELEASES = "xBitwinSDKx/stowly";
 
-it("setzt ohne STOWLY_PASSWORD das erste Passwort; ein zweiter Versuch gibt conflict", async () => {
+it("setzt das erste Passwort; ein zweiter Versuch gibt conflict", async () => {
   const { url } = await server({ dev: false });
   const kitchen = await newDevice(url, "Küche");
   // Die Prüfung des Servers läuft auch abgemeldet.
@@ -94,20 +94,31 @@ it("ändert das Passwort; ein falsches bisheriges meldet nicht ab, und andere Ge
   await hall.sync();
 });
 
-it("lässt ein Passwort aus STOWLY_PASSWORD nur dort ändern", async () => {
-  const { url } = await server({ dev: false, env: { STOWLY_PASSWORD: FIRST } });
-  const kitchen = await newDevice(url, "Küche");
-  await kitchen.login(FIRST);
-  expect((await kitchen.core.setup.load()).password_source).toBe("env");
-  await expectCoreError(kitchen.core.session.changePassword(FIRST, SECOND), "conflict");
+it("legt mit --dev das Passwort „stowly“ als Hash an; die App ändert es, und ein Neustart setzt es nicht zurück", async () => {
+  const handle = await server();
+  const { url } = handle;
+  // Schon beim ersten Start eingerichtet: Ein erstes Passwort aus der App gibt es hier nicht.
+  expect(((await (await fetch(`${url}/api/health`)).json()) as { configured: boolean }).configured).toBe(true);
+  const kitchen = await signedIn(url, "Küche");
+  expect((await kitchen.core.setup.load()).password_source).toBe("app");
   await expectCoreError(kitchen.core.session.createPassword(SECOND, "Küche"), "invalid");
   const other = await newDevice(url, "Flur");
   await expectCoreError(other.core.session.createPassword(SECOND, "Flur"), "conflict");
+
+  await kitchen.core.session.changePassword(PASSWORD, SECOND);
+  await handle.stop();
+  await handle.start();
+  // `--dev` legt nur an, was fehlt: Das geänderte Passwort gilt weiter, „stowly“ nicht mehr.
+  await expectCoreError(other.login(PASSWORD), "invalid_password");
+  await other.login(SECOND);
+  // Wer angemeldet war, bleibt es.
+  await kitchen.sync();
 });
 
-it("ändert Kontakt und Schalter über PATCH /api/server-config; was aus der Umgebung kommt, nur dort", async () => {
-  // Ohne STOWLY_UPDATE_REPO und mit ausgeschaltetem Schalter fragt der Server GitHub nie.
-  const { url } = await server();
+it("ändert Kontakt und Schalter über PATCH /api/server-config; beides gilt nach einem Neustart und bleibt änderbar", async () => {
+  // Mit ausgeschaltetem Schalter fragt der Server GitHub nie.
+  const handle = await server();
+  const { url } = handle;
   const raw = await RawClient.login(url);
   const before = (await (await raw.request("GET", ENDPOINTS.get_server_config.path)).json()) as ServerConfig;
   expect(before.push.contact).toBeNull();
@@ -132,11 +143,14 @@ it("ändert Kontakt und Schalter über PATCH /api/server-config; was aus der Umg
   await device.core.serverConfig.update({ push_contact: null });
   expect((await device.core.integrations.load()).push.configured).toBe(false);
 
-  // Aus der Umgebung: nur zu sehen.
-  const fixed = await server({ env: { STOWLY_PUSH_CONTACT: "mailto:haushalt@example.org" } });
-  const other = await signedIn(fixed.url, "Flur");
-  expect((await other.core.serverConfig.load()).push).toEqual({ contact: "mailto:haushalt@example.org", source: "env" });
-  await expectCoreError(other.core.serverConfig.update({ push_contact: "anders@example.org" }), "conflict");
+  // Was die App einträgt, steht in der Datenbank: Nach einem Neustart gilt es weiter und lässt sich ändern.
+  await device.core.serverConfig.update({ push_contact: "haushalt@example.org" });
+  await handle.stop();
+  await handle.start();
+  const other = await signedIn(url, "Flur");
+  expect(await other.core.serverConfig.load()).toMatchObject({ push: { contact: "mailto:haushalt@example.org", source: "app" }, update: { enabled: false, source: "app" } });
+  expect((await other.core.integrations.load()).push.configured).toBe(true);
+  expect((await other.core.serverConfig.update({ push_contact: "anders@example.org" })).push).toEqual({ contact: "mailto:anders@example.org", source: "app" });
   // Den Schalter für Updates hat jeder Server, mit dem Repository der Releases: Er gehört der App.
   expect((await other.core.serverConfig.update({ update_enabled: false })).update).toMatchObject({ enabled: false, repo: RELEASES, source: "app", available: true });
 });

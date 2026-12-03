@@ -6,6 +6,7 @@ schickt Befehle mit ``at`` und ``sent_at`` seiner eigenen Uhr und merkt sich ``c
 """
 
 import asyncio
+import dataclasses
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -16,12 +17,84 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
-from stowly import serverconfig
+from stowly import auth, db, haconfig, serverconfig
 from stowly.config import Settings
 from stowly.contract import PROTOCOL_VERSION, ids
 from stowly.contract.timeutil import format_timestamp
+from stowly.secretstore import HA_SENSOR_TOKEN, HA_TOKEN, SecretStore
 
 TEST_PASSWORD = "test-passwort"
+
+
+def store_password(settings: Settings, password: str = TEST_PASSWORD) -> None:
+    """Legt die Datenbank an, falls es sie nicht gibt, und speichert ``password`` als Hash, ohne Ereignis: So
+    hat der Haushalt sein Passwort schon, bevor der Server startet, wie nach der Einrichtung in der App."""
+    db.initialise(settings.database_path)
+    con = db.connect(settings.database_path)
+    try:
+        with db.transaction(con):
+            con.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (auth.PASSWORD_HASH, auth.hash_password(password)),
+            )
+    finally:
+        con.close()
+
+
+def store_server_config(settings: Settings, **values: Any) -> None:
+    """Trägt Einstellungen des Servers ein, wie die App sie setzt (etwa ``push_contact``, ``update_enabled``,
+    ``backup_time``), ohne Ereignis; ``None`` entfernt einen Schlüssel, ``backup_recipients`` ist eine Liste
+    öffentlicher Schlüssel. Legt die Datenbank an, falls es sie nicht gibt. Der Server liest die Werte bei
+    jedem Einsatz, auch während er läuft."""
+    stamp = "2026-11-14T00:00:00.000Z"
+    db.initialise(settings.database_path)
+    con = db.connect(settings.database_path)
+    try:
+        with db.transaction(con):
+            for key, value in values.items():
+                if value is None:
+                    serverconfig.delete(con, key)
+                    continue
+                if key == serverconfig.BACKUP_RECIPIENTS:
+                    value = [{"key": recipient, "added_at": stamp} for recipient in value]
+                serverconfig.put(con, key, value, now=stamp, by=None)
+    finally:
+        con.close()
+
+
+def store_ha(
+    settings: Settings,
+    *,
+    url: str | None = None,
+    token: str | None = None,
+    entity: str | None = None,
+    sensor: str | None = None,
+) -> None:
+    """Richtet Home Assistant ein, wie die App es tut (stowly/haconfig.py), ohne Ereignis: Adresse und
+    To-do-Liste in ``server_config``, der Token von HA an die Adresse gebunden und der Sensor-Token im Speicher
+    außerhalb der Datenbank, je mit seinem Merker. Was ``None`` ist, bleibt, wie es ist."""
+    stamp = "2026-11-14T00:00:00.000Z"
+    store = SecretStore(settings.secrets_dir)
+    values: dict[str, Any] = {}
+    if url is not None:
+        values[haconfig.URL] = url
+    if entity is not None:
+        values[haconfig.ENTITY] = entity
+    if token is not None:
+        store.put(HA_TOKEN, {"token": token, "url": url, "set_at": stamp})
+        values[haconfig.TOKEN_SET_AT] = stamp
+    if sensor is not None:
+        store.put(HA_SENSOR_TOKEN, {"token": sensor, "set_at": stamp})
+        values[haconfig.SENSOR_SET_AT] = stamp
+    store_server_config(settings, **values)
+
+
+def without_password(settings: Settings) -> Settings:
+    """Dieselben Einstellungen mit einem eigenen, leeren Datenordner: ein Server ohne Passwort, offen für das
+    erste (``POST /api/setup/password``)."""
+    return dataclasses.replace(settings, data_dir=settings.data_dir.parent / "ohne-passwort")
+
 
 # Exit-Code von ``launch(..., quick=True)``: ``main`` endet, sobald feststeht, womit Stowly liefe, noch vor dem
 # Datenordner (conftest.py).

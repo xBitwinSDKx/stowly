@@ -9,11 +9,10 @@
  * nimmt der Test aus `updated_at` der Antwort, in der Zeitzone des Servers; die wörtlichen
  * Erwartungen gelten nur, solange es der Tag ist, für den er die Daten angelegt hat.
  *
- * Dazu die Tokens: Ein Geräte-Token gilt hier nicht, der Sensor-Token nirgends sonst, und ohne
- * STOWLY_HA_SUMMARY_TOKEN antwortet der Endpunkt jedem mit 503.
+ * Dazu die Tokens: Den Sensor-Token erzeugt die App (Einstellungen, „Home Assistant und Bring!“,
+ * „Sensor-Token erzeugen“). Ein Geräte-Token gilt hier nicht, der Sensor-Token nirgends sonst, und ohne
+ * Sensor-Token antwortet der Endpunkt jedem mit 503.
  */
-import { randomBytes } from "node:crypto";
-
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -45,8 +44,6 @@ import { sleep, startServer, type ServerHandle } from "./support/server";
 
 /** Zeitzone des Servers: Sein „heute" beginnt neun Stunden nach dem in UTC. */
 const TIMEZONE = "America/Los_Angeles";
-/** Der Token des Sensors, für jeden Lauf neu (mindestens 32 Zeichen). */
-const TOKEN = randomBytes(32).toString("hex");
 
 /** Höchstens so viele Einträge je Liste, so viele Zeichen je Eintrag, so viele im Satz (Vertrag). */
 const LIST_MAX = HA_SUMMARY_LIST_MAX;
@@ -54,9 +51,14 @@ const ENTRY_MAX = HA_SUMMARY_ENTRY_MAX;
 const MESSAGE_MAX = HA_SUMMARY_MESSAGE_MAX;
 
 let server: ServerHandle;
+/** Der Token des Sensors, in der App erzeugt (64 Hex-Zeichen); für jeden Lauf neu. */
+let sensorToken = "";
 
 beforeAll(async () => {
-  server = await startServer({ env: { STOWLY_HA_SUMMARY_TOKEN: TOKEN, STOWLY_TIMEZONE: TIMEZONE } });
+  server = await startServer({ env: { STOWLY_TIMEZONE: TIMEZONE } });
+  const setup = await signedIn(server.url, "Einrichtung");
+  sensorToken = await setup.core.haConfig.createSensorToken();
+  await disposeDevices();
 });
 
 afterAll(async () => {
@@ -65,7 +67,7 @@ afterAll(async () => {
 
 afterEach(disposeDevices);
 
-async function sensor(base: string = server.url, token: string | null = TOKEN): Promise<Response> {
+async function sensor(base: string = server.url, token: string | null = sensorToken): Promise<Response> {
   return fetch(`${base}/api/ha/summary`, { headers: token === null ? {} : { authorization: `Bearer ${token}` } });
 }
 
@@ -293,13 +295,13 @@ describe("Sensor", () => {
     expect(((await anonymous.json()) as ErrorBody).error.code).toBe("unauthorized");
     // Ein Geräte-Token gilt hier nicht, ein fast richtiger Sensor-Token auch nicht.
     expect((await sensor(server.url, raw.token)).status).toBe(401);
-    expect((await sensor(server.url, `${TOKEN}0`)).status).toBe(401);
-    expect((await sensor(server.url, TOKEN.slice(0, -1))).status).toBe(401);
-    expect((await sensor(server.url, TOKEN)).status).toBe(200);
+    expect((await sensor(server.url, `${sensorToken}0`)).status).toBe(401);
+    expect((await sensor(server.url, sensorToken.slice(0, -1))).status).toBe(401);
+    expect((await sensor(server.url, sensorToken)).status).toBe(200);
 
     // Anderswo ist der Sensor-Token ein unbekanntes Geräte-Token.
     const elsewhere = async (method: string, path: string) =>
-      (await fetch(`${server.url}${path}`, { method, headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: method === "GET" ? undefined : "{}" })).status;
+      (await fetch(`${server.url}${path}`, { method, headers: { authorization: `Bearer ${sensorToken}`, "content-type": "application/json" }, body: method === "GET" ? undefined : "{}" })).status;
     expect(await elsewhere("GET", "/api/integrations")).toBe(401);
     expect(await elsewhere("GET", "/api/stats")).toBe(401);
     expect(await elsewhere("GET", "/api/devices")).toBe(401);
@@ -314,14 +316,14 @@ describe("Sensor", () => {
     const kitchen = await signedIn(server.url, "Küche");
     const status = await kitchen.core.integrations.load();
     expect(status.ha).toMatchObject({ sensor: true, configured: false, state: "off" });
-    expect(JSON.stringify(status)).not.toContain(TOKEN);
+    expect(JSON.stringify(status)).not.toContain(sensorToken);
   });
 
-  it("antwortet ohne STOWLY_HA_SUMMARY_TOKEN jedem mit 503", async () => {
+  it("antwortet ohne Sensor-Token jedem mit 503", async () => {
     const plain = await startServer();
     try {
       const raw = await RawClient.login(plain.url);
-      for (const token of [null, TOKEN, raw.token]) {
+      for (const token of [null, sensorToken, raw.token]) {
         const response = await sensor(plain.url, token);
         expect(response.status).toBe(503);
         expect(((await response.json()) as ErrorBody).error.code).toBe("not_configured");

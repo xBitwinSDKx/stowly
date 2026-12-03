@@ -3,11 +3,13 @@
 Im Image ohne jedes Argument: Wo Stowly lauscht und seine Dateien findet, steht im Code (``config.py``), und
 aus der Umgebung kommen nur die Namen in ``config.ENVIRONMENT``. Die Argumente verlegen den Ort für
 Entwicklung und Tests (``--dev``, ``--host``, ``--port``, ``--https-port``, ``--data-dir``, ``--web-dir``,
-``--off-url``, ``--anthropic-url``); ``--new-dataset`` und ``--check`` erledigen eine Aufgabe und enden.
+``--off-url``, ``--anthropic-url``); ``--new-dataset``, ``--check`` und ``--set-password`` erledigen eine
+Aufgabe und enden.
 
 Exit-Codes: 2 bei einem Konfigurationsfehler (ein Wert oder Argument taugt nicht, oder am Container steht
-noch eine Variable aus ``config.REFUSED``), 3, wenn der Installation etwas fehlt (``incomplete``) oder der
-Start scheiterte.
+noch eine Variable aus ``config.REFUSED``) und wenn ``--set-password`` unter einem anderen Benutzer läuft
+als dem Besitzer der Datenbank, 3, wenn der Installation etwas fehlt (``incomplete``) oder der Start
+scheiterte, 1, wenn ``--new-dataset`` oder ``--set-password`` nichts ändern konnte.
 
 Zwei Listener in einer Ereignisschleife, dieselbe App (docs/integrationen.md, 11.4): HTTP und, wo der Ort
 einen Port dafür nennt, HTTPS mit der eigenen CA. Der Lebenszyklus der App umschließt beide: Die Dienste
@@ -22,10 +24,12 @@ der Prozess mit ``os.execv`` selbst (unter Windows startet er im selben Prozess 
 import argparse
 import asyncio
 import contextlib
+import getpass
 import logging
 import os
 import signal
 import socket
+import sqlite3
 import ssl
 import sys
 import threading
@@ -37,13 +41,18 @@ import uvicorn
 from fastapi import FastAPI
 from uvicorn.server import HANDLED_SIGNALS
 
-from stowly import __version__, config, db, pi_bundle, rescue, restore
+from stowly import __version__, auth, config, db, pi_bundle, rescue, restore
 from stowly.app import create_app, prepare_database, release_waiting
 from stowly.config import DEV_PASSWORD, INSTALLED, Settings
+from stowly.contract.limits import LIMITS
 from stowly.tls import CaUnavailable, TlsManager
 
+# Exit-Code, wenn eine Aufgabe (--new-dataset, --set-password) nichts ändern konnte: keine Datenbank, eine
+# Eingabe, die nicht taugt, oder ein Abbruch.
+TASK_FAILURE = 1
 # Exit-Code bei einem Konfigurationsfehler: Ein Wert aus der Umgebung oder ein Argument taugt nicht, oder am
-# Container steht noch eine Variable, die es nicht mehr gibt (config.REFUSED).
+# Container steht noch eine Variable, die es nicht mehr gibt (config.REFUSED). Ebenso, wenn --set-password
+# unter einem anderen Benutzer läuft als dem Besitzer der Datenbank.
 CONFIG_FAILURE = 2
 # Exit-Code, wenn der Installation etwas fehlt (``incomplete``) oder der Server nicht starten konnte (wie bei
 # uvicorn.run, etwa Port belegt); ebenso, wenn sich der Prozess nach einem Zurückspielen nicht ersetzen ließ:
@@ -261,7 +270,7 @@ def renew_dataset(settings: Settings) -> int:
     """``--new-dataset``: neue Kennung des Datenbestands, damit alle Geräte neu abziehen."""
     if not settings.database_path.is_file():
         print(f"Die Datenbank {settings.database_path} gibt es nicht.", file=sys.stderr)
-        return 1
+        return TASK_FAILURE
     prepare_database(settings)
     con = db.connect(settings.database_path)
     try:
@@ -270,6 +279,87 @@ def renew_dataset(settings: Settings) -> int:
         con.close()
     print(f"Neue Kennung des Datenbestands: {dataset_id}")
     print("Alle Geräte holen den Bestand beim nächsten Abgleich vollständig neu.")
+    return 0
+
+
+# --set-password: die Fragen, der Erfolg und der Aufruf als Besitzer der Datenbank. Das Passwort selbst
+# steht in keiner Ausgabe.
+ASK_PASSWORD = "Neues Haushalts-Passwort: "
+ASK_AGAIN = "Noch einmal zur Bestätigung: "
+PASSWORD_SET = (
+    "Das Haushalts-Passwort ist neu gesetzt. Es gilt ab der nächsten Anmeldung, ohne Neustart; angemeldete "
+    "Geräte bleiben angemeldet."
+)
+SET_PASSWORD_COMMAND = "docker exec -it -u stowly <Container> python -m stowly --set-password"
+
+
+def _owner_problem(path: Path) -> str | None:
+    """Läuft dieser Aufruf unter einem anderen Benutzer, als dem die Datenbank gehört (etwa als root)? Dann
+    entstünden Dateien neben ihr, die der Server nicht schreiben kann. Unter Windows gibt es keine Nummer
+    des Benutzers und nichts zu prüfen."""
+    effective_uid = getattr(os, "geteuid", None)
+    if effective_uid is None:
+        return None
+    uid, owner = effective_uid(), path.stat().st_uid
+    if uid == owner:
+        return None
+    return (
+        f"Die Datenbank gehört dem Benutzer mit der Nummer {owner}, dieser Aufruf läuft als {uid}; so "
+        "entstünden Dateien, die Stowly nicht schreiben kann. Nichts geändert. Bitte als Benutzer stowly "
+        f"aufrufen: {SET_PASSWORD_COMMAND}"
+    )
+
+
+def _password_problem(password: str) -> str | None:
+    """Was gegen ein neues Passwort spricht, nach denselben Regeln wie in der App; ``None``, wenn nichts."""
+    if not password:
+        return "Kein Passwort eingegeben; nichts geändert."
+    if len(password) < LIMITS["password_min"]:
+        return f"Das Passwort ist zu kurz, mindestens {LIMITS['password_min']} Zeichen; nichts geändert."
+    if len(password) > LIMITS["password"]:
+        return f"Das Passwort ist zu lang, höchstens {LIMITS['password']} Zeichen; nichts geändert."
+    return None
+
+
+def set_password(settings: Settings, ask: Callable[[str], str] | None = None) -> int:
+    """``--set-password``: setzt das Haushalts-Passwort neu, etwa wenn es vergessen ist.
+
+    Fragt zweimal ohne Anzeige (``getpass``) und speichert nur den Hash (``auth.set_password``). Braucht nur
+    den Datenordner, keinen laufenden Server: Ein laufender prüft die nächste Anmeldung gegen den neuen
+    Hash, und angemeldete Geräte bleiben angemeldet. Legt nichts an: Ohne Datenbank endet der Befehl.
+
+    Exit-Code 0 nach dem Setzen, 2 unter einem anderen Benutzer als dem Besitzer der Datenbank, sonst 1
+    (keine Datenbank, eine Eingabe, die nicht taugt, ein Abbruch).
+    """
+    ask = ask or getpass.getpass
+    path = settings.database_path
+    if not path.is_file():
+        _say(f"Die Datenbank {path} gibt es nicht; nichts geändert. Das erste Passwort vergibt die App.")
+        return TASK_FAILURE
+    problem = _owner_problem(path)
+    if problem is not None:
+        _say(problem)
+        return CONFIG_FAILURE
+    try:
+        password = ask(ASK_PASSWORD)
+        problem = _password_problem(password)
+        if problem is None and ask(ASK_AGAIN) != password:
+            problem = "Die beiden Eingaben sind verschieden; nichts geändert."
+    except (EOFError, KeyboardInterrupt):
+        problem = "Abgebrochen; nichts geändert."
+    if problem is not None:
+        _say(problem)
+        return TASK_FAILURE
+    try:
+        con = db.connect(path)
+        try:
+            auth.set_password(con, password)
+        finally:
+            con.close()
+    except sqlite3.Error as exc:
+        _say(f"Das Passwort ließ sich nicht speichern ({exc}); nichts geändert.")
+        return TASK_FAILURE
+    print(PASSWORD_SET)
     return 0
 
 
@@ -321,7 +411,10 @@ def _arguments() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dev",
         action="store_true",
-        help=f"Entwicklungsmodus: Passwort '{DEV_PASSWORD}', API-Dokumentation unter /api/docs",
+        help=(
+            f"Entwicklungsmodus: API-Dokumentation unter /api/docs; ohne Passwort legt der Start '{DEV_PASSWORD}' "
+            "an"
+        ),
     )
     parser.add_argument(
         "--host",
@@ -366,7 +459,8 @@ def _arguments() -> argparse.ArgumentParser:
         metavar="URL",
         help="Nur mit --dev: ein Ersatz für die Anthropic-API auf diesem Rechner, http://127.0.0.1:<port>",
     )
-    parser.add_argument(
+    task = parser.add_mutually_exclusive_group()
+    task.add_argument(
         "--new-dataset",
         action="store_true",
         help=(
@@ -375,13 +469,22 @@ def _arguments() -> argparse.ArgumentParser:
             "Sicherung der App stammt: Erst dann holen alle Geräte den Bestand vollständig neu."
         ),
     )
-    parser.add_argument(
+    task.add_argument(
         "--check",
         action="store_true",
         help=(
             "Prüft nur, ob die Installation vollständig ist (die gebaute Web-App und das Paket für den "
             "Raspberry Pi), und endet mit Exit-Code 0, sonst 3. Startet nichts und braucht keinen "
             "Datenordner."
+        ),
+    )
+    task.add_argument(
+        "--set-password",
+        action="store_true",
+        help=(
+            "Setzt ein neues Haushalts-Passwort, etwa ein vergessenes, und endet: fragt es zweimal ab, ohne "
+            "es anzuzeigen, und speichert nur den Hash. Im Container als Benutzer stowly aufrufen. Ein "
+            "laufender Server braucht keinen Neustart; angemeldete Geräte bleiben angemeldet."
         ),
     )
     parser.add_argument("--version", action="version", version=f"stowly {__version__}")
@@ -416,7 +519,8 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as exc:
         errors.append(f"{config.CONFIG_ERROR}{exc}")
-    if not args.new_dataset:
+    # Die Aufgaben sprechen mit jemandem im Terminal: Hinweise für das Log des Containers lassen sie weg.
+    if not (args.new_dataset or args.set_password):
         for line in found.notes:
             _say(line)
     for line in errors:
@@ -426,6 +530,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.new_dataset:
         return renew_dataset(settings)
+    if args.set_password:
+        return set_password(settings)
 
     source = config._in_source_checkout()
     if not source:

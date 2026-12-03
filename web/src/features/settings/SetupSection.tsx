@@ -29,7 +29,7 @@ export function setupProgressText(finishedAt: string | null, done: number, total
 /**
  * „Einrichtung und Zugang": Stand des Assistenten mit „Öffnen", das Zertifikat für weitere Geräte,
  * das Haushalts-Passwort (`PasswordDialog`) und der Kontakt für die Push-Dienste. Braucht den
- * Server; was aus der Umgebung kommt, ist hier nur zu sehen.
+ * Server.
  */
 export function SetupSection({ serverConfig }: { serverConfig: LoadedResource<ServerConfig> }) {
   const core = useCore();
@@ -75,23 +75,10 @@ export function SetupSection({ serverConfig }: { serverConfig: LoadedResource<Se
         <ListRow label="Weitere Geräte" hint="Jedes weitere Gerät braucht das Zertifikat von Stowly einmal; die Anleitung je Gerät steht in der Einrichtung.">
           <ButtonLink to={setupPath("https")}>Anleitung</ButtonLink>
         </ListRow>
-        <ListRow
-          label="Haushalts-Passwort"
-          hint={
-            status?.password_source === "env"
-              ? "Kommt aus der Umgebung (STOWLY_PASSWORD)."
-              : "Damit melden sich neue Geräte an. Ändern meldet kein Gerät ab."
-          }
-        >
-          {status === null ? (
-            loading("Stand wird geladen")
-          ) : status.password_source === "env" ? (
-            <span className={styles.value}>nur dort änderbar</span>
-          ) : (
-            <Button icon={<KeyIcon />} onClick={() => setChanging(true)}>
-              Passwort ändern
-            </Button>
-          )}
+        <ListRow label="Haushalts-Passwort" hint="Damit melden sich neue Geräte an. Ändern meldet kein Gerät ab.">
+          <Button icon={<KeyIcon />} onClick={() => setChanging(true)}>
+            Passwort ändern
+          </Button>
         </ListRow>
         <ListRow label="Kontakt für Push" hint="Die Push-Dienste von Apple, Google und Mozilla verlangen eine Kontakt-Adresse; ohne sie gibt es keine Benachrichtigungen." stacked>
           {config ? <PushContactForm config={config} onSaved={serverConfig.set} /> : loading("Kontakt wird geladen")}

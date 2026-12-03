@@ -36,6 +36,31 @@
   font-size: var(--text-sm);
 }
 
+/* „Passwort vergessen?": unter „Anmelden", aufklappbar */
+.forgot {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.forgot > summary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--touch-target);
+  color: var(--color-accent);
+  font-weight: var(--weight-medium);
+  cursor: pointer;
+  list-style: none;
+}
+
+.forgot > summary::-webkit-details-marker {
+  display: none;
+}
+
+.forgot code {
+  overflow-wrap: anywhere;
+}
+
 .foot {
   display: flex;
   align-items: flex-start;

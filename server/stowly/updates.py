@@ -1,17 +1,17 @@
 """Updates über GitHub (docs/integrationen.md, Abschnitt 10).
 
 Der Server fragt GitHub nach dem neuesten Release, meldet eine neue Version einmal per Push und legt
-auf Wunsch eine Anforderung für den Updater auf dem Rechner ab (``updater/stowly-update.sh``). Docker
-bekommt er dabei nie in die Hand; er läuft weiter ohne Rechte.
+auf Wunsch eine Anforderung für den Updater-Container ab (``/data/update``). Docker bekommt er dabei nie
+in die Hand; er läuft weiter ohne Rechte.
 
 * **Abfrage** (10.2): ``GET https://api.github.com/repos/{repo}/releases/latest`` ohne Token, höchstens
   10 Sekunden. Eine eigene Schleife nach dem Muster von ``bring.BringSync``: eine asyncio-Aufgabe im
   ``lifespan`` der App, mit eingereichter Uhr (``off.Clock``) und Transport für Tests. Sie läuft immer
-  und schläft, solange Updates aus sind. Das wirksame Repository (``STOWLY_UPDATE_REPO``, sonst der
-  Schalter in der App, ``serverconfig.update_repo``) liest sie vor jeder Abfrage; ``reconfigure`` weckt
-  sie nach dem Umschalten. Die erste Abfrage kommt eine Minute nach dem Start bzw. dem Einschalten,
-  jede weitere sechs Stunden nach der letzten, ob gelungen oder nicht. Dazu auf Knopfdruck
-  (``check_now``), höchstens einmal je Minute für den ganzen Server; ein Knopfdruck beginnt den Takt neu.
+  und schläft, solange Updates aus sind. Den Schalter in der App (``serverconfig.update_repo``) liest sie
+  vor jeder Abfrage; ``reconfigure`` weckt sie nach dem Umschalten. Die erste Abfrage kommt eine Minute
+  nach dem Start bzw. dem Einschalten, jede weitere sechs Stunden nach der letzten, ob gelungen oder
+  nicht. Dazu auf Knopfdruck (``check_now``), höchstens einmal je Minute für den ganzen Server; ein
+  Knopfdruck beginnt den Takt neu.
 * **Gespeichert** in ``job_runs`` (Aufgabe ``update_check``): So übersteht das Ergebnis einen Neustart.
   Nach einem Fehler bleiben die bisherigen Angaben zum neuesten Release stehen.
 * **Push** einmal je Version, wenn das neueste Release neuer ist als dieser Server (``notified``), auch
@@ -454,8 +454,8 @@ def status(settings: Settings, con: sqlite3.Connection, now: datetime) -> dict[s
     seen = parse_time((files.updater or {}).get("seen_at"))
     ready = seen is not None and now - seen <= READY_WITHIN
     checked_at = run.last_at if run.last_at is not None and is_timestamp(run.last_at) else None
-    # Die wirksamen Werte: STOWLY_UPDATE_REPO, sonst der Schalter in der App (Abschnitt 12).
-    repo = serverconfig.update_repo(settings, con)
+    # Der Schalter in der App (Abschnitt 12).
+    repo = serverconfig.update_repo(con)
     return {
         "configured": repo is not None,
         "repo": repo,
@@ -514,7 +514,7 @@ def install(
     ``Refused`` mit 503 (Updates aus, Updater fehlt) oder 409 (schon angefordert, nicht die neueste
     Version, nicht neuer als dieser Server).
     """
-    if serverconfig.update_repo(settings, con) is None:
+    if serverconfig.update_repo(con) is None:
         raise Refused(503, ErrorCode.NOT_CONFIGURED, NOT_CONFIGURED)
     with _INSTALL_LOCK:
         current = status(settings, con, now)
@@ -623,7 +623,7 @@ class UpdateChecker:
         self._wake.set()
 
     def reconfigure(self) -> None:
-        """Der Schalter „Nach Updates suchen" hat sich geändert: Die Schleife liest ihn neu. Eingeschaltet
+        """Der Schalter „Nach neuen Versionen suchen“ hat sich geändert: Die Schleife liest ihn neu. Eingeschaltet
         kommt die erste Abfrage nach ``UPDATE_CHECK_FIRST_S``, ausgeschaltet keine mehr. Darf aus jedem
         Thread gerufen werden."""
         self._reconfigured = True
@@ -635,13 +635,11 @@ class UpdateChecker:
         await self._client.aclose()
 
     def repo(self) -> str | None:
-        """Das wirksame Repository (``serverconfig.update_repo``); ``None`` = Updates sind aus. Liest die
-        Datenbank, also in einem Thread aufrufen."""
-        if self.settings.update_repo is not None:
-            return self.settings.update_repo
+        """Das Repository der Releases, solange der Schalter in der App an ist (``serverconfig.update_repo``);
+        ``None`` = Updates sind aus. Liest die Datenbank, also in einem Thread aufrufen."""
         con = db.connect(self.settings.database_path)
         try:
-            return serverconfig.update_repo(self.settings, con)
+            return serverconfig.update_repo(con)
         finally:
             con.close()
 
@@ -776,7 +774,7 @@ class UpdateChecker:
     def _push_contact(self) -> str | None:
         con = db.connect(self.settings.database_path)
         try:
-            return serverconfig.push_contact(self.settings, con)
+            return serverconfig.push_contact(con)
         finally:
             con.close()
 

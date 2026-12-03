@@ -9,8 +9,8 @@
   selbst geschrieben auf ``cryptography`` und gegen das Beispiel aus RFC 8291, Anhang A, geprüft.
 * **Versand** (4.6, 4.7) über ``httpx2``: ohne Weiterleitungen, höchstens 10 Sekunden je Anfrage. Tests
   setzen einen Ersatz-Transport ein (``httpx2.MockTransport``) und gehen nie ins Netz.
-* **Absender** ist der wirksame Kontakt (``STOWLY_PUSH_CONTACT``, sonst aus der App; ``serverconfig``),
-  gelesen bei jeder Zustellung: Ein neuer Kontakt gilt ohne Neustart.
+* **Absender** ist der Kontakt aus der App (``serverconfig.push_contact``), gelesen bei jeder Zustellung:
+  Ein neuer Kontakt gilt ohne Neustart.
 
 Die Adresse eines Abos (``endpoint``) ist ein Schlüssel zu diesem Gerät: Ins Log kommt nur ihr Rechner.
 """
@@ -506,8 +506,8 @@ class TooSoon(Exception):
 class PushService:
     """Versand an die Push-Dienste. Ein Exemplar je laufender App (``lifespan``), auch ohne Kontakt.
 
-    Den wirksamen Kontakt (``serverconfig.push_contact``: Umgebung vor App) liest der Dienst bei jeder
-    Zustellung neu: Ein Kontakt aus der App gilt so ohne Neustart ab der nächsten Nachricht.
+    Den Kontakt aus der App (``serverconfig.push_contact``) liest der Dienst bei jeder Zustellung neu: Ein
+    neuer Kontakt gilt so ohne Neustart ab der nächsten Nachricht.
     ``transport`` und ``clock`` sind der Ersatz für Tests; im Betrieb bleiben sie ``None``.
     """
 
@@ -518,7 +518,6 @@ class PushService:
         transport: httpx2.AsyncBaseTransport | None = None,
         clock: Clock | None = None,
     ) -> None:
-        self._settings = settings
         self._path: Path = settings.database_path
         self._clock = clock or Clock()
         self._client = httpx2.AsyncClient(
@@ -546,7 +545,7 @@ class PushService:
                 stored = db.get_meta(con, VAPID_PRIVATE)
                 assert stored is not None
                 self._key = private_key_from(stored)
-            return serverconfig.push_contact(self._settings, con)
+            return serverconfig.push_contact(con)
         finally:
             con.close()
 

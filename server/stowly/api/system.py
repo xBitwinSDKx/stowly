@@ -14,15 +14,10 @@ router = APIRouter(tags=["system"])
 
 
 def _configured(settings: Settings) -> bool:
-    """Gibt es ein Passwort, aus der Umgebung oder als Hash aus der App (docs/sync-protokoll.md, 5)?
-
-    Die Datenbank öffnet das nur ohne Passwort aus der Umgebung: Der Healthcheck des Containers fragt oft.
-    """
-    if settings.password is not None:
-        return True
+    """Gibt es schon ein Haushalts-Passwort (docs/sync-protokoll.md, 5)?"""
     con = db.connect(settings.database_path)
     try:
-        return auth.has_password(settings, con)
+        return auth.has_password(con)
     finally:
         con.close()
 

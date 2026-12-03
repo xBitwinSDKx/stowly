@@ -56,27 +56,27 @@ Tests stellen die Uhr auf diese Zeitpunkte, ebenso auf einen Neustart nach einem
 
 ## 2. Zeit
 
-- **`STOWLY_TIMEZONE`**: Name einer IANA-Zeitzone, Vorgabe `Europe/Berlin`. Beim Start mit `zoneinfo.ZoneInfo` geladen; ein unbekannter Name ist ein Konfigurationsfehler (Exit-Code 2). Die Zeitzonendaten liefert das Paket `tzdata`, weil Windows und das schlanke Image keine eigenen mitbringen. Die Variable `TZ` des Containers spielt dafür keine Rolle.
+- **`STOWLY_TIMEZONE`**: Name einer IANA-Zeitzone, Vorgabe `Europe/Berlin`. Beim Start mit `zoneinfo.ZoneInfo` geladen; ein unbekannter Name ist ein Konfigurationsfehler (Exit-Code 2). Die Zeitzonendaten liefert das Paket `tzdata`, weil Windows und das schlanke Image keine eigenen mitbringen. Die Zeitzone des Containers selbst spielt dafür keine Rolle.
 - **„Heute" im Server** ist der Kalendertag in `STOWLY_TIMEZONE`. Er gilt für den Sensor (6), die Tagesnachricht (4.8), die Monate der Statistik (`sync-protokoll.md`, 11.1), die Dateinamen der Sicherungen (3.3) und `job_runs.last_date`.
 - Zeitstempel bleiben UTC (`sync-protokoll.md`, Abschnitt 4). Uhrzeiten (`notify_time`, die Uhrzeit der Sicherung) sind Ortszeit in `STOWLY_TIMEZONE`, nie in der Zeitzone eines Geräts. Die App zeigt die Zeitzone des Servers dazu (`IntegrationStatus.timezone`), wenn sie von der des Geräts abweicht.
 
 ## 3. Sicherungen
 
-Täglich und auf Knopfdruck eine verschlüsselte Kopie der Datenbank in einen Ordner auf dem Server; herunterladen lassen sich genau diese Dateien. Seit 0.4.0 kommen die Einstellungen aus der App oder der Umgebung (`serverconfig.backup_setup`), und die unverschlüsselte Sicherung zum Herunterladen (`GET /api/backup`) gibt es nicht mehr. Anleitung: [`betrieb.md`](betrieb.md), Abschnitt 8.
+Täglich und auf Knopfdruck eine verschlüsselte Kopie der Datenbank in einen Ordner auf dem Server; herunterladen lassen sich genau diese Dateien. Die Einstellungen kommen aus der App (`serverconfig.backup_setup`); die unverschlüsselte Sicherung zum Herunterladen (`GET /api/backup`) gibt es seit 0.4.0 nicht mehr. Anleitung: [`betrieb.md`](betrieb.md), Abschnitt 8.
 
 ### 3.1 Einrichten
 
-Je Einstellung geht die Umgebung vor der App vor der Vorgabe. Die App sieht die Quelle (`env`, `app`, `default`); was aus der Umgebung kommt, ist dort gesperrt (`PATCH /api/server-config` antwortet für das Feld mit 409, `sync-protokoll.md` 11.7).
+Je Einstellung gilt der Wert aus der App, sonst die Vorgabe. Die App sieht die Quelle (`app` oder `default`) und kann jedes Feld ändern (`PATCH /api/server-config`, `sync-protokoll.md` 11.7). Die Umgebung spielt keine Rolle (7).
 
-| Einstellung | Umgebung | App (`server_config`) | sonst |
-|---|---|---|---|
-| öffentliche Schlüssel | `STOWLY_BACKUP_RECIPIENTS`, durch Komma oder Leerraum getrennt | `backup_recipients`: höchstens 10, je mit `added_at` | keine: Die Sicherung ruht |
-| an oder aus | fest an, sobald die Schlüssel aus der Umgebung kommen | Schalter `backup_enabled` | an |
-| Uhrzeit | `STOWLY_BACKUP_TIME` (`HH:MM`) | `backup_time` | `03:30` |
-| Ordner | `STOWLY_BACKUP_DIR` (absolut) | – | `/backups` oder `/data/backups` (3.5) |
+| Einstellung | App (`server_config`) | sonst |
+|---|---|---|
+| öffentliche Schlüssel | `backup_recipients`: höchstens 10, je mit `added_at` | keine: Die Sicherung ruht |
+| an oder aus | Schalter `backup_enabled` | an |
+| Uhrzeit | `backup_time` (`HH:MM`) | `03:30` |
+| Ordner | – (nur zu sehen) | `/backups` oder `/data/backups` (3.5) |
 
-- **Schlüssel:** nur öffentliche age-Schlüssel (X25519, `age1…`), geprüft mit `pyrage`, in Normalform (klein) und ohne Doppelte; wer bleibt, behält sein `added_at`. Ein geheimer (`AGE-SECRET-KEY-…`) gibt in der App 422 mit `details.errors[].loc = ["body", "backup_recipients", i]`, in der Umgebung einen Konfigurationsfehler beim Start (Exit-Code 2); wiederholt wird er nie, weder in einer Antwort noch im Log. Öffentliche Schlüssel sind kein Geheimnis und dürfen in `server_config`.
-- **Hinzufügen nur mit Passwort:** Kommt mit `backup_recipients` ein Schlüssel hinzu, braucht der Aufruf `current_password`, das Haushalts-Passwort (aus `STOWLY_PASSWORD`, wenn gesetzt, sonst der Hash). Ein Geräte-Token allein genügt nicht: Wer einen Schlüssel hinzufügt, kann jede künftige Sicherung öffnen, samt Passwort-Hash, VAPID-Schlüssel und Push-Abos. Fehlt das Passwort, 422 an `["body", "current_password"]` („Zum Hinzufügen eines Schlüssels braucht es das Haushalts-Passwort."); falsch: 401 `invalid_password` („Das Passwort stimmt nicht."), über die Bremse der Anmeldung, nach 5 Fehlversuchen in 5 Minuten 60 Sekunden lang 429. Entfernen braucht es nicht. Hat ein anderes Gerät inzwischen einen Schlüssel entfernt, den die Liste ohne Passwort zurückbrächte, antwortet der Server mit 409 („Die Schlüssel der Sicherung haben sich inzwischen auf einem anderen Gerät geändert. Bitte neu laden und noch einmal versuchen."). Das Passwort steht nie im Log.
+- **Schlüssel:** nur öffentliche age-Schlüssel (X25519, `age1…`), geprüft mit `pyrage`, in Normalform (klein) und ohne Doppelte; wer bleibt, behält sein `added_at`. Ein geheimer (`AGE-SECRET-KEY-…`) gibt 422 mit `details.errors[].loc = ["body", "backup_recipients", i]`; wiederholt wird er nie, weder in einer Antwort noch im Log. Öffentliche Schlüssel sind kein Geheimnis und dürfen in `server_config`.
+- **Hinzufügen nur mit Passwort:** Kommt mit `backup_recipients` ein Schlüssel hinzu, braucht der Aufruf `current_password`, das Haushalts-Passwort. Ein Geräte-Token allein genügt nicht: Wer einen Schlüssel hinzufügt, kann jede künftige Sicherung öffnen, samt Passwort-Hash, VAPID-Schlüssel und Push-Abos. Fehlt das Passwort, 422 an `["body", "current_password"]` („Zum Hinzufügen eines Schlüssels braucht es das Haushalts-Passwort."); falsch: 401 `invalid_password` („Das Passwort stimmt nicht."), über die Bremse der Anmeldung, nach 5 Fehlversuchen in 5 Minuten 60 Sekunden lang 429. Entfernen braucht es nicht. Hat ein anderes Gerät inzwischen einen Schlüssel entfernt, den die Liste ohne Passwort zurückbrächte, antwortet der Server mit 409 („Die Schlüssel der Sicherung haben sich inzwischen auf einem anderen Gerät geändert. Bitte neu laden und noch einmal versuchen."). Das Passwort steht nie im Log.
 - **Im Browser:** Das Schlüsselpaar entsteht in der App (`web/src/features/backup/keys.ts`, mit `@noble/curves` und `@scure/base`; nur `crypto.getRandomValues`, also auch über http). An den Server geht nur der öffentliche. Die Schlüsselpaare in `vectors.json` (`age_keys`) stammen von pyrage; Server und App prüfen sich an ihnen.
 - **Ohne Neustart:** Die Aufgabe `backup` steht immer im Zeitplan und liest die Einstellungen bei jedem Takt; ohne Schlüssel oder ausgeschaltet ruht sie. Eine Änderung in der App weckt den Zeitplan.
 - **Wann ein Grund dasteht** (`problem` in 3.6 und 8):
@@ -86,7 +86,7 @@ Je Einstellung geht die Umgebung vor der App vor der Vorgabe. Die App sieht die 
 | wirksam: an, mit Schlüssel, der Ordner taugt | `null` |
 | Schlüssel, aber ausgeschaltet | „Die automatische Sicherung ist ausgeschaltet." |
 | Schlüssel, an, der Ordner taugt nicht (3.5) | „Der Ordner für Sicherungen fehlt." bzw. „Der Ordner für Sicherungen ist nicht beschreibbar (Benutzer 10001)." |
-| kein Schlüssel, aber etwas eingestellt (Ordner oder Uhrzeit aus der Umgebung, Schalter oder Uhrzeit aus der App) | „Es fehlt ein öffentlicher Schlüssel (in der App oder in STOWLY_BACKUP_RECIPIENTS)." |
+| kein Schlüssel, aber etwas eingestellt (Schalter oder Uhrzeit aus der App) | ein Satz, dass ein öffentlicher Schlüssel fehlt und dass er in der App unter „Sicherung“ hinzukommt |
 | nichts eingestellt | `null` |
 
 Beim Start steht dasselbe im Log („Keine automatische Sicherung: …"); eine wirksame Sicherung meldet sich mit „Automatische Sicherung täglich um 03:30 nach /backups an 2 Schlüssel."
@@ -130,9 +130,8 @@ So bleiben auch nach einem langen Ausfall die letzten Sicherungen erhalten: Gez�
 ### 3.5 Ordner und Rechte
 
 - **Wahl** (`serverconfig.backup_folder`, bei jedem Lauf und jeder Anfrage neu):
-  1. `STOWLY_BACKUP_DIR`, wenn gesetzt (`folder_source: env`). Diesen Ordner legt der Server **nie** an (er läge sonst womöglich im Container statt auf dem eingebundenen Laufwerk), und er weicht nicht aus.
-  2. `/backups`, wenn er in `/proc/self/mountinfo` als Einhängepunkt steht und für uid 10001 beschreibbar ist (`mounted`): bei Docker Compose `./backups`, in DSM ein zweiter Ordner. Das Image setzt dafür keine Variable; DSM übernähme sie sonst als Umgebung und sperrte den Ordner in der App.
-  3. Sonst `<STOWLY_DATA_DIR>/backups`, im Container `/data/backups` (`data`). Den legt der Server vor dem ersten Lauf an (`0700`); bis dahin gilt er als brauchbar.
+  1. `/backups`, wenn er in `/proc/self/mountinfo` als Einhängepunkt steht und für uid 10001 beschreibbar ist (`folder_source: mounted`): bei Docker Compose etwa `./backups`, in DSM ein zweiter Ordner. Den Ordner `/backups` legt der Server **nie** an (er läge sonst im Container statt auf dem eingebundenen Laufwerk).
+  2. Sonst `backups` im Datenordner, im Container `/data/backups` (`data`). Den legt der Server vor dem ersten Lauf an (`0700`); bis dahin gilt er als brauchbar.
 - **`/backups` eingebunden, aber unbrauchbar:** Die Sicherungen gehen in den Datenordner, und `BackupConfig.folder_hint` sagt es: „Der eigene Ordner /backups ist eingebunden, taugt aber nicht: … Die Sicherungen gehen deshalb in den Datenordner." Im Log steht das einmal je Prozess. Taugt der Ordner wieder, nimmt der Server ihn ohne Neustart.
 - Der Container läuft als Benutzer mit uid 10001 (Dockerfile). Ein Ordner muss ihm gehören oder für ihn beschreibbar sein: `sudo chown 10001:10001 ./backups`; ein Ordner, den DSM unter `docker` anlegt, ist es von selbst. Die Dateien bekommen `0600`.
 - **Taugt der wirksame Ordner nicht** (fehlt, nicht beschreibbar), wirkt die Sicherung nicht: `problem` (3.1) und `BackupConfig.folder_problem` nennen den Grund. Ist sie an und hat einen Schlüssel, versucht der Zeitplan es trotzdem, nach einem Fehler stündlich; der Fehler steht dann auch als `last_error`.
@@ -144,14 +143,14 @@ So bleiben auch nach einem langen Ausfall die letzten Sicherungen erhalten: Gez�
 
 - `configured`: Die Sicherung wirkt, also an, mit mindestens einem Schlüssel, und der Ordner taugt. `problem`: nach 3.1.
 - `folder`: der wirksame Ordner im Container (3.5). `files`: die eigenen Sicherungen darin (Muster aus 3.3), neueste zuerst, höchstens `LIMITS.backup_files_listed` (50), je `name`, `size` und `created_at` (aus dem Dateinamen, Uhrzeit in `STOWLY_TIMEZONE`). Andere Dateien, Ordner und Verweise zählen nicht; fehlt der Ordner, ist die Liste leer.
-- `time`: die wirksame Uhrzeit (Umgebung, App oder Vorgabe), auch wenn die Sicherung aus ist; `null` nur ohne Schlüssel und ohne jede Einstellung.
+- `time`: die wirksame Uhrzeit (App oder Vorgabe), auch wenn die Sicherung aus ist; `null` nur ohne Schlüssel und ohne jede Einstellung.
 - `recipients`: die öffentlichen Schlüssel gekürzt auf die ersten 8 Zeichen, „…" und die letzten 4, etwa `age1ql3z…ac8p`.
 - `last_ok_at`, `last_file`, `last_size`: aus `job_runs.state` der letzten gelungenen Sicherung.
 - `last_error`, `last_error_at`: der letzte Fehlschlag, `null` nach einem Erfolg.
 - `next_at`: der nächste geplante Versuch in UTC: heute zur Uhrzeit, wenn sie noch kommt und heute noch nichts lief; nach einem Fehler `last_error_at` plus eine Stunde; sonst morgen zur Uhrzeit (über die Zeitumstellung richtig umgerechnet). Maßgeblich ist die Regel „fällig" (1.2): Ist ein Versuch schon jetzt fällig (etwa nach einem Ausfall), ist `next_at` jetzt; ein Fehler kurz vor Mitternacht ergibt die Uhrzeit des nächsten Tages, nicht „eine Stunde später". Liegt `last_error_at` in der Zukunft (Uhr zurückgestellt), wartet die Sicherung nicht darauf. `null`, solange die Sicherung aus ist oder keinen Schlüssel hat; ein Ordner, der nicht taugt, hält den Versuch nicht auf.
 - **`warning`** (die App warnt): an und mit Schlüssel, und entweder liegt die letzte gelungene Sicherung mehr als **48 Stunden** zurück, oder es gab noch keine und der letzte Versuch ist gescheitert.
 
-Die Einstellungen selbst liefert `GET /api/server-config` als `BackupConfig` (`sync-protokoll.md` 11.7): je Feld der wirksame Wert und seine Quelle, die Schlüssel vollständig und gekürzt, dazu `folder_source` (`env`, `mounted`, `data`), `folder_problem` und `folder_hint`.
+Die Einstellungen selbst liefert `GET /api/server-config` als `BackupConfig` (`sync-protokoll.md` 11.7): je Feld der wirksame Wert und seine Quelle, die Schlüssel vollständig und gekürzt, dazu `folder_source` (`mounted` oder `data`), `folder_problem` und `folder_hint`.
 
 ### 3.7 Zurückspielen
 
@@ -178,8 +177,8 @@ Benachrichtigungen per Web-Push direkt aus Stowly, ohne fremde Bibliothek: Versc
 
 ### 4.1 Einrichten
 
-- **`STOWLY_PUSH_CONTACT`**: Absender für VAPID (`sub`), `mailto:` mit einer Adresse oder eine `https:`-Adresse. Apple lehnt Nachrichten ohne gültigen Absender ab. Ungültige Form: Konfigurationsfehler beim Start. Nicht gesetzt: kein Push; alle Aufrufe unter `/api/push` antworten mit 503 `not_configured`, die Tagesnachricht läuft nicht.
-- **VAPID-Schlüssel:** ein Schlüsselpaar auf P-256, in der Tabelle `meta`: `vapid_private_key` (der private Wert d, 32 Byte, base64url ohne Füllzeichen) und `vapid_public_key` (der öffentliche Punkt unkomprimiert, 65 Byte, base64url). Fehlt es, legt der Server es beim Start an, auch ohne `STOWLY_PUSH_CONTACT`. Es kommt mit jeder Sicherung und wird nie neu erzeugt, solange es da ist. Der private Wert steht nie im Log und nie in einer Antwort.
+- **Kontakt für die Push-Dienste:** der Absender für VAPID (`sub`), `mailto:` mit einer Adresse oder eine `https:`-Adresse. Er steht in der App unter Einstellungen → „Einrichtung und Zugang“ (`push_contact`, `PATCH /api/server-config`, 12); eine ungültige Form gibt dort 422. Apple lehnt Nachrichten ohne gültigen Absender ab. Ohne Kontakt: kein Push; alle Aufrufe unter `/api/push` antworten mit 503 `not_configured`, die Tagesnachricht läuft nicht.
+- **VAPID-Schlüssel:** ein Schlüsselpaar auf P-256, in der Tabelle `meta`: `vapid_private_key` (der private Wert d, 32 Byte, base64url ohne Füllzeichen) und `vapid_public_key` (der öffentliche Punkt unkomprimiert, 65 Byte, base64url). Fehlt es, legt der Server es beim Start an, auch ohne Kontakt. Es kommt mit jeder Sicherung und wird nie neu erzeugt, solange es da ist. Der private Wert steht nie im Log und nie in einer Antwort.
 - **Die App** vergleicht beim Start den öffentlichen Schlüssel (`GET /api/push/key`) mit dem `applicationServerKey` ihres Abos. Weicht er ab (zurückgespielte Sicherung, neue Datenbank), meldet sie sich neu an: Abo im Browser beenden, neu anlegen, beim Server ersetzen. Sonst meldet sie ein vorhandenes Abo beim Start und nach der Anmeldung trotzdem noch einmal an (`PUT` ist wiederholbar): So kennt der Server es auch wieder, wenn er es vergessen hatte. Ohne Server holt sie das nach dem nächsten Kontakt nach.
 - **Sperrt ein anderes Gerät dieses hier,** löscht der Server das Abo (4.10); der Browser behält seines. Meldet sich das Gerät wieder an, meldet die App das vorhandene Abo neu an: Push ist dann wieder an. Nur das Abmelden auf dem Gerät selbst und „Ausschalten" beenden das Abo auch im Browser.
 
@@ -219,7 +218,7 @@ Der Klartext (das JSON aus 4.5, UTF-8) darf höchstens 3993 Byte haben (4096 min
 ### 4.4 Absender (RFC 8292, VAPID)
 
 - Kopfzeile `Authorization: vapid t=<JWT>, k=<vapid_public_key>`.
-- JWT: Kopf `{"typ":"JWT","alg":"ES256"}`, Inhalt `{"aud": "<Schema>://<Host>" des Endpunkts, "exp": <jetzt + 12 Stunden, Unix-Sekunden>, "sub": STOWLY_PUSH_CONTACT}`, beides base64url ohne Füllzeichen. `exp` liegt höchstens 24 Stunden in der Zukunft.
+- JWT: Kopf `{"typ":"JWT","alg":"ES256"}`, Inhalt `{"aud": "<Schema>://<Host>" des Endpunkts, "exp": <jetzt + 12 Stunden, Unix-Sekunden>, "sub": <Kontakt aus 4.1>}`, beides base64url ohne Füllzeichen. `exp` liegt höchstens 24 Stunden in der Zukunft.
 - Signatur ES256 über `Kopf.Inhalt` mit `vapid_private_key`, als rohes `r ‖ s` (je 32 Byte, nicht DER), base64url.
 - Ein JWT darf je `aud` wiederverwendet werden, bis es noch eine Stunde gilt.
 
@@ -297,7 +296,7 @@ Vermerkt wird am Abo (`last_error` als kurzer Text mit dem Status, `last_error_a
 
 ### 4.8 Die Tagesnachricht „nur Neues"
 
-Die Aufgabe `push_daily` des Zeitplans (1), fällig ab `notify_time` in ihrem Fenster (1.4), nur mit `STOWLY_PUSH_CONTACT`. Sie läuft auch ohne Abo (dann ohne Nachricht): Der Lauf rückt das Fenster vor.
+Die Aufgabe `push_daily` des Zeitplans (1), fällig ab `notify_time` in ihrem Fenster (1.4), nur mit einem wirksamen Kontakt (4.1). Sie läuft auch ohne Abo (dann ohne Nachricht): Der Lauf rückt das Fenster vor.
 
 **Das Fenster:** `P` ist der vorige Lauf (`job_runs.push_daily`: Tag `P.date`, Zeitpunkt `P.at`); gab es keinen, gilt gestern zur selben Stunde (`P.date` = gestern, `P.at` = jetzt minus 24 Stunden). `R` ist dieser Lauf (`R.date` = heute, `R.at` = jetzt).
 
@@ -340,29 +339,27 @@ Die Einkaufsliste von Stowly erscheint über eine To-do-Liste von Home Assistant
 
 ### 5.1 Einrichten
 
-Adresse, Token und To-do-Liste gehören zusammen (`haconfig.effective`), seit 0.4.0 aus der Umgebung oder aus der App:
+Adresse, Token und To-do-Liste gehören zusammen (`haconfig.effective`) und kommen aus der App, unter Einstellungen → „Home Assistant und Bring!“:
 
-- **Umgebung:** Ist eine von `STOWLY_HA_URL`, `STOWLY_HA_TOKEN` oder `STOWLY_HA_TODO_ENTITY` gesetzt, kommen alle drei aus der Umgebung (`source: env`) und sind in der App gesperrt (409). Fehlt dort etwas, nennt `problem` die Variablen, etwa „STOWLY_HA_TOKEN fehlt."
-- **App:** Sonst kommen alle drei aus der App (`PATCH /api/server-config/ha`, `sync-protokoll.md` 11.10; Anleitung `betrieb.md` 17.2). Adresse und Liste stehen in `server_config` (`ha_url`, `ha_todo_entity`), der Token im eigenen Speicher (unten). Fehlt etwas, nennt `problem` es, etwa „Für Home Assistant fehlt noch die To-do-Liste."
+- **App:** alle drei über `PATCH /api/server-config/ha` (`sync-protokoll.md` 11.10; Anleitung `betrieb.md` 17.2). Adresse und Liste stehen in `server_config` (`ha_url`, `ha_todo_entity`), der Token im eigenen Speicher (unten). Fehlt etwas, nennt `problem` es, etwa „Für Home Assistant fehlt noch die To-do-Liste."
 - **Nichts gesetzt:** aus, ohne Hinweis (`source: default`).
-- **`STOWLY_HA_CA`** gibt es nur in der Umgebung. Die CA gilt für beide Wege, im Abgleich und bei der Prüfung (5.7). Allein gesetzt ist sie keine halbe Einrichtung.
-- **Gelesen** wird die Einrichtung bei Gebrauch: vor jedem Lauf des Abgleichs (5.4), bei jeder Prüfung, im Zustand (8), im Assistenten und beim Start fürs Log („Einkaufsliste nach Bring! über Home Assistant, Liste todo.zuhause (aus der App)."). Eine Änderung wirkt so ohne Neustart.
+- **`STOWLY_HA_CA`** ist die einzige Variable dazu (7): freiwillig, der Pfad zu einer PEM-Datei mit der eigenen Zertifizierungsstelle, wenn HA per https mit eigenem Zertifikat läuft, etwa `/data/ha-ca.pem` im Datenordner. Die CA gilt im Abgleich und bei der Prüfung (5.7). Allein gesetzt ist sie keine halbe Einrichtung.
+- **Gelesen** wird die Einrichtung bei Gebrauch: vor jedem Lauf des Abgleichs (5.4), bei jeder Prüfung, im Zustand (8), im Assistenten und beim Start fürs Log (eine Zeile mit der Liste, etwa `todo.zuhause`). Eine Änderung wirkt so ohne Neustart.
 
-| Variable | Bedeutung |
+| Feld in der App | Bedeutung |
 |---|---|
-| `STOWLY_HA_URL` | Adresse von HA, etwa `https://192.168.1.20:8123` oder `http://192.168.1.20:8123`; ohne Pfad (ein `/` am Ende fällt weg). Namen auf `.local` lösen im Container nicht auf: IP-Adresse oder einen Namen aus dem eigenen DNS nehmen. |
-| `STOWLY_HA_TOKEN` | langlebiger Zugangs-Token aus HA (Profil, „Sicherheit"), am besten von einem eigenen HA-Benutzer nur für Stowly |
-| `STOWLY_HA_TODO_ENTITY` | die To-do-Liste, die mit Bring! verbunden ist, etwa `todo.zuhause` |
-| `STOWLY_HA_CA` | freiwillig: Pfad zu einer PEM-Datei mit der eigenen Zertifizierungsstelle, wenn HA per https mit eigenem Zertifikat läuft |
+| Adresse (`url`) | Adresse von HA, etwa `https://192.168.1.20:8123` oder `http://192.168.1.20:8123`; ohne Pfad (ein `/` am Ende fällt weg). Namen auf `.local` lösen im Container nicht auf: IP-Adresse oder einen Namen aus dem eigenen DNS nehmen. |
+| Zugangs-Token (`token`) | langlebiger Zugangs-Token aus HA (Profil, „Sicherheit"), am besten von einem eigenen HA-Benutzer nur für Stowly |
+| Liste (`entity`) | die To-do-Liste, die mit Bring! verbunden ist, etwa `todo.zuhause` |
 
-- **Geprüft:** aus der Umgebung beim Start, aus der App beim Speichern, nach denselben Regeln (`config.normalize_ha_url`): URL absolut mit `http` oder `https`, ohne Pfad, Abfrage und Benutzerangabe; Liste nach dem Muster `^todo\.[a-z0-9_]+$`. In der Umgebung dazu die CA-Datei (lesbar, als PEM ladbar); ein Fehler dort ist ein Konfigurationsfehler.
+- **Geprüft** beim Speichern (`config.normalize_ha_url`): URL absolut mit `http` oder `https`, ohne Pfad, Abfrage und Benutzerangabe; Liste nach dem Muster `^todo\.[a-z0-9_]+$`. Die CA-Datei aus `STOWLY_HA_CA` prüft der Start (lesbar, als PEM ladbar); ein Fehler dort ist ein Konfigurationsfehler (Exit-Code 2).
 - **Gegen fremde Ziele** gilt für eine Adresse aus der App außerdem (`haconfig.target_problem`): IP-Adressen nur in der üblichen Schreibweise (nicht `2852039166`, `0xa9.0xfe.0xa9.0xfe` oder mit führenden Nullen), keine wörtliche Link-local-, Multicast- oder unbestimmte Adresse, auch nicht in IPv6 verpackt (`::ffff:…`, 6to4, NAT64). Das Heimnetz und Loopback sind erlaubt. Sonst 422 an `["body", "url"]`.
 - **Bekannte Grenze:** Rechnernamen löst Stowly für diese Regeln nicht auf. Ein Name, der auf eine verbotene Adresse zeigt, kommt also durch. Dagegen: Einrichten und Prüfen dürfen nur angemeldete Geräte, keine Anfrage folgt einer Weiterleitung, und der gespeicherte Token geht nur an seine eigene Adresse (unten).
 - **Der Token aus der App** steht in `/data/secrets/ha_token.json` (`{token, url, set_at}`; Ordner `0700`, Datei `0600`, atomar geschrieben wie `/data/tls`, `stowly/secretstore.py`). Er steht nie in der Datenbank, einer Sicherung, dem Log, dem Ereignisprotokoll oder einer Antwort. In `server_config` steht nur der Merker `ha_token_set_at`.
   - **An seine Adresse gebunden:** Er gilt nur für die Adresse, für die er eingetragen wurde; ein anders gebundener zählt als fehlend. Eine neue Adresse ohne Token im selben Aufruf löscht ihn. So lässt er sich nicht an einen anderen Rechner umleiten.
   - **Nach Zurückspielen oder Umzug** fehlt die Datei (sie steht in keiner Sicherung), der Merker aber nicht: `problem` „Der Token für Home Assistant fehlt (steht in keiner Sicherung); bitte neu eintragen."
   - Eine fehlende, zu große (über 64 KiB) oder kaputte Datei gilt als nicht da; die Warnung im Log nennt den Inhalt nie. Lässt sich `/data/secrets` beim Start nicht anlegen, startet der Server trotzdem, und `problem` sagt es.
-- **Der Token aus der Umgebung** steht nur in der `.env` bzw. den Einstellungen des Containers, mit denselben Regeln für Log, Ereignisprotokoll und Antworten. Fehlermeldungen nennen Status und Pfad, nie Kopfzeilen.
+- **Fehlermeldungen** nennen Status und Pfad, nie Kopfzeilen.
 
 ### 5.2 Abbildung
 
@@ -462,7 +459,7 @@ Nach einem Fehler kommt der nächste Versuch mit dem normalen Takt. Ins Log schr
 
 `POST /api/server-config/ha/check` (`sync-protokoll.md` 11.10, `stowly/hacheck.py`): Assistent und Einstellungen prüfen damit Adresse und Token, bevor sie gespeichert werden, und holen die To-do-Listen zur Auswahl. Die Prüfung speichert nichts.
 
-- **Was geprüft wird:** ohne Felder die wirksame Einrichtung, sonst `url` und `token` aus der Anfrage. Ohne `token` geht der gespeicherte nur an seine eigene Adresse, an eine andere keiner. Kommt die Verbindung aus der Umgebung, prüft sie nur die dort eingetragene; Felder geben dann 409.
+- **Was geprüft wird:** ohne Felder die wirksame Einrichtung, sonst `url` und `token` aus der Anfrage. Ohne `token` geht der gespeicherte nur an seine eigene Adresse, an eine andere keiner.
 - **Ablauf:**
   1. `GET /api/` (mit dem Token, wenn es einen gibt): `{"message": "API running."}` heißt Home Assistant.
   2. `GET /api/config`, freiwillig: Version und Name des Zuhauses; ein Fehler hier zählt nicht.
@@ -483,7 +480,7 @@ Nach einem Fehler kommt der nächste Versuch mit dem normalen Takt. Ins Log schr
 
 `GET /api/ha/summary` (`sync-protokoll.md`, 11.2): nur lesend, mit dem Token des Sensors, `Cache-Control: no-store`.
 
-**Der Sensor-Token** kommt aus `STOWLY_HA_SUMMARY_TOKEN` oder, ohne die Variable, aus der App (`POST /api/server-config/ha/sensor-token`, `sync-protokoll.md` 11.10): 64 Hex-Zeichen, gespeichert wie der Token für HA in `/data/secrets` (`ha_sensor_token.json`, in keiner Sicherung; in `server_config` nur der Merker `ha_sensor_set_at`). Gelesen wird er bei jeder Anfrage: Erzeugen, Ersetzen und Entfernen wirken ohne Neustart. Gibt es keinen, antwortet der Sensor mit 503 `not_configured`. Nach einem Zurückspielen fehlt ein Token aus der App, und `HaStatus.problem` sagt es: „Der Sensor-Token fehlt (steht in keiner Sicherung); bitte neu erzeugen." Er hängt nicht an der Verbindung für Bring!: Der Sensor geht auch ohne sie.
+**Der Sensor-Token** entsteht in der App, unter Einstellungen → „Home Assistant und Bring!“ mit „Sensor-Token erzeugen“ (`POST /api/server-config/ha/sensor-token`, `sync-protokoll.md` 11.10): 64 Hex-Zeichen, gespeichert wie der Token für HA in `/data/secrets` (`ha_sensor_token.json`, in keiner Sicherung; in `server_config` nur der Merker `ha_sensor_set_at`). Gelesen wird er bei jeder Anfrage: Erzeugen, Ersetzen und Entfernen wirken ohne Neustart. Gibt es keinen, antwortet der Sensor mit 503 `not_configured`. Nach einem Zurückspielen fehlt der Token, und `HaStatus.problem` sagt es: „Der Sensor-Token fehlt (steht in keiner Sicherung); bitte neu erzeugen." Er hängt nicht an der Verbindung für Bring!: Der Sensor geht auch ohne sie.
 
 ### 6.1 Antwort
 
@@ -522,7 +519,7 @@ Home Assistant begrenzt den *Zustand* einer Entität auf 255 Zeichen. Der Zustan
 
 ### 6.2 Entwurf für `docs/betrieb.md`
 
-Seit 0.4.0 steht die Anleitung in `betrieb.md`, 18; die App erzeugt den Token und liefert das YAML fertig für ihre Adresse (`web/src/features/settings/haSnippet.ts`, ein Test vergleicht es mit `betrieb.md`). Von Hand: den Token des Sensors erzeugen (etwa `openssl rand -hex 32`), als `STOWLY_HA_SUMMARY_TOKEN` in die `.env` von Stowly und mit `Bearer ` davor in die `secrets.yaml` von HA:
+Seit 0.4.0 steht die Anleitung in `betrieb.md`, 18; die App erzeugt den Token und liefert das YAML fertig für ihre Adresse (`web/src/features/settings/haSnippet.ts`, ein Test vergleicht es mit `betrieb.md`). Der Token kommt mit `Bearer ` davor in die `secrets.yaml` von HA, danach HA neu starten:
 
 ```yaml
 # secrets.yaml
@@ -640,54 +637,51 @@ HA speichert Attribute über 16 KB nicht in seiner Historie und schreibt dann ei
 
 ## 7. Umgebungsvariablen
 
-Alle Einstellungen des Servers, beim Start gelesen und geprüft (`server/stowly/config.py`). Ein Konfigurationsfehler beendet den Start mit Exit-Code 2 und einer deutschen Meldung, die die Variable nennt; der Wert eines Tokens erscheint darin nie. Leere Werte gelten als nicht gesetzt, Leerraum am Rand fällt weg.
+Der Server liest genau fünf Variablen (`config.ENVIRONMENT`), beim Start gelesen und geprüft (`server/stowly/config.py`). Alle übrigen Einstellungen stehen in der App (12). Wo Stowly lauscht und seine Dateien findet, steht fest im Code: im Image `0.0.0.0`, HTTP 8010, HTTPS 8443, Daten `/data`; nach außen bildet Docker das ab (Port-Zuordnung, eingebundene Ordner). Ein Konfigurationsfehler beendet den Start mit Exit-Code 2 und einer deutschen Meldung, die die Variable nennt, nie ihren Wert. Leere Werte gelten als nicht gesetzt, Leerraum am Rand fällt weg; nur bei `STOWLY_OFF_ENABLED` heißt ein leerer Wert „aus“.
 
-| Variable | Format | Vorgabe | Prüfung beim Start | Wenn nicht gesetzt |
-|---|---|---|---|---|
-| `STOWLY_PASSWORD` | Text | im Entwicklungsmodus `stowly` | – | Das Passwort aus der App gilt (`meta.password_hash`); gibt es keines, setzt es, wer die Seite zuerst öffnet ([`sync-protokoll.md`](sync-protokoll.md), 5 und 11.6) |
-| `STOWLY_DATA_DIR` | Pfad | `/data` im Container, `data/` im Repository | – | Vorgabe |
-| `STOWLY_WEB_DIR` | Pfad | `/app/web` im Container, `web/dist` im Repository | – | nur die Schnittstelle |
-| `STOWLY_HOST` | Adresse | `127.0.0.1` (im Container `0.0.0.0`) | – | Vorgabe |
-| `STOWLY_PORT` | Zahl | `8010` | eine Zahl | Vorgabe |
-| `STOWLY_DEV` | `1`/`0`, `ja`/`nein` … | `0` | Wahrheitswert | aus |
-| `STOWLY_LOG_LEVEL` | `critical` … `trace` | `info` | eine der Stufen | Vorgabe |
-| `STOWLY_CSP` | Text oder `off` | Vorgabe des Servers | druckbares ASCII | Vorgabe |
-| `STOWLY_OFF_ENABLED` | Wahrheitswert | `1` | Wahrheitswert | an |
-| `STOWLY_OFF_URL` | URL | `https://world.openfoodfacts.org` | – | Vorgabe |
-| `STOWLY_OFF_CONTACT` | Text | – | – | kein Kontakt im User-Agent |
-| `STOWLY_TIMEZONE` | IANA-Name | `Europe/Berlin` | `zoneinfo` kennt sie (aus `tzdata`), genau so geschrieben wie dort (unter Windows fände `zoneinfo` sonst auch „europe/berlin", unter Linux nicht) | Vorgabe |
-| `STOWLY_BACKUP_DIR` | absoluter Pfad | – | absolut | Wahl nach 3.5: `/backups`, wenn eingebunden und beschreibbar, sonst `/data/backups` |
-| `STOWLY_BACKUP_RECIPIENTS` | `age1…`, getrennt durch Komma oder Leerraum | – | jeder ein öffentlicher age-Schlüssel (X25519); ein privater (`AGE-SECRET-KEY-…`) beendet den Start mit eigener Meldung, die ihn nicht zitiert | die Schlüssel aus der App (3.1); gesetzt ist die Sicherung fest an |
-| `STOWLY_BACKUP_TIME` | `HH:MM` | – | Form `HH:MM` | die Uhrzeit aus der App, sonst `03:30` |
-| `STOWLY_HA_URL` | `http(s)://Host[:Port]` | – | absolut, ohne Pfad; ein `/` am Ende fällt weg | mit Token und Liste aus der App (5.1); ist eine der drei gesetzt, kommen alle drei aus der Umgebung |
-| `STOWLY_HA_TOKEN` | Text | – | – | wie `STOWLY_HA_URL` |
-| `STOWLY_HA_TODO_ENTITY` | `todo.<name>` | – | Muster `^todo\.[a-z0-9_]+$` | wie `STOWLY_HA_URL` |
-| `STOWLY_HA_CA` | Pfad zu einer PEM-Datei | – | Datei lesbar und als PEM ladbar | Vertrauen des Systems; gesetzt gilt sie auch für die Verbindung aus der App |
-| `STOWLY_HA_SUMMARY_TOKEN` | Text, mindestens 32 Zeichen | – | Länge; nur druckbares ASCII ohne Leerraum | der Sensor-Token aus der App (6), sonst kein Sensor (503 `not_configured`) |
-| `STOWLY_PUSH_CONTACT` | `mailto:<Adresse>` oder `https://<Host>` | – | Form: `mailto:` mit einer Adresse samt Domäne oder `https://` mit Host, das Schema klein geschrieben, ohne Benutzerangabe | Kontakt aus der App (12), sonst kein Push (503 `not_configured`) |
-| `STOWLY_UPDATE_REPO` | `<konto>/<name>` | – | Muster `^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$`, Name nicht `.` oder `..` | Schalter in der App (12), sonst keine Abfrage bei GitHub (10.1) |
-| `STOWLY_UPDATE_REPO_DEFAULT` | `<konto>/<name>` | im veröffentlichten Image das eigene Repository | wie `STOWLY_UPDATE_REPO` | der Schalter in der App wirkt nicht (`available: false`) |
-| `STOWLY_HTTPS_PORT` | Zahl | im Image `8443` | 1 bis 65535, nicht `STOWLY_PORT` | kein HTTPS-Listener (11) |
-| `STOWLY_PI_BUNDLE` | absoluter Pfad | im Image `/app/pi-bundle.tar.gz` | absolut | im Quell-Checkout baut der Server das Paket selbst, sonst gibt es keines ([`sync-protokoll.md`](sync-protokoll.md), 11.8) |
-| `STOWLY_IMAGE_REF` | Image ohne Tag, etwa `docker.io/<konto>/stowly` | im veröffentlichten Image gesetzt | Form einer Docker-Referenz ohne Tag und Digest | kein fertiger Befehl für den Updater-Container (10.7) |
-| `STOWLY_IMAGE_TAG` | Tag des Images, etwa `0.3.1` oder `0.3.1-rc.1` | im veröffentlichten Image gesetzt (seit 0.3.1) | Docker-Tag: bis 128 Zeichen aus Buchstaben, Ziffern, `_`, `.`, `-`, nicht mit `.` oder `-` am Anfang | der Befehl für den Updater-Container nennt die Version des Servers (10.7) |
-| `STOWLY_ANTHROPIC_API_KEY` | `sk-ant-…` | – | Form nach 13.2; ein Admin-Schlüssel beendet den Start mit eigener Meldung; keine Meldung zitiert den Wert | der Schlüssel aus der App (13.2), sonst keine Vorschläge von Claude (503 `not_configured`); die Such-Links gehen immer |
-| `STOWLY_ANTHROPIC_BASE_URL` | `http://127.0.0.1:<Port>` | – | nur mit `STOWLY_DEV` und nur in dieser Form, sonst Konfigurationsfehler | `https://api.anthropic.com` (13.4); nur für die e2e-Tests |
+| Variable | Format | Wenn nicht gesetzt | Prüfung beim Start |
+|---|---|---|---|
+| `STOWLY_TIMEZONE` | IANA-Name, etwa `Europe/Berlin` | `Europe/Berlin` | `zoneinfo` kennt sie (aus `tzdata`), genau so geschrieben wie dort (unter Windows fände `zoneinfo` sonst auch „europe/berlin", unter Linux nicht) |
+| `STOWLY_OFF_ENABLED` | `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off`, `ja`/`nein` | an: Namen und Bilder unbekannter Barcodes kommen von Open Food Facts ([`sync-protokoll.md`](sync-protokoll.md), 10) | Wahrheitswert; leer heißt aus |
+| `STOWLY_LOG_LEVEL` | `critical`, `error`, `warning`, `info`, `debug` oder `trace` | `info` | eine der Stufen |
+| `STOWLY_CSP` | Text oder `off` | die Vorgabe des Servers (`config.DEFAULT_CSP`) | nur druckbares ASCII; `off` schickt keine Content-Security-Policy |
+| `STOWLY_HA_CA` | Pfad zu einer PEM-Datei im Container, etwa `/data/ha-ca.pem` | das Vertrauen des Systems | Datei lesbar und als PEM ladbar; sie gilt für die Verbindung aus der App (5.1) |
 
-Seit 0.4.0 sind alle Variablen der Sicherung und von Home Assistant freiwillig: Was fehlt, kommt aus der App (3.1, 5.1, 12). Was gesetzt ist, geht vor und ist in der App gesperrt. Öffentliche Schlüssel aus `STOWLY_BACKUP_RECIPIENTS` schalten die Sicherung fest an. Von Home Assistant ist `STOWLY_HA_CA` allein keine halbe Einrichtung mehr: Adresse, Token und Liste kommen dann aus der App, und die CA gilt für sie. Ebenso wenig `STOWLY_HA_SUMMARY_TOKEN` allein: Der Sensor braucht den Abgleich nicht.
+**Jeder andere Name mit `STOWLY_`** (`config.leftovers`, die einzige Stelle dafür): Der Start sieht alle an und schreibt je Art eine Zeile auf die Standardfehlerausgabe, zuerst die Hinweise, zuletzt, woran er scheitert. Eine Zeile nennt nur Namen, nie einen Wert; ein leerer Wert zählt nicht.
 
-Nur für Docker Compose und den Updater, nicht vom Server gelesen: `STOWLY_PUBLISH`, `STOWLY_USB_GID`, `TZ` (die Zeitzone für Stowly ist `STOWLY_TIMEZONE`), `STOWLY_IMAGE` und `STOWLY_VERSION` (fertiges Image, 10.1), `STOWLY_VOLUME` (Name des Datenvolumes für den Updater, 10.6). Variablen `ANTHROPIC_*` (etwa `ANTHROPIC_API_KEY` oder `ANTHROPIC_BASE_URL`) liest Stowly nicht (13.4). `FORWARDED_ALLOW_IPS` wirkt seit 0.3.0 nicht mehr: Beide Listener werten keine Proxy-Kopfzeilen aus, damit Stowly sicher weiß, ob eine Anfrage über seinen HTTPS-Listener kam (11). `.env.example` nennt jede Variable mit einem kurzen Satz; Beispiele nur mit Platzhaltern (`stowly.example`, `ha.example`, Token als `…`).
+| Die Zeile beginnt mit | Wann | Folge |
+|---|---|---|
+| „Konfigurationsfehler:“ | ein Name der Abbruch-Liste (`config.REFUSED`): Er galt bis 0.6.1, und ohne ihn fiele still etwas aus oder Stowly liefe woanders. Je Fund ein Satz mit der Abhilfe, etwa dem Ort in der App oder der Port-Zuordnung von Docker. Trägt der Name genau den Wert, den ein Image bis 0.6.1 selbst setzte, gilt er als früher gültig (nächste Zeile). | Exit-Code 2 |
+| „Ohne Wirkung, nichts zu tun:“ | früher gültige Namen (`config.OBSOLETE`): Reste eines älteren Images oder der früheren Vorlage | Stowly läuft; die Zeilen dürfen bleiben |
+| „Unbekannt, ohne Wirkung:“ | jeder übrige Name, auch ein Tippfehler wie `STOWLY_OFF_ENABLD` | Stowly läuft |
+
+Die Abbruch-Liste ist Übergangscode für alle, die von einer Version mit diesen Variablen kommen; sie kann später als Ganzes entfallen. Exit-Code 3 heißt: Der Installation fehlt etwas (die gebaute Web-App oder das Paket für den Raspberry Pi), oder der Start scheiterte, etwa an einem belegten Port.
+
+**Argumente** statt Variablen, für Entwicklung und Tests (`python -m stowly --help`); im Image läuft der Server ohne:
+
+| Argument | Wirkung |
+|---|---|
+| `--dev` | Entwicklungsmodus: API-Dokumentation unter `/api/docs`; ohne Passwort legt der Start `stowly` als Hash an |
+| `--host`, `--port`, `--https-port` | Adresse und Ports; Vorgabe im Image `0.0.0.0`, 8010 und 8443, im Quell-Checkout `127.0.0.1`, 8010 und kein HTTPS |
+| `--data-dir`, `--web-dir` | Datenordner und gebaute Web-App; Vorgabe im Image `/data` und `/app/web`, im Quell-Checkout `data/` und `web/dist` |
+| `--off-url`, `--anthropic-url` | nur mit `--dev` und nur `http://127.0.0.1:<port>`: ein nachgebildeter Dienst der Tests statt Open Food Facts bzw. der API von Anthropic (13.4); sonst ein Konfigurationsfehler |
+| `--set-password` | setzt das Haushalts-Passwort neu und endet (12) |
+| `--new-dataset` | gibt dem Datenbestand eine neue Kennung und endet ([`sync-protokoll.md`](sync-protokoll.md), 6.4) |
+| `--check` | prüft nur, ob die Installation vollständig ist, und endet mit 0, sonst mit 3; der Bau des Images ruft es auf |
+| `--version` | nennt die Version, etwa `stowly 0.7.0` |
+
+Variablen `ANTHROPIC_*` (etwa `ANTHROPIC_API_KEY` oder `ANTHROPIC_BASE_URL`) liest Stowly nicht (13.4). `FORWARDED_ALLOW_IPS` wirkt seit 0.3.0 nicht mehr: Beide Listener werten keine Proxy-Kopfzeilen aus, damit Stowly sicher weiß, ob eine Anfrage über seinen HTTPS-Listener kam (11).
 
 ## 8. Zustand der Integrationen
 
 `GET /api/integrations` (`sync-protokoll.md`, 11.4) liefert `IntegrationStatus` für die Einstellungen der App:
 
 - **`timezone`:** `STOWLY_TIMEZONE`.
-- **`backup`** (`BackupStatus`): wie in 3.6. `configured` und `problem` nach 3.1, `folder` und `files` nach 3.5 und 3.6; `time` aus Umgebung, App oder Vorgabe, auch wenn die Sicherung aus ist, `null` nur ohne Schlüssel und ohne jede Einstellung; `next_at` und `warning` nur, wenn sie an ist und einen Schlüssel hat.
-- **`ha`** (`HaStatus`): `configured` = Adresse, Token und Liste sind wirksam, aus der Umgebung oder der App (5.1). `problem` nennt, was an der Verbindung fehlt, und danach, was am Sensor fehlt, etwa „Der Sensor-Token fehlt (steht in keiner Sicherung); bitte neu erzeugen." `entity` = die wirksame Liste; `state`, `last_ok_at`, `last_error`, `last_error_at` nach 5.6, `pending` auch nach einer Änderung, bis der erste Lauf mit der neuen Einrichtung durch ist; `linked` = offene Einträge mit `bring_key`; `sensor` = ein Sensor-Token wirkt (Umgebung oder App).
-- **`push`** (`PushStatus`): `configured` = ein Kontakt ist wirksam (aus der Umgebung oder der App, 12); `problem` ist derzeit immer `null` (ein ungültiger `STOWLY_PUSH_CONTACT` beendet schon den Start, einen ungültigen in der App lehnt `PATCH /api/server-config` ab); `subscriptions` = Abos im Haushalt; `this_device` = das fragende Gerät hat eines; `last_run_at` = `job_runs.push_daily.last_at`; `last_sent_at` = `state.sent_at`; `last_error` = `job_runs.push_daily.last_error`.
+- **`backup`** (`BackupStatus`): wie in 3.6. `configured` und `problem` nach 3.1, `folder` und `files` nach 3.5 und 3.6; `time` aus der App oder die Vorgabe, auch wenn die Sicherung aus ist, `null` nur ohne Schlüssel und ohne jede Einstellung; `next_at` und `warning` nur, wenn sie an ist und einen Schlüssel hat.
+- **`ha`** (`HaStatus`): `configured` = Adresse, Token und Liste aus der App sind wirksam (5.1). `problem` nennt, was an der Verbindung fehlt, und danach, was am Sensor fehlt, etwa „Der Sensor-Token fehlt (steht in keiner Sicherung); bitte neu erzeugen." `entity` = die wirksame Liste; `state`, `last_ok_at`, `last_error`, `last_error_at` nach 5.6, `pending` auch nach einer Änderung, bis der erste Lauf mit der neuen Einrichtung durch ist; `linked` = offene Einträge mit `bring_key`; `sensor` = ein Sensor-Token aus der App wirkt (6).
+- **`push`** (`PushStatus`): `configured` = ein Kontakt aus der App ist wirksam (4.1, 12); `problem` ist derzeit immer `null` (einen ungültigen Kontakt lehnt `PATCH /api/server-config` schon ab); `subscriptions` = Abos im Haushalt; `this_device` = das fragende Gerät hat eines; `last_run_at` = `job_runs.push_daily.last_at`; `last_sent_at` = `state.sent_at`; `last_error` = `job_runs.push_daily.last_error`.
 - **`update`** (`UpdateStatus`): nach 10.4.
-- **Nie** darin: ein Token, ein privater Schlüssel, die Adresse von HA, `STOWLY_PUSH_CONTACT`, Pfade des Rechners oder das Log des Updaters. Öffentliche age-Schlüssel nur gekürzt. `backup.folder` ist ein Pfad im Container, nicht auf dem Rechner.
+- **Nie** darin: ein Token, ein privater Schlüssel, die Adresse von HA, der Kontakt für Push, Pfade des Rechners oder das Log des Updaters. Öffentliche age-Schlüssel nur gekürzt. `backup.folder` ist ein Pfad im Container, nicht auf dem Rechner.
 
 Die App lädt den Zustand, wenn die Einstellungen offen sind (`core.integrations.load`); offline sagt sie, dass er fehlt.
 
@@ -735,13 +729,12 @@ Grenzen, solange die Probe aussteht:
 
 ## 10. Updates über GitHub
 
-Der Server fragt GitHub nach dem neuesten Release, die App bietet es an, und installiert wird es vom Updater auf dem Rechner (`updater/stowly-update.sh`), der Docker bedienen darf. Der Server selbst bekommt nie Zugriff auf Docker und läuft weiter ohne Rechte. Anleitung zum Einrichten: [`betrieb.md`](betrieb.md), Abschnitt 9.
+Der Server fragt GitHub nach dem neuesten Release, die App bietet es an, und installiert wird es vom Updater-Container (10.7), der Docker bedienen darf. Der Server selbst bekommt nie Zugriff auf Docker und läuft weiter ohne Rechte. Mit Docker Compose wird von Hand aktualisiert (10.6). Anleitung für beide Wege: [`betrieb.md`](betrieb.md), Abschnitt 9.
 
 ### 10.1 Einrichten
 
-- **`STOWLY_UPDATE_REPO=<konto>/<name>`:** das öffentliche Repository der Releases; Updates sind dann immer an. Ohne die Variable entscheidet der Schalter „Nach Updates suchen" in der App über das Repository aus `STOWLY_UPDATE_REPO_DEFAULT`, das das veröffentlichte Image mitbringt (12). Ist beides aus, ist `update.configured` `false`, und die App zeigt nur die Version.
-- **Betrieb mit fertigem Image:** `STOWLY_IMAGE` (etwa `ghcr.io/<konto>/stowly`) und `STOWLY_VERSION` (etwa `0.2.0`) stehen in der `.env`. Sie liest nur Docker Compose und der Updater, nicht der Server.
-- **Neue Version:** Als neu gilt nur das Release, das GitHub als „latest" führt. Vorabversionen und Entwürfe liefert `releases/latest` nicht. Das Image dazu (`<STOWLY_IMAGE>:X.Y.Z`) entsteht in GitHub Actions, bevor das Release erscheint.
+- **Schalter:** „Nach neuen Versionen suchen“ in der App, unter Einstellungen → „Aktualisierung“ und im Schritt „Updates“ des Assistenten (`update_enabled`, 12). Gefragt wird immer das Repository der Releases, die Konstante `config.UPDATE_REPO` (`xBitwinSDKx/stowly`); der Schalter wirkt deshalb immer (`available` ist `true`). Ist er aus, ist `update.configured` `false`, und die App zeigt nur die Version. Ein Release prüft, dass `UPDATE_REPO` das Repository nennt, in dem es entsteht (`scripts/release.py --check`).
+- **Neue Version:** Als neu gilt nur das Release, das GitHub als „latest" führt. Vorabversionen und Entwürfe liefert `releases/latest` nicht. Das Image dazu (`xbitwinsdkx/stowly:X.Y.Z`, dasselbe unter `ghcr.io/xbitwinsdkx/stowly`) entsteht in GitHub Actions. Dort startet und prüft es der Image-Test (`scripts/image_smoke.py`), bevor es hochgeladen wird und das Release erscheint.
 
 ### 10.2 Abfrage bei GitHub
 
@@ -780,20 +773,20 @@ Der Austausch zwischen Server (uid 10001) und Updater (root) läuft über Dateie
 |---|---|---|
 | `request` | Server: zuerst `request.tmp`, dann umbenannt | `version=X.Y.Z`, `requested_at=<Zeitpunkt>`, `device=<Gerätename>` (höchstens 60 Zeichen, Steuerzeichen und `=` entfernt) |
 | `state` | Updater | `state=installing\|done\|failed`, `version=<Ziel>`, `from=<vorher>`, `at=<Zeitpunkt>`, `message=<Satz>` |
-| `updater` | Updater, bei jedem Lauf | `seen_at=<Zeitpunkt>`, `updater=<Protokoll des Updaters>` (1 bis 0.2.x, 2 ab 0.3.0); seit 0.3.0 dazu `kind=script\|container` (fehlt: `script`), beim Updater-Container `version=<Version von Stowly, aus der er stammt>` und `target=<Name des Ziel-Containers>` |
+| `updater` | Updater, bei jedem Lauf | `seen_at=<Zeitpunkt>`, `updater=<Protokoll des Updaters>` (1 bis 0.2.x, 2 ab 0.3.0); seit 0.3.0 dazu `kind=script\|container` (fehlt: `script`; `script` schrieb das frühere Update-Skript auf dem Rechner bis 0.6.1), beim Updater-Container `version=<Version von Stowly, aus der er stammt>` und `target=<Name des Ziel-Containers>` |
 | `log` | Updater | Ausgabe des letzten Updates, nur zur Fehlersuche auf dem Rechner |
 | `before-<alt>-<zeit>.sqlite3` | Updater | Kopie der Datenbank vor dem Update; die drei neuesten bleiben |
 | `lock/` | Updater | Sperre während eines Laufs |
 
 ### 10.4 Zustand (`UpdateStatus`)
 
-- **`configured`, `repo`:** die wirksamen Werte (12): `STOWLY_UPDATE_REPO`, sonst der Schalter in der App mit `STOWLY_UPDATE_REPO_DEFAULT`.
+- **`configured`, `repo`:** die wirksamen Werte (12): Ist der Schalter an, ist `configured` `true` und `repo` das Repository aus `config.UPDATE_REPO`, sonst `false` und `null`.
 - **`current`:** `stowly.__version__`.
 - **`latest` bis `url`, `checked_at`, `check_error`:** aus `job_runs` (10.2). `checked_at` ist die letzte gelungene Abfrage, auch eine mit 404.
 - **`available`:** `latest` ist gesetzt und neuer als `current`. Verglichen werden die drei Zahlen.
 - **`updater_seen_at`:** `seen_at` aus `updater`. **`updater_ready`:** höchstens `UPDATER_READY_S` (600) Sekunden alt.
 - **`updater_kind`:** `kind` aus `updater` (fehlt es, `script`); `null`, solange sich kein Updater gemeldet hat. **`updater_version`:** `version` aus `updater`, nur in der Form `X.Y.Z`.
-- **`updater_command`:** der Befehl, der den Updater-Container anlegt oder erneuert (10.7), mit `STOWLY_IMAGE_REF`, dem Tag aus `STOWLY_IMAGE_TAG` (ohne ihn der Version dieses Servers) und der eigenen Container-ID; `null` ohne `STOWLY_IMAGE_REF` oder ohne erkannte Container-ID.
+- **`updater_command`:** der Befehl, der den Updater-Container anlegt oder erneuert (10.7), mit der eigenen Container-ID; nach dem Image fragt der Befehl Docker selbst. `null` ohne erkannte Container-ID, also außerhalb eines Containers.
 - **`state`:** Die erste passende Regel gilt.
   1. `request` liegt vor, und `state` meldet `installing` für dieselbe Version: `installing`, `state_at` aus `at`.
      - Ist `at` älter als eine Stunde (seit 0.5.1): `state_message` „Das Update läuft seit über einer Stunde. Woran es hängt, zeigt update/log im Datenordner.“
@@ -812,7 +805,7 @@ Der Austausch zwischen Server (uid 10001) und Updater (root) läuft über Dateie
 
 `POST /api/update/install` mit `{"version": "X.Y.Z"}`. Vorab: Läuft gerade ein Schritt des Zurückspielens oder liegt eine Sicherung zum Einspielen bereit (`sync-protokoll.md` 11.9), antwortet der Server mit 409 `conflict` „Gerade wird eine Sicherung zurückgespielt. Ein Update geht erst danach." Umgekehrt wartet das Zurückspielen, solange ein Update angefordert ist oder läuft. Danach wird in dieser Reihenfolge geprüft:
 
-1. **Updates sind aus** (weder `STOWLY_UPDATE_REPO` noch der Schalter): 503 `not_configured` „Updates sind auf diesem Server aus. Einschalten unter Einstellungen → Aktualisierung."
+1. **Updates sind aus** (der Schalter ist aus): 503 `not_configured` „Updates sind auf diesem Server aus. Einschalten unter Einstellungen → Aktualisierung."
 2. **`updater_ready` ist falsch:** 503 `not_configured` „Der Updater auf dem Rechner meldet sich nicht (docs/betrieb.md, Abschnitt 9)."
 3. **`state` ist `requested` oder `installing`:** 409 `conflict` „Ein Update ist schon angefordert."
 4. **`version` ≠ `latest`:** 409 `conflict` „Das ist nicht die neueste bekannte Version. Bitte erst nach Updates suchen."
@@ -821,40 +814,25 @@ Der Austausch zwischen Server (uid 10001) und Updater (root) läuft über Dateie
 
 In die Datei kommt nur die geprüfte Versionsnummer, dazu Zeitpunkt und Gerätename, nie etwas anderes aus der Anfrage. Eine vorhandene `state` mit `failed` bleibt liegen, bis der Updater sie überschreibt.
 
-### 10.6 Der Updater
+### 10.6 Mit Docker Compose
 
-`updater/stowly-update.sh` ist ein POSIX-Skript. Es läuft jede Minute als root, auf DSM über den Aufgabenplaner, auf Debian über einen systemd-Timer.
+Mit Docker Compose wird von Hand aktualisiert ([`betrieb.md`](betrieb.md), 9): in der App „Jetzt sichern“, dann `docker compose pull` und `docker compose up -d`. Die App meldet neue Versionen trotzdem (10.2). Einen Updater gibt es dafür nicht: Compose nähme beim nächsten `up` wieder, was in seiner Datei steht. Das frühere Update-Skript auf dem Rechner gibt es seit 0.7.0 nicht mehr; es arbeitete nur mit der früheren Compose-Datei.
 
-1. **Ordner finden:** Den Ordner des Datenvolumes liefert `docker volume inspect` (Name aus `STOWLY_VOLUME`, Vorgabe `stowly_stowly-data`). Dann `updater` schreiben.
-2. **Anforderung:** Liegt kein `request` vor, ist der Lauf zu Ende. Sonst die Sperre `lock/` anlegen; besteht sie schon, Ende.
-3. **Prüfen:** Die Version muss `^[0-9]+\.[0-9]+\.[0-9]+$` treffen, `STOWLY_IMAGE` in der `.env` stehen. Sonst `failed`, `request` löschen.
-4. **Laden:** `state` auf `installing`, dann `docker pull <STOWLY_IMAGE>:<version>` mit bis zu drei Versuchen. Scheitert das: `failed`, `request` löschen. Die alte Version läuft unverändert weiter.
-5. **Sichern:** Stowly anhalten (`stop`). Die Datenbank samt `-wal` und `-shm` nach `before-<alt>-<zeit>.sqlite3` kopieren.
-6. **Umstellen:** `STOWLY_VERSION` in der `.env` setzen. Geschrieben wird in die vorhandene Datei, damit Besitzer und Rechte bleiben; vorher entsteht eine Kopie `.env.bak`. Dann `up -d stowly`.
-7. **Warten:** bis zu 180 Sekunden, bis `docker inspect` `healthy` meldet.
-8. **Erfolg:** `done`, `request` löschen. Alte Images aufräumen; die aktuelle und die vorige Version bleiben.
-9. **Sonst zurück:** anhalten, die Kopie zurückspielen (`-wal` und `-shm` des Fehlversuchs löschen), die alte `STOWLY_VERSION` setzen, `up -d`, warten. Dann `failed` mit „Die neue Version startete nicht, zurück auf <alt>." und dem Ende des Container-Logs in `log`. `request` löschen.
-
-Der Updater tauscht nur das Image. Ändert eine Version `docker-compose.yml`, die `.env` oder den Updater selbst, nennt der Changelog das, und es wird einmal von Hand nachgezogen.
-
-**Härtung (seit 0.3.0):** In `/data/update` schreibt der Server ohne Rechte, der Updater als root. Der Updater folgt dort deshalb keinem Symlink:
-- Er prüft `update/`, `log`, `state` und die Datenbank mit `[ -L ]` bzw. `lstat`, schreibt über eigene Zwischendateien (`mktemp` im Ordner) und kopiert nur echte Dateien. Liegt ein Link vor, bricht er mit `failed` ab, ohne ihm zu folgen.
-- `request` benennt er zuerst in einen eigenen Ordner um (das folgt keinem Link), prüft dort, dass es eine echte Datei ist, und liest höchstens 4 KiB. Während des Updates liegt deshalb keine `request` mehr in `update/`.
-- Ausgaben ersetzt er mit `mv -T`, wo das `mv` des Systems es kann. Ohne `-T` bleibt ein schmales Zeitfenster, in dem ein übernommener Server einen Namen gegen einen Link auf einen Ordner tauschen könnte; root legte dann eine Datei mit zufälligem Namen dort ab. Das ist bekannt und hingenommen.
-- Eine Version, die nicht neuer ist als `STOWLY_VERSION`, lehnt er ab (kein Downgrade).
+- **Ein Updater-Container an einem Compose-Ziel** (Label `com.docker.compose.project`, 10.7) schreibt keinen Herzschlag, damit die App ihn nicht für bereit hält. Einen alten Herzschlag eines Updater-Containers (`kind=container`) löscht er, einen mit `kind=script` lässt er liegen. Eine Anforderung beendet er mit `failed`, ohne Docker etwas tun zu lassen. Sein Log nennt einmal je Ziel, dass es mit Compose läuft.
+- **Meldet sich noch das frühere Skript** (`kind=script`, solange seine Aufgabe auf dem Rechner läuft), sagt die App dazu, dass es nur mit der früheren Compose-Datei arbeitet und die Aufgabe sonst gelöscht gehört.
 
 ### 10.7 Der Updater-Container
 
-Für einen Container, der per Mausklick in der Docker-Oberfläche entstand (ohne Compose und `.env`), gibt es einen zweiten Weg: einen kleinen Container aus demselben Image, der über den Socket von Docker die Updates ausführt (`python -m stowly.updater`, Paket `server/stowly/updater/`). Dateien und Zustände sind dieselben wie beim Host-Updater (10.3 bis 10.5), ebenso die Sperre `lock/`; beide schließen sich gegenseitig aus.
+Für einen Container, der per Mausklick in der Docker-Oberfläche entstand (ohne Compose), führt ein kleiner Container aus demselben Image die Updates aus, über den Socket von Docker (`python -m stowly.updater`, Paket `server/stowly/updater/`). Dateien und Zustände stehen in 10.3 bis 10.5; die Sperre `lock/` lässt nur einen Updater zugleich arbeiten. Der Updater liest keine Umgebungsvariablen.
 
-- **Anlegen:** einmal als root, auf DSM über den Aufgabenplaner (Benutzerdefiniertes Skript, „Ausführen", danach die Aufgabe löschen), weil die Oberfläche von DSM 6.2 `docker.sock` nicht einbinden kann. Den Befehl liefert der Server fertig in `UpdateStatus.updater_command`:
+- **Anlegen:** einmal als root, auf DSM über den Aufgabenplaner (Benutzerdefiniertes Skript, „Ausführen", danach die Aufgabe löschen), weil die Oberfläche von DSM 6.2 `docker.sock` nicht einbinden kann. Den Befehl liefert der Server fertig in `UpdateStatus.updater_command` (`server/stowly/updater/command.py`):
 
   ```
-  /usr/local/bin/docker rm -f stowly-updater; /usr/local/bin/docker run -d --name stowly-updater --restart unless-stopped --user 0:0 --network none --read-only --tmpfs /tmp --no-healthcheck -v /var/run/docker.sock:/var/run/docker.sock --volumes-from <Container-ID> <STOWLY_IMAGE_REF>:<Tag> python -m stowly.updater
+  img=$(/usr/local/bin/docker inspect --format '{{.Image}}' <Container-ID>) && { /usr/local/bin/docker rm -f stowly-updater; /usr/local/bin/docker run -d --name stowly-updater --restart unless-stopped --user 0:0 --network none --read-only --tmpfs /tmp --no-healthcheck -v /var/run/docker.sock:/var/run/docker.sock --volumes-from <Container-ID> "$img" python -m stowly.updater; }
   ```
 
   - Die Container-ID liest der Server aus `/proc/self/mountinfo` (`/containers/<64 hex>/`). Der Hostname taugt nicht dafür: DSM setzt ihn auf den Namen des Containers.
-  - Das Tag kommt aus `STOWLY_IMAGE_TAG`. Eine Vorabversion meldet sich mit der Nummer der fertigen Version (`0.3.0`), liegt aber unter `:0.3.0-rc.4`; ein Image `:0.3.0` gibt es zu der Zeit noch nicht. Bis 0.3.0 nannte der Befehl deshalb bei Vorabversionen ein Image, das Docker nicht fand.
+  - **Das Image** erfragt der Befehl selbst: `docker inspect` liefert das Image des laufenden Stowly als ID. So stammt der Updater immer aus demselben Image wie der Server, auch bei einer Vorabversion, die sich mit der Nummer der fertigen Version meldet (`0.3.0`), aber unter `:0.3.0-rc.4` liegt. Den alten Updater löscht der Befehl erst, wenn diese Abfrage gelang: Eine vergessene Aufgabe mit einer alten ID richtet so nichts an. Der Befehl läuft in `sh` und in `bash`.
   - `--user 0:0`, weil der Socket nur root offensteht; `--network none`, weil Docker selbst das Image lädt; `--no-healthcheck`, weil der Healthcheck des Images den Port 8010 fragt.
   - Keine Optionen zum Log: Es gilt der Log-Treiber des Rechners, auf DSM `db`, der Optionen wie `max-size` womöglich ablehnt. Der Updater schreibt nur bei Updates und Fehlern ins Log, nicht bei jedem Herzschlag. So erscheinen seine Meldungen in DSM unter Container → `stowly-updater` → Protokoll.
   - **Journal und Aufräumen:** Während eines Updates liegt `update/journal` mit der eigenen ID des Updaters; der alte Container heißt so lange `<name>-vorher`. Bleibt nach einem Absturz einer übrig, räumt der Updater ihn beim nächsten Lauf auf.
@@ -872,17 +850,17 @@ Für einen Container, der per Mausklick in der Docker-Oberfläche entstand (ohne
     - **Ohne Herzschlag** (`updater_ready` falsch) zeigt sie den Befehl mit einer Warnung, denn ein großes Image kann länger laden, als der Herzschlag frisch bleibt.
     - **Während eines Updates** fragt sie alle 10 Sekunden nach.
 - **Herzschlag:** alle 15 Sekunden `updater` mit `seen_at`, `updater=2`, `kind=container`, `version` und `target`.
-- **Ziel:** der andere Container mit derselben Quelle für `/data` wie der Updater selbst. So übersteht die Zuordnung neue Container-IDs. Trägt das Ziel Labels von Docker Compose (`com.docker.compose.project`), weigert sich der Updater (`failed`: „Dieser Container gehört zu Docker Compose; dafür gibt es updater/stowly-update.sh."). Sonst holte Compose beim nächsten `up` die Version aus der `.env` zurück.
+- **Ziel:** der andere Container mit derselben Quelle für `/data` wie der Updater selbst. So übersteht die Zuordnung neue Container-IDs. Trägt das Ziel Labels von Docker Compose (`com.docker.compose.project`), aktualisiert der Updater es nicht (10.6): kein Herzschlag, und eine Anforderung endet mit `failed`. Sonst holte Compose beim nächsten `up` das Image aus seiner Datei zurück.
 - **Update, Aufruf für Aufruf** (Engine API über `/var/run/docker.sock`, mindestens 1.40; auf DSM 6.2 ist es 1.41):
-  1. **Prüfen:** `GET /version`. Die Version aus `request` muss `VERSION_PATTERN` treffen. Aus der Anforderung zählt nur sie; das Repository stammt aus dem laufenden Ziel (`Config.Image` ohne Tag und Digest, sonst `STOWLY_IMAGE_REF`).
+  1. **Prüfen:** `GET /version`. Die Version aus `request` muss `VERSION_PATTERN` treffen. Aus der Anforderung zählt nur sie; das Repository stammt aus dem laufenden Ziel (`Config.Image` ohne Tag und Digest). Nennt das Ziel sein Image nur mit der ID, endet das Update mit `failed`.
   2. **Laden:** `state=installing`, dann `POST /images/create?fromImage=<repo>&tag=<version>`. Den Datenstrom bis zum Ende lesen: Ein `error` darin ist ein Fehlschlag, auch bei HTTP 200. Bis zu drei Versuche, danach `failed`; die alte Version läuft weiter.
   3. **Anhalten:** `POST /containers/<id>/stop?t=15`, dann prüfen, dass er steht.
-  4. **Sichern:** die Datenbank samt `-wal` und `-shm` nach `before-<alt>-<zeit>.sqlite3` kopieren (wie 10.6, drei bleiben).
+  4. **Sichern:** die Datenbank samt `-wal` und `-shm` nach `before-<alt>-<zeit>.sqlite3` kopieren; die drei neuesten Kopien bleiben (10.3).
   5. **Umbenennen:** `POST /containers/<id>/rename?name=<name>-vorher`, dazu ein Journal in `update/`, damit ein Absturz mittendrin aufgeräumt werden kann.
   6. **Neu anlegen:** `POST /containers/create?name=<name>` mit dem Klon (unten), weitere Netze per `POST /networks/<n>/connect`.
   7. **Starten und warten:** `POST /containers/<neu>/start`, dann bis zu 180 Sekunden auf `State.Health.Status` `healthy`. `exited`, `dead` oder `unhealthy` gelten als Fehlschlag.
   8. **Erfolg:** den alten Container löschen (`DELETE /containers/<alt>`, nie mit `v=1`, das löschte anonyme Volumes); alte Images derselben Herkunft aufräumen, die neue und die vorige Version bleiben; `done`, `request` löschen.
-  9. **Sonst zurück:** das Ende des Logs des neuen Containers in `log`, ihn anhalten und löschen, die Kopie der Datenbank zurückspielen, den alten Container zurückbenennen, starten und warten. Dann `failed` wie beim Host-Updater.
+  9. **Sonst zurück:** das Ende des Logs des neuen Containers in `log`, ihn anhalten und löschen, die Kopie der Datenbank zurückspielen, den alten Container zurückbenennen, starten und warten. Dann `failed` mit „Die neue Version startete nicht, zurück auf <alt>.“ oder dem Grund des Abbruchs.
      - **Merker im Journal (seit 0.5.1):** Muss die Datenbank zurück, steht vor dem Löschen des neuen Containers `phase=rollback` im Journal, nach dem Zurückspielen `phase=restored`.
      - **Wiederanlauf bei `rollback`:** Er spielt die Datenbank zurück, auch wenn der neue Container schon weg ist.
      - **Wiederanlauf bei `restored`:** Er startet nur noch den alten Container. Ein zweites Zurückspielen nähme der schon wieder laufenden alten Version ihre neuen Daten.
@@ -892,9 +870,10 @@ Für einen Container, der per Mausklick in der Docker-Oberfläche entstand (ohne
      - **Umkehrbar:** Vor jedem Zurückspielen kommt die jetzige Datenbank samt `-wal` und `-shm` als `replaced-<zeit>.sqlite3` nach `update/`; die drei neuesten bleiben, das Log nennt den Namen.
      - **Fehlt der alte Container**, ist der neue der einzige. Der Updater löscht ihn dann nie, sondern startet ihn und wartet auf healthy.
 - **Klonregeln** (wie bei watchtower): Aus `Config` bleibt nur, was vom **alten Image** abweicht: `Env` je Variable, `Labels` je Schlüssel, `ExposedPorts`, `Volumes`, `Cmd`, `Entrypoint`, `Healthcheck`, `User`, `WorkingDir`, `StopSignal`. Die Oberfläche von DSM schreibt alle Umgebungsvariablen des Images in den Container; ohne diese Regel klebten sie am alten Image. `Hostname` bleibt, außer er ist die alte Kurz-ID. `HostConfig` wird unverändert übernommen (bei DSM auch der Log-Treiber `db` und `CpuShares`), Netze nur mit `IPAMConfig`, `Aliases`, `Links` und `DriverOpts`. Anonyme Volumes aus `Mounts` kommen als `<Name>:<Ziel>` in `Binds`, sonst startete der neue Container mit leerem `/data`.
-- **Sicherheit:** root mit Socket heißt root auf dem Rechner, wie beim Host-Updater. Der Updater hat kein Netz, liest aus `request` nur die Versionsnummer, spricht nur sein Ziel an und folgt in `/data/update` keinem Symlink (10.6).
-  - **Journal:** Er nimmt `update/journal` nur an, wenn root es geschrieben hat (Eigentümer 0, genau ein Link). Bevor er mit einem Wert daraus Docker anspricht, prüft er ihn: Jeder Container darin hat dieselbe Quelle für `/data` wie der Updater und ist nicht er selbst; das Repository ist das des Ziels bzw. `STOWLY_IMAGE_REF`; die Sicherung hat die Form `before-<version>-<zeit>.sqlite3`. Sonst `failed`, ohne Docker-Aufruf. Ein übernommener Server kann so keinen fremden Container anfassen.
-  - **Kein Downgrade:** Eine Version, die nicht neuer ist als die laufende (Label `org.opencontainers.image.version`, sonst der Tag), lehnt er ab. Das gilt auch für den Host-Updater.
+- **Sicherheit:** root mit Socket heißt root auf dem Rechner. Der Updater hat kein Netz, liest aus `request` nur die Versionsnummer und spricht nur sein Ziel an.
+  - **Kein Symlink:** In `/data/update` schreibt der Server ohne Rechte, der Updater als root. Der Updater öffnet dort Ordner und Dateien deshalb, ohne einem Link zu folgen, schreibt über eigene Zwischendateien und kopiert nur echte Dateien. Liegt ein Link vor, bricht er mit `failed` ab.
+  - **Journal:** Er nimmt `update/journal` nur an, wenn root es geschrieben hat (Eigentümer 0, genau ein Link). Bevor er mit einem Wert daraus Docker anspricht, prüft er ihn: Jeder Container darin hat dieselbe Quelle für `/data` wie der Updater und ist nicht er selbst; das Repository ist das des Ziels; die Sicherung hat die Form `before-<version>-<zeit>.sqlite3`. Sonst `failed`, ohne Docker-Aufruf. Ein übernommener Server kann so keinen fremden Container anfassen.
+  - **Kein Downgrade:** Eine Version, die nicht neuer ist als die laufende (Label `org.opencontainers.image.version`, sonst der Tag), lehnt er ab.
   - **Kopien** der Datenbank bekommen nur Lese- und Schreibrechte, nie setuid, setgid oder sticky.
 - **Kein Selbst-Update:** Der Updater bleibt auf der Version, mit der er angelegt wurde. Ist `updater_version` älter als der Server, rät die App, den Befehl erneut auszuführen.
 
@@ -914,7 +893,7 @@ Alles liegt in `/data/tls` (Rechte 0700), nicht in der Datenbank und damit in ke
 
 - Geschrieben wird über eine Zwischendatei mit `fsync` und `os.replace`. Das Log nennt Fingerabdrücke, nie einen Schlüssel.
 - **Beim Start:** Liegen `ca.crt` und `ca.key` da, lädt Stowly sie, wenn sie taugen: selbst signiert, CA mit `keyCertSign`, Schlüssel passt und ist unverschlüsselt, P-256, P-384 oder RSA ab 2048 Bit, noch mindestens 30 Tage gültig. So lässt sich auch eine vorhandene CA von Hand hineinlegen. Fehlt nur eine der beiden Dateien oder taugt eine nicht, meldet Stowly das (`HttpsStatus.problem`, auch ohne HTTPS-Listener) und überschreibt nichts. Fehlen beide, erzeugt Stowly eine neue CA.
-- **Die CA entsteht immer**, auch ohne `STOWLY_HTTPS_PORT`: Das Koppeln eines Pi braucht sie auch hinter einem Reverse Proxy. Zertifikat des Servers und täglicher Job gibt es nur mit HTTPS-Listener.
+- **Die CA entsteht immer**, auch ohne HTTPS-Listener (im Quell-Checkout ohne `--https-port`): Das Koppeln eines Pi braucht sie auch hinter einem Reverse Proxy. Zertifikat des Servers und täglicher Job gibt es nur mit HTTPS-Listener.
 - `CaInfo.created_by_stowly` erkennt Stowly am Namen „Stowly CA <6 Hex>".
 - **Sicherungen** enthalten `/data/tls` nicht. Wer umzieht, nimmt das Volume mit; sonst entsteht eine neue CA, und jedes Gerät muss neu vertrauen.
 
@@ -935,7 +914,7 @@ Alles liegt in `/data/tls` (Rechte 0700), nicht in der Datenbank und damit in ke
 
 ### 11.4 Der HTTPS-Listener
 
-- Zwei `uvicorn.Server` in einer Ereignisschleife, dieselbe App: HTTP auf `STOWLY_PORT` (8010), HTTPS auf `STOWLY_HTTPS_PORT` (im Image 8443; ohne die Variable kein HTTPS, auch in Tests und beim Entwickeln). Beide mit `lifespan` aus und ohne Proxy-Kopfzeilen; der Lebenszyklus der App umschließt beide, damit die Dienste stehen, bevor ein Port aufgeht, und erst nach beiden enden.
+- Zwei `uvicorn.Server` in einer Ereignisschleife, dieselbe App: HTTP auf 8010, HTTPS auf 8443, beide fest im Image (7); einen anderen Port nach außen gibt die Port-Zuordnung von Docker. Im Quell-Checkout, in Tests und beim Entwickeln gibt es HTTPS nur mit `--https-port`. Beide mit `lifespan` aus und ohne Proxy-Kopfzeilen; der Lebenszyklus der App umschließt beide, damit die Dienste stehen, bevor ein Port aufgeht, und erst nach beiden enden.
 - **Start:** erst HTTP; scheitert es, endet der Prozess mit Exit-Code 3. Dann HTTPS; scheitert es, läuft HTTP weiter, und `HttpsStatus.problem` sagt warum: „Der Port 8443 ist belegt oder nicht erlaubt (Einzelheiten im Log)." bzw. das Problem der CA. Die genaue Ursache eines belegten Ports schreibt uvicorn nur ins Log.
 - **Vorher** prüft Stowly, ob es in `/data` schreiben darf. Wenn nicht, startet statt der App eine Hilfeseite auf dem HTTP-Port ([`betrieb.md`](betrieb.md), 19.1).
 - **Signale:** Stowly fängt sie selbst und beendet beide Listener; `release_waiting` läuft vor dem Abbau (Nachschlagen mit Wartezeit).
@@ -949,26 +928,28 @@ Die App führt im Assistenten durch die Schritte je Plattform; die CA kommt übe
 
 ## 12. Einstellungen aus der App
 
-Was früher nur in der Umgebung stand, geht seit 0.3.0 auch in der App (`GET` und `PATCH /api/server-config`, [`sync-protokoll.md`](sync-protokoll.md), 11.7). Die Umgebung geht vor: Ein Wert aus `.env` oder aus den Einstellungen des Containers ist in der App nur zu sehen (`source: env`, `PATCH` antwortet 409).
+Was nicht zu den fünf Variablen gehört (7), stellt man in der App ein (`GET` und `PATCH /api/server-config`, [`sync-protokoll.md`](sync-protokoll.md), 11.7). Jedes Feld ist dort änderbar; seine Quelle ist `app` oder `default`. Steht am Container noch eine Variable, die bis 0.6.1 einen dieser Werte setzte, startet Stowly nicht und nennt den Ort in der App (7).
 
 | Einstellung | Wirksam ist | Gelesen |
 |---|---|---|
-| Haushalts-Passwort | `STOWLY_PASSWORD` (beim Start als Hash übernommen), sonst der Hash aus der App | bei jeder Anmeldung |
-| Kontakt für die Push-Dienste | `STOWLY_PUSH_CONTACT`, sonst der Kontakt aus der App, sonst keiner | bei jeder Zustellung, in der Tagesnachricht und vor jedem Aufruf unter `/api/push` |
-| Updates | `STOWLY_UPDATE_REPO` (immer an), sonst der Schalter in der App mit `STOWLY_UPDATE_REPO_DEFAULT`, sonst aus | vor jeder Abfrage bei GitHub |
-| Sicherung: öffentliche Schlüssel (seit 0.4.0, 3.1) | `STOWLY_BACKUP_RECIPIENTS`, sonst die Liste aus der App (höchstens 10; Hinzufügen nur mit dem Haushalts-Passwort, Entfernen ohne), sonst keine | bei jedem Takt des Zeitplans und vor jedem „Jetzt sichern" |
-| Sicherung: an oder aus | fest an mit Schlüsseln aus der Umgebung, sonst der Schalter in der App, sonst an | ebenso |
-| Sicherung: Uhrzeit | `STOWLY_BACKUP_TIME`, sonst die Uhrzeit aus der App, sonst `03:30` | ebenso |
-| Sicherung: Ordner (3.5) | `STOWLY_BACKUP_DIR`, sonst `/backups` (eingebunden und beschreibbar), sonst `/data/backups`; in der App nur zu sehen | ebenso, dazu bei jeder Anfrage nach dem Zustand |
-| Home Assistant: Adresse, Token und Liste (seit 0.4.0, 5.1) | als Gruppe: aus der Umgebung, sobald eine der drei Variablen gesetzt ist, sonst aus der App | vor jedem Lauf des Abgleichs und bei jeder Prüfung |
-| Sensor-Token (6) | `STOWLY_HA_SUMMARY_TOKEN`, sonst der Token aus der App | bei jeder Anfrage des Sensors |
-| Zertifizierungsstelle für HA | nur `STOWLY_HA_CA` | beim Start |
-| Port des HTTPS-Listeners | nur `STOWLY_HTTPS_PORT` | beim Start |
+| Haushalts-Passwort | der Hash aus der App (`meta.password_hash`); vergessen: `--set-password` (unten) | bei jeder Anmeldung |
+| Kontakt für die Push-Dienste (4.1) | der Kontakt aus der App, sonst keiner | bei jeder Zustellung, in der Tagesnachricht und vor jedem Aufruf unter `/api/push` |
+| Updates (10.1) | der Schalter in der App mit dem Repository aus `config.UPDATE_REPO`, sonst aus | vor jeder Abfrage bei GitHub |
+| Sicherung: öffentliche Schlüssel (seit 0.4.0, 3.1) | die Liste aus der App (höchstens 10; Hinzufügen nur mit dem Haushalts-Passwort, Entfernen ohne), sonst keine | bei jedem Takt des Zeitplans und vor jedem „Jetzt sichern" |
+| Sicherung: an oder aus | der Schalter in der App, sonst an | ebenso |
+| Sicherung: Uhrzeit | die Uhrzeit aus der App, sonst `03:30` | ebenso |
+| Sicherung: Ordner (3.5) | `/backups` (eingebunden und beschreibbar), sonst `/data/backups`; in der App nur zu sehen | ebenso, dazu bei jeder Anfrage nach dem Zustand |
+| Home Assistant: Adresse, Token und Liste (seit 0.4.0, 5.1) | als Gruppe aus der App | vor jedem Lauf des Abgleichs und bei jeder Prüfung |
+| Sensor-Token (6) | der Token aus der App, sonst keiner | bei jeder Anfrage des Sensors |
+| Zertifizierungsstelle für HA | nur `STOWLY_HA_CA` (7) | beim Start |
+| Ports für HTTP und HTTPS | fest im Image, 8010 und 8443 (11.4); nach außen die Port-Zuordnung von Docker | beim Start |
 | Adressen, externe Ports, Fortschritt des Assistenten | nur App oder gelernt | bei Gebrauch |
-| KI-Vorschläge: API-Schlüssel (seit 0.6.0, 13.2) | `STOWLY_ANTHROPIC_API_KEY`, sonst der Schlüssel aus der App, sonst keiner | bei jeder Anfrage nach Vorschlägen und jeder Prüfung |
+| KI-Vorschläge: API-Schlüssel (seit 0.6.0, 13.2) | der Schlüssel aus der App, sonst keiner | bei jeder Anfrage nach Vorschlägen und jeder Prüfung |
 | KI-Vorschläge: Modell (13.2) | nur App, sonst `claude-opus-5-5` | ebenso |
 
 - **Ohne Neustart:** Versand von Push, Tagesnachricht, Abfrage bei GitHub, Sicherung und Abgleich mit HA laufen immer und lesen den wirksamen Wert erst beim Einsatz; der Sensor bei jeder Anfrage, die KI-Vorschläge bei jedem Auftrag. Wird der Schalter für Updates eingeschaltet, kommt die erste Abfrage nach `UPDATE_CHECK_FIRST_S` (60) Sekunden. Eine Änderung der Sicherung weckt den Zeitplan, eine von HA den Abgleich.
+- **Passwort vergessen:** `python -m stowly --set-password` im Terminal des Containers, als Benutzer `stowly` (uid 10001), dem die Datenbank gehört: in DSM unter Container → Details → Terminal, mit Docker Compose `docker compose exec stowly python -m stowly --set-password`. Der Befehl fragt das neue Passwort zweimal ohne Anzeige und speichert nur den Hash. Ein laufender Server braucht keinen Neustart; angemeldete Geräte bleiben angemeldet, ihre Tokens gelten weiter. Läuft der Aufruf unter einem anderen Benutzer (etwa als root), ändert er nichts, endet mit Exit-Code 2 und nennt den Aufruf `docker exec -it -u stowly <Container> python -m stowly --set-password`. Das Passwort steht in keiner Ausgabe ([`betrieb.md`](betrieb.md), 19).
+- **Entwicklung:** Mit `--dev` legt der erste Start ohne Passwort `stowly` als Hash an.
 - **Gespeichert** in `server_config`, je Schlüssel ein JSON-Wert mit Zeitpunkt und Gerät. Dort steht nie ein Geheimnis; die Tabelle ist in jeder Sicherung. Schlüssel aus der App: `push_contact`, `update_enabled`, `backup_enabled`, `backup_time`, `backup_recipients` (je `{key, added_at}`), `ha_url`, `ha_todo_entity`, `ai_model`; dazu Merker ohne Geheimnis: `ha_token_set_at`, `ha_sensor_set_at`, `ai_key_set_at`, `ha_links_entity` (5.4) und `ai_usage` (13.7); die letzten beiden schreibt der Server selbst.
 - **Tokens aus der App** (HA und Sensor) und der **API-Schlüssel für Anthropic** (13.2) stehen nicht in `server_config`, sondern in `/data/secrets` (5.1), den keine Sicherung enthält. Wer umzieht, nimmt den Datenordner mit; sonst sind sie neu einzutragen, und der Zustand sagt es.
 
@@ -1003,16 +984,16 @@ Die Seite „Was koche ich?“ (`/kochen`) schlägt Rezepte aus dem Vorrat vor, 
 ### 13.2 Einrichten
 
 - **Schlüssel anlegen:** auf console.anthropic.com, am besten einen eigenen für Stowly mit Ausgabenlimit. Die Kosten trägt das Konto des Schlüssels.
-- **Eintragen:** in der App unter Einstellungen → „KI-Vorschläge“ (`PATCH /api/server-config/ai`), oder als `STOWLY_ANTHROPIC_API_KEY` in der Umgebung. Die Umgebung geht vor; der Schlüssel ist dann in der App gesperrt (`source: env`, `PATCH` mit `key` gibt 409). „Prüfen“ geht trotzdem.
-- **Form**, in App und Umgebung gleich geprüft:
+- **Eintragen:** in der App unter Einstellungen → „KI-Vorschläge“ (`PATCH /api/server-config/ai`). Eine Umgebungsvariable dafür gibt es nicht.
+- **Form**, beim Speichern geprüft:
   - an den Rändern gekürzt;
   - nur druckbares ASCII ohne Leerraum;
   - beginnt mit `sk-ant-`;
   - kein Admin-Schlüssel (`sk-ant-admin…`);
   - höchstens 300 Zeichen.
 
-  Eine falsche Form gibt in der App 422 an `["body", "key"]`, aus der Umgebung einen Konfigurationsfehler beim Start; beide nennen den Wert nie.
-- **Gespeichert** wird der Schlüssel aus der App in `/data/secrets/anthropic_key.json` mit Zeitpunkt, wie die Tokens für HA (5.1). In `server_config` steht nur der Merker `ai_key_set_at`.
+  Eine falsche Form gibt 422 an `["body", "key"]`, ohne den Wert zu nennen.
+- **Gespeichert** wird der Schlüssel in `/data/secrets/anthropic_key.json` mit Zeitpunkt, wie die Tokens für HA (5.1). In `server_config` steht nur der Merker `ai_key_set_at`.
   - Nie steht er in der Datenbank, einer Sicherung, einer Antwort, einem Ereignis oder dem Log.
   - Nach dem Zurückspielen auf einem anderen Rechner fehlt die Datei. `problem` sagt dann: „Der API-Schlüssel für die KI-Vorschläge fehlt (steht in keiner Sicherung); bitte neu eintragen.“
 - **Modell:** `claude-opus-5-5` (Vorgabe, die besten Vorschläge), `claude-sonnet-5-5` (etwa halb so teuer) oder `claude-haiku-5-5` (am günstigsten). Gewählt in der App (`server_config.ai_model`), wirksam ab dem nächsten Auftrag.
@@ -1051,7 +1032,7 @@ Es gelten die Bedingungen von Anthropic für die API. Die App sagt das alles in 
   - keine Spuren über OpenTelemetry;
   - kein Log (`ANTHROPIC_LOG`).
 
-  Einer Weiterleitung folgt der Client nicht. Nur mit `--dev` lenkt `STOWLY_ANTHROPIC_BASE_URL` auf eine nachgebildete API unter `http://127.0.0.1:<port>`, für die e2e-Tests der App.
+  Einer Weiterleitung folgt der Client nicht. Nur mit `--dev` lenkt das Argument `--anthropic-url` auf eine nachgebildete API unter `http://127.0.0.1:<port>`, für die e2e-Tests der App (7).
 - **Anfrage:** Messages API (`messages.create`) mit strukturierter Ausgabe: ein festes JSON-Schema in `output_config.format`, gebaut wie bei `messages.parse`. Das Schema prüft Stowly selbst, erst nachdem es `stop_reason` gelesen hat. So bleibt eine Ablehnung mitten in der Ausgabe eine Ablehnung, samt Modell, Tokens und `request-id` im Log.
   - `output_config.effort` = `low` (`COOK_EFFORT`), `max_tokens` 8000 (`COOK_MAX_TOKENS`).
   - Kein Parameter `thinking`: Die Modelle denken adaptiv, wie sie es von sich aus tun (bei Opus 5.5 lässt es sich nicht abschalten), und `effort` low hält das kurz. Das Denken zählt zu `max_tokens`.

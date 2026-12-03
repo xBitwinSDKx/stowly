@@ -1,8 +1,8 @@
 """Benachrichtigungen per Web-Push (docs/integrationen.md, Abschnitt 4).
 
 Alles mit Geräte-Token. Ein Gerät hat höchstens ein Abo; es gehört zum Gerät und endet mit
-dessen Abmeldung. Ohne wirksamen Kontakt (``STOWLY_PUSH_CONTACT`` oder aus der App) antworten alle
-Aufrufe mit 503 ``not_configured``.
+dessen Abmeldung. Ohne Kontakt für die Push-Dienste aus der App antworten alle Aufrufe mit 503
+``not_configured``.
 """
 
 import sqlite3
@@ -27,13 +27,13 @@ router = APIRouter(prefix="/push", tags=["push"])
 
 PUSH_OFF = (
     "Push ist auf diesem Server aus: Es fehlt der Kontakt für die Push-Dienste "
-    "(Einstellungen → Einrichtung und Zugang, oder STOWLY_PUSH_CONTACT)."
+    "(Einstellungen → Einrichtung und Zugang)."
 )
 
 
-def _require_push(settings: Settings, con: sqlite3.Connection) -> None:
-    """503, solange es keinen wirksamen Kontakt gibt; gelesen bei jedem Aufruf (ohne Neustart)."""
-    if serverconfig.push_contact(settings, con) is None:
+def _require_push(con: sqlite3.Connection) -> None:
+    """503, solange es keinen Kontakt gibt; gelesen bei jedem Aufruf (ohne Neustart)."""
+    if serverconfig.push_contact(con) is None:
         raise ApiError(503, ErrorCode.NOT_CONFIGURED, PUSH_OFF)
 
 
@@ -41,7 +41,7 @@ def _require_push_fresh(settings: Settings) -> None:
     """Wie ``_require_push``, mit eigener Verbindung (für Aufrufe in der Ereignisschleife)."""
     con = db.connect(settings.database_path)
     try:
-        _require_push(settings, con)
+        _require_push(con)
     finally:
         con.close()
 
@@ -54,19 +54,17 @@ def _service(request: Request) -> push.PushService:
 
 
 @router.get("/key", operation_id="get_push_key", response_model=PushKey)
-def get_push_key(_device: CurrentDevice, request: Request, response: Response, con: Db) -> PushKey:
+def get_push_key(_device: CurrentDevice, response: Response, con: Db) -> PushKey:
     """Der öffentliche VAPID-Schlüssel des Servers für pushManager.subscribe."""
-    _require_push(get_settings(request), con)
+    _require_push(con)
     response.headers["Cache-Control"] = "no-store"
     return PushKey(public_key=push.public_key(con))
 
 
 @router.put("/subscription", operation_id="put_push_subscription", status_code=204)
-def put_push_subscription(
-    body: PushSubscriptionInput, _device: CurrentDevice, request: Request, con: Db
-) -> None:
+def put_push_subscription(body: PushSubscriptionInput, _device: CurrentDevice, con: Db) -> None:
     """Legt das Push-Abo dieses Geräts an oder ersetzt es. Unbekannter Push-Dienst: 422."""
-    _require_push(get_settings(request), con)
+    _require_push(con)
     problems = push.check(body.endpoint, body.keys.p256dh, body.keys.auth, body.origin)
     if problems:
         raise ApiError(
@@ -87,9 +85,9 @@ def put_push_subscription(
 
 
 @router.delete("/subscription", operation_id="delete_push_subscription", status_code=204)
-def delete_push_subscription(_device: CurrentDevice, request: Request, con: Db) -> None:
+def delete_push_subscription(_device: CurrentDevice, con: Db) -> None:
     """Löscht das Push-Abo dieses Geräts. Wiederholbar, auch ohne Abo."""
-    _require_push(get_settings(request), con)
+    _require_push(con)
     push.remove(con, _device["id"])
 
 

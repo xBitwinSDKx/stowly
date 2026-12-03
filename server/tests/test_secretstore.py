@@ -156,7 +156,6 @@ def test_writers_take_turns(tmp_path):
 
 
 def test_a_folder_that_cannot_be_created_is_a_problem_and_the_server_still_starts(settings):
-    settings.data_dir.mkdir(parents=True)
     settings.secrets_dir.write_text("kein Ordner", encoding="utf-8")  # da kann kein Ordner hin
     app = create_app(settings, ha_transport=httpx2.MockTransport(FakeHA()))
     assert app.state.secrets.problem == secretstore.NOT_PREPARED

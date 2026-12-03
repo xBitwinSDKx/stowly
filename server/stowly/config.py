@@ -18,21 +18,18 @@ import re
 import ssl
 import zoneinfo
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
-import pyrage
-
 from stowly.contract.limits import LIMITS
-from stowly.contract.timeutil import is_time_of_day
 
 # server/stowly/config.py -> Wurzel des Repositorys (nur in einem Quell-Checkout sinnvoll)
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEV_PASSWORD = "stowly"
 # Das Repository der Releases auf GitHub: Dort fragt Stowly nach neuen Versionen, sobald der Schalter „Nach
-# Updates suchen" in der App an ist (docs/integrationen.md, Abschnitt 10).
+# neuen Versionen suchen“ in der App an ist (docs/integrationen.md, Abschnitt 10).
 UPDATE_REPO = "xBitwinSDKx/stowly"
 # Open Food Facts. Nur ein Test im Entwicklungsmodus nennt einen Ersatz auf diesem Rechner (``--off-url``).
 OFF_URL = "https://world.openfoodfacts.org"
@@ -103,17 +100,6 @@ ENVIRONMENT = (
     "STOWLY_LOG_LEVEL",
     "STOWLY_CSP",
     "STOWLY_HA_CA",
-    # Der zweite Weg neben der App: Was hier steht, geht vor und ist in der App gesperrt.
-    "STOWLY_PASSWORD",
-    "STOWLY_PUSH_CONTACT",
-    "STOWLY_BACKUP_RECIPIENTS",
-    "STOWLY_BACKUP_TIME",
-    "STOWLY_HA_URL",
-    "STOWLY_HA_TOKEN",
-    "STOWLY_HA_TODO_ENTITY",
-    "STOWLY_HA_SUMMARY_TOKEN",
-    "STOWLY_ANTHROPIC_API_KEY",
-    "STOWLY_UPDATE_REPO",
 )
 
 # So beginnen die Zeilen, die ``python -m stowly`` beim Start zur Umgebung auf die Standardfehlerausgabe
@@ -134,6 +120,13 @@ class Refusal:
     # Variable nichts am festen Ort und wird nur genannt.
     harmless: str | None = None
 
+
+# Adresse, Token und To-do-Liste von Home Assistant gehören zusammen und haben deshalb eine Abhilfe.
+_HA_IN_APP = Refusal(
+    "Die Zeile löschen und die Verbindung zu Home Assistant (Adresse, Token und To-do-Liste) in der App "
+    "eintragen, in den Einstellungen unter „Home Assistant und Bring!“; bis dahin ruht der Abgleich der "
+    "Einkaufsliste."
+)
 
 # Die Abbruch-Liste: Namen, die Stowly bis 0.6.1 aus der Umgebung las und die es nicht mehr gibt. Steht einer
 # davon noch am Container, liefe Stowly sonst still anders als eingestellt (anderer Port, leerer Datenordner,
@@ -185,10 +178,40 @@ REFUSED = {
         "Die Zeile löschen; Stowly spricht immer mit https://api.anthropic.com, nur Tests nennen mit dem "
         "Argument --anthropic-url einen Ersatz."
     ),
+    # Was es nur noch in der App gibt. Kein harmloser Wert: Jeder eigene Wert fiele sonst still aus.
+    "STOWLY_PASSWORD": Refusal(
+        "Die Zeile löschen; das Passwort gilt weiter, wenn Stowly 0.3.0 oder neuer einmal damit lief, und "
+        "ein vergessenes setzt python -m stowly --set-password im Terminal des Containers neu."
+    ),
+    "STOWLY_PUSH_CONTACT": Refusal(
+        "Die Zeile löschen und den Kontakt für Push in der App eintragen, in den Einstellungen unter "
+        "„Einrichtung und Zugang“; bis dahin kommen keine Benachrichtigungen."
+    ),
+    "STOWLY_BACKUP_RECIPIENTS": Refusal(
+        "Die Zeile löschen und die öffentlichen Schlüssel in der App eintragen, in den Einstellungen unter "
+        "„Sicherung“; bis dahin ruht die automatische Sicherung."
+    ),
+    "STOWLY_HA_URL": _HA_IN_APP,
+    "STOWLY_HA_TOKEN": _HA_IN_APP,
+    "STOWLY_HA_TODO_ENTITY": _HA_IN_APP,
+    "STOWLY_HA_SUMMARY_TOKEN": Refusal(
+        "Die Zeile löschen und in der App einen neuen Token erzeugen, in den Einstellungen unter „Home "
+        "Assistant und Bring!“ mit „Sensor-Token erzeugen“; er gehört in die secrets.yaml von Home Assistant, "
+        "danach Home Assistant neu starten. Bis dahin antwortet der Sensor nicht."
+    ),
+    "STOWLY_ANTHROPIC_API_KEY": Refusal(
+        "Die Zeile löschen und den API-Schlüssel von Anthropic in der App eintragen, in den Einstellungen "
+        "unter „KI-Vorschläge“; bis dahin gibt es keine Vorschläge von Claude."
+    ),
+    "STOWLY_UPDATE_REPO": Refusal(
+        "Die Zeile löschen und in der App den Schalter „Nach neuen Versionen suchen“ einschalten, in den "
+        "Einstellungen unter „Aktualisierung“; bis dahin fragt Stowly nicht nach neuen Versionen."
+    ),
 }
 
 # Früher gültige Namen, die mit jedem Wert ohne Wirkung sind: was ein Image bis 0.6.1 selbst setzte, der
-# Kontakt für Open Food Facts und die Namen der früheren Compose-Datei, falls deren .env im Container ankommt.
+# Kontakt für Open Food Facts, die Namen der früheren Compose-Vorlage, falls sie im Container ankommen,
+# und die Uhrzeit der Sicherung (in der App, sonst 03:30; gesichert wird weiter).
 OBSOLETE = frozenset(
     {
         "STOWLY_IMAGE_REF",
@@ -200,6 +223,7 @@ OBSOLETE = frozenset(
         "STOWLY_PUBLISH",
         "STOWLY_VOLUME",
         "STOWLY_USB_GID",
+        "STOWLY_BACKUP_TIME",
     }
 )
 
@@ -394,42 +418,6 @@ def _timezone(env: Mapping[str, str]) -> str:
     return name
 
 
-def _backup_recipients(env: Mapping[str, str]) -> tuple[str, ...]:
-    """Öffentliche age-Schlüssel (X25519, ``age1…``), getrennt durch Komma oder Leerraum.
-
-    Die Meldung nennt nur die Stelle, nie den Wert: Wer aus Versehen einen privaten Schlüssel
-    einträgt, soll ihn nicht auch noch im Log wiederfinden.
-    """
-    raw = _text(env, "STOWLY_BACKUP_RECIPIENTS")
-    if raw is None:
-        return ()
-    keys = [part for part in re.split(r"[\s,]+", raw) if part]
-    for number, key in enumerate(keys, start=1):
-        if key.upper().startswith("AGE-SECRET-KEY-"):
-            raise ValueError(
-                f"STOWLY_BACKUP_RECIPIENTS: Eintrag {number} ist ein privater Schlüssel. Hierher gehören nur "
-                "öffentliche Schlüssel (age1…); der private gehört nicht auf den Server."
-            )
-        try:
-            pyrage.x25519.Recipient.from_str(key)
-        except Exception:
-            raise ValueError(
-                f"STOWLY_BACKUP_RECIPIENTS: Eintrag {number} ist kein öffentlicher age-Schlüssel "
-                "(age1…, erzeugt mit age-keygen)."
-            ) from None
-    return tuple(dict.fromkeys(keys))
-
-
-def _time_of_day(env: Mapping[str, str], name: str) -> str | None:
-    """Eine Uhrzeit ``HH:MM``; ``None``, wenn die Variable fehlt (dann gilt der Wert aus der App)."""
-    raw = _text(env, name)
-    if raw is None:
-        return None
-    if not (raw.isascii() and is_time_of_day(raw)):
-        raise ValueError(f"{name}: Der Wert ist keine Uhrzeit HH:MM (00:00 bis 23:59).")
-    return raw
-
-
 def _plain_ascii(text: str) -> bool:
     """Druckbares ASCII ohne Leerraum: Das gehört in Kopfzeilen und Adressen."""
     return text.isascii() and all(" " < char <= "~" for char in text)
@@ -439,7 +427,7 @@ def normalize_ha_url(raw: str) -> str | None:
     """Eine Adresse von Home Assistant: ``http(s)://Host[:Port]``, ohne Pfad, Abfrage und Zugangsdaten.
 
     Ein ``/`` am Ende ist erlaubt und fällt weg. Liefert ``scheme://netloc``; ``None``, wenn die Adresse
-    nicht taugt. Dieselbe Prüfung gilt für ``STOWLY_HA_URL`` und die Adresse aus der App (``haconfig.py``).
+    nicht taugt. Die Adresse aus der App prüft ``haconfig.check_url`` damit und mit weiteren Regeln.
     """
     if not _plain_ascii(raw) or "?" in raw or "#" in raw or "@" in raw:
         return None
@@ -456,33 +444,6 @@ def normalize_ha_url(raw: str) -> str | None:
     ):
         return None
     return f"{parts.scheme}://{parts.netloc}"
-
-
-def _ha_url(env: Mapping[str, str]) -> str | None:
-    """``STOWLY_HA_URL`` nach ``normalize_ha_url``.
-
-    Die Meldung zitiert den Wert nicht: Er könnte Zugangsdaten enthalten.
-    """
-    raw = _text(env, "STOWLY_HA_URL")
-    if raw is None:
-        return None
-    url = normalize_ha_url(raw)
-    if url is None:
-        raise ValueError(
-            "STOWLY_HA_URL: erwartet ist eine Adresse wie http://192.168.1.20:8123 "
-            "(http oder https, ohne Pfad, Abfrage und Benutzerangabe)."
-        )
-    return url
-
-
-def _ha_todo_entity(env: Mapping[str, str]) -> str | None:
-    entity = _text(env, "STOWLY_HA_TODO_ENTITY")
-    if entity is not None and not HA_TODO_ENTITY.fullmatch(entity):
-        raise ValueError(
-            "STOWLY_HA_TODO_ENTITY: Der Wert ist keine To-do-Liste von Home Assistant "
-            "(Muster todo.<name>, etwa todo.zuhause)."
-        )
-    return entity
 
 
 def _ha_ca(env: Mapping[str, str]) -> Path | None:
@@ -504,34 +465,13 @@ def _ha_ca(env: Mapping[str, str]) -> Path | None:
     return path
 
 
-def _ha_summary_token(env: Mapping[str, str]) -> str | None:
-    token = _text(env, "STOWLY_HA_SUMMARY_TOKEN")
-    if token is None:
-        return None
-    if len(token) < HA_SUMMARY_TOKEN_MIN:
-        raise ValueError(
-            f"STOWLY_HA_SUMMARY_TOKEN: Der Token muss mindestens {HA_SUMMARY_TOKEN_MIN} Zeichen lang sein "
-            "(etwa: openssl rand -hex 32)."
-        )
-    if not _plain_ascii(token):
-        # Mit Leerraum oder anderen Zeichen käme er in keiner Kopfzeile Authorization unversehrt an.
-        raise ValueError(
-            "STOWLY_HA_SUMMARY_TOKEN: Erlaubt sind nur druckbare ASCII-Zeichen ohne Leerraum "
-            "(etwa: openssl rand -hex 32)."
-        )
-    return token
-
-
-_UPDATE_REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}")
-
-
 def anthropic_key_problem(key: str) -> str | None:
     """Die Form eines API-Schlüssels von Anthropic, schon am Rand gekürzt: ``None`` = in Ordnung, sonst der
     deutsche Satz dazu (nie mit dem Schlüssel).
 
-    Dieselbe Prüfung gilt für ``STOWLY_ANTHROPIC_API_KEY`` und den Schlüssel aus der App (``aiconfig.py``):
-    druckbares ASCII ohne Leerraum (er kommt so unversehrt in die Kopfzeile ``Authorization``), Anfang
-    ``sk-ant-``, höchstens ``LIMITS["ai_key"]`` Zeichen und kein Admin-Schlüssel.
+    Für den Schlüssel aus der App (``aiconfig.py``): druckbares ASCII ohne Leerraum (er kommt so unversehrt in
+    die Kopfzeile ``Authorization``), Anfang ``sk-ant-``, höchstens ``LIMITS["ai_key"]`` Zeichen und kein
+    Admin-Schlüssel.
     """
     if (
         not key
@@ -545,36 +485,10 @@ def anthropic_key_problem(key: str) -> str | None:
     return None
 
 
-def _anthropic_api_key(env: Mapping[str, str]) -> str | None:
-    """``STOWLY_ANTHROPIC_API_KEY`` nach ``anthropic_key_problem``; die Meldung nennt nie den Wert."""
-    key = _text(env, "STOWLY_ANTHROPIC_API_KEY")
-    if key is None:
-        return None
-    problem = anthropic_key_problem(key)
-    if problem is not None:
-        raise ValueError(f"STOWLY_ANTHROPIC_API_KEY: {problem}")
-    return key
-
-
-def _update_repo(env: Mapping[str, str]) -> str | None:
-    """``STOWLY_UPDATE_REPO``: das GitHub-Repository der Releases, ``<konto>/<name>``."""
-    repo = _text(env, "STOWLY_UPDATE_REPO")
-    if repo is None:
-        return None
-    if not _UPDATE_REPO.fullmatch(repo) or repo.split("/", 1)[1] in {".", ".."}:
-        raise ValueError(
-            "STOWLY_UPDATE_REPO: Der Wert ist kein GitHub-Repository (erwartet <konto>/<name>, "
-            "etwa beispiel/stowly)."
-        )
-    return repo
-
-
 def push_contact_valid(contact: str) -> bool:
-    """Ein Kontakt für die Push-Dienste (VAPID ``sub``): ``mailto:`` mit einer Adresse samt Domäne oder
-    ``https://`` mit Host, das Schema klein geschrieben, ohne Benutzerangabe.
-
-    Dieselbe Prüfung gilt für ``STOWLY_PUSH_CONTACT`` und den Kontakt aus der App
-    (docs/integrationen.md, Abschnitte 7 und 12).
+    """Ein Kontakt für die Push-Dienste (VAPID ``sub``) aus der App (docs/integrationen.md, Abschnitt 12):
+    ``mailto:`` mit einer Adresse samt Domäne oder ``https://`` mit Host, das Schema klein geschrieben, ohne
+    Benutzerangabe. Apple lehnt Nachrichten ohne gültigen Absender ab.
     """
     if not _plain_ascii(contact):
         return False
@@ -592,19 +506,6 @@ def push_contact_valid(contact: str) -> bool:
         and parts.username is None
         and parts.password is None
     )
-
-
-def _push_contact(env: Mapping[str, str]) -> str | None:
-    """``STOWLY_PUSH_CONTACT``: ``mailto:<Adresse>`` oder eine ``https://``-Adresse (VAPID ``sub``)."""
-    contact = _text(env, "STOWLY_PUSH_CONTACT")
-    if contact is None:
-        return None
-    if not push_contact_valid(contact):
-        raise ValueError(
-            "STOWLY_PUSH_CONTACT: erwartet ist mailto:<Adresse> oder eine https-Adresse "
-            "(Apple lehnt Nachrichten ohne gültigen Absender ab)."
-        )
-    return contact
 
 
 def _csp(env: Mapping[str, str]) -> str | None:
@@ -629,9 +530,7 @@ class Settings:
     port: int
     data_dir: Path
     web_dir: Path  # die gebaute Web-App
-    # Haushalts-Passwort aus STOWLY_PASSWORD, im Entwicklungsmodus ohne Angabe der Rückfall „stowly";
-    # None = keins aus der Umgebung, dann gilt der Hash aus der App (auth.py). Nie in einer Ausgabe (repr).
-    password: str | None = field(repr=False)
+    # Entwicklungsmodus (--dev): API-Dokumentation, beim ersten Start das Passwort DEV_PASSWORD (app.py).
     dev: bool
     off_enabled: bool  # Open Food Facts abfragen
     off_url: str
@@ -640,33 +539,13 @@ class Settings:
     csp: str | None = DEFAULT_CSP
     # Zeitzone für „heute" und alle Uhrzeiten (docs/integrationen.md, Abschnitt 2).
     timezone: str = DEFAULT_TIMEZONE
-    # Automatische Sicherung (docs/integrationen.md, Abschnitt 3): öffentliche age-Schlüssel und Uhrzeit, je
-    # nur aus der Umgebung; leer bzw. None = nicht gesetzt. Wirksam sind die Werte aus
-    # ``serverconfig.backup_setup``, die auch die App, die Vorgaben und die Wahl des Ordners kennen.
-    backup_recipients: tuple[str, ...] = ()
-    backup_time: str | None = None
-    # Home Assistant und Bring! (Abschnitt 5) und der Sensor (Abschnitt 6). Tokens nie in einer Ausgabe.
-    ha_url: str | None = None
-    ha_token: str | None = field(default=None, repr=False)
-    ha_todo_entity: str | None = None
+    # Die eigene Zertifizierungsstelle für Home Assistant (Abschnitt 5); None = nur die des Systems.
     ha_ca: Path | None = None
-    ha_summary_token: str | None = field(default=None, repr=False)
-    # Absender für Web-Push (Abschnitt 4.1); None = kein Push.
-    push_contact: str | None = None
-    # Updates über GitHub (Abschnitt 10): ein Repository „<konto>/<name>" aus STOWLY_UPDATE_REPO, das Updates
-    # fest einschaltet; None = der Schalter in der App entscheidet, mit ``UPDATE_REPO``.
-    update_repo: str | None = None
     # HTTPS durch Stowly selbst (Abschnitt 11): Port des Listeners im Container; None = kein HTTPS.
     https_port: int | None = None
     # Paket für den Pi (docs/sync-protokoll.md, 11.8): die Datei aus dem Bau des Images; None = der Server
     # baut es im Quell-Checkout selbst.
     pi_bundle: Path | None = None
-    # True: ``password`` ist der Rückfall des Entwicklungsmodus (DEV_PASSWORD). Er gilt wie STOWLY_PASSWORD,
-    # wird aber nie als Hash gespeichert (docs/sync-protokoll.md, Abschnitt 5).
-    password_fallback: bool = False
-    # KI-Vorschläge (docs/plan-0.6.md, 2): der API-Schlüssel von Anthropic aus STOWLY_ANTHROPIC_API_KEY; None =
-    # keiner aus der Umgebung, dann gilt der aus der App (aiconfig.py). Nie in einer Ausgabe (repr).
-    anthropic_api_key: str | None = field(default=None, repr=False)
     # Nur mit --dev: http://127.0.0.1:<port> der nachgebildeten Anthropic-API (e2e-Tests der App); None =
     # https://api.anthropic.com.
     anthropic_base_url: str | None = None
@@ -681,51 +560,9 @@ class Settings:
         return self.data_dir / "update"
 
     @property
-    def env_password(self) -> str | None:
-        """Das Passwort aus ``STOWLY_PASSWORD``, das der Server beim Start als Hash übernimmt; nie der
-        Rückfall des Entwicklungsmodus."""
-        return None if self.password_fallback else self.password
-
-    @property
-    def update_configured(self) -> bool:
-        """Nur die Umgebung: ``STOWLY_UPDATE_REPO`` ist gesetzt. Wirksam ist ``serverconfig.update_repo``,
-        das auch den Schalter in der App kennt (Abschnitt 12)."""
-        return self.update_repo is not None
-
-    @property
     def tz(self) -> zoneinfo.ZoneInfo:
         """Die Zeitzone des Servers (``STOWLY_TIMEZONE``), beim Start geprüft."""
         return zoneinfo.ZoneInfo(self.timezone)
-
-    # --- Home Assistant --------------------------------------------------------------------
-
-    @property
-    def ha_configured(self) -> bool:
-        """Adresse, Token und Liste gesetzt: Der Abgleich mit Bring! läuft."""
-        return None not in (self.ha_url, self.ha_token, self.ha_todo_entity)
-
-    @property
-    def ha_problem(self) -> str | None:
-        """Warum der Abgleich aus ist, obwohl etwas gesetzt ist (docs/integrationen.md, 5.1)."""
-        parts = {
-            "STOWLY_HA_URL": self.ha_url,
-            "STOWLY_HA_TOKEN": self.ha_token,
-            "STOWLY_HA_TODO_ENTITY": self.ha_todo_entity,
-        }
-        missing = [name for name, value in parts.items() if value is None]
-        if not missing or (len(missing) == len(parts) and self.ha_ca is None):
-            return None
-        if len(missing) == 1:
-            return f"{missing[0]} fehlt."
-        return f"{', '.join(missing[:-1])} und {missing[-1]} fehlen."
-
-    # --- Push ------------------------------------------------------------------------------
-
-    @property
-    def push_configured(self) -> bool:
-        """Nur die Umgebung: ``STOWLY_PUSH_CONTACT`` ist gesetzt. Wirksam ist ``serverconfig.push_contact``,
-        das auch den Kontakt aus der App kennt (Abschnitt 12)."""
-        return self.push_contact is not None
 
     @classmethod
     def from_env(
@@ -755,11 +592,6 @@ class Settings:
         if tls_port == http_port:
             raise ValueError("--port und --https-port: HTTP und HTTPS brauchen verschiedene Ports.")
 
-        password = _text(env, "STOWLY_PASSWORD")
-        fallback = password is None and dev
-        if fallback:
-            password = DEV_PASSWORD
-
         log_level = (_text(env, "STOWLY_LOG_LEVEL") or "info").lower()
         if log_level not in LOG_LEVELS:
             raise ValueError(
@@ -771,26 +603,15 @@ class Settings:
             port=http_port,
             data_dir=place.data_dir if data_dir is None else data_dir,
             web_dir=place.web_dir if web_dir is None else web_dir,
-            password=password,
             dev=dev,
             off_enabled=_off_enabled(env),
             off_url=_local_url("--off-url", off_url, dev, OFF_URL) or OFF_URL,
             log_level=log_level,
             csp=_csp(env),
             timezone=_timezone(env),
-            backup_recipients=_backup_recipients(env),
-            backup_time=_time_of_day(env, "STOWLY_BACKUP_TIME"),
-            ha_url=_ha_url(env),
-            ha_token=_text(env, "STOWLY_HA_TOKEN"),
-            ha_todo_entity=_ha_todo_entity(env),
             ha_ca=_ha_ca(env),
-            ha_summary_token=_ha_summary_token(env),
-            push_contact=_push_contact(env),
-            update_repo=_update_repo(env),
             https_port=tls_port,
             pi_bundle=place.pi_bundle,
-            password_fallback=fallback,
-            anthropic_api_key=_anthropic_api_key(env),
             anthropic_base_url=_local_url(
                 "--anthropic-url", anthropic_base_url, dev, "https://api.anthropic.com"
             ),

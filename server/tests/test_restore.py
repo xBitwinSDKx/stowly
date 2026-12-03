@@ -1001,8 +1001,8 @@ def test_the_status_without_anything(bench):
 
 @pytest.fixture
 def fresh(settings, tmp_path) -> Settings:
-    """Ein neuer Rechner: kein STOWLY_PASSWORD, ein leerer Datenordner."""
-    return dataclasses.replace(settings, password=None, data_dir=tmp_path / "neu")
+    """Ein neuer Rechner: ein leerer Datenordner, noch ohne Passwort."""
+    return dataclasses.replace(settings, data_dir=tmp_path / "neu")
 
 
 def test_first_start_with_the_password_of_the_backup(household, fresh, pairs, clock):
@@ -1506,7 +1506,6 @@ def test_after_a_restore_the_process_replaces_itself(monkeypatch):
 def started(settings, web_dir, monkeypatch) -> list:
     """``main`` mit nachgebildeten Listenern: Der erste Lauf bittet um einen Neustart, der zweite nicht. Dazu
     die Argumente, mit denen ``main`` die Ordner von ``settings`` nimmt."""
-    monkeypatch.setenv("STOWLY_PASSWORD", TEST_PASSWORD)
     monkeypatch.setenv("STOWLY_OFF_ENABLED", "0")
     monkeypatch.setattr(entry, "configure_logging", lambda _level: None)
     resumed: list[Settings] = []

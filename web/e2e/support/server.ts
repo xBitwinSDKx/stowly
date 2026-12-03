@@ -21,7 +21,8 @@
  *   127.0.0.1 nennt (`--off-url`, lookup.e2e.test.ts), behält die Vorgabe des Servers: an. Statt der
  *   Anthropic-API fragt der Server ebenso nur eine Nachbildung (`anthropicUrl`, cook.e2e.test.ts). Kein
  *   Test ruft einen fremden Dienst auf.
- * - Passwort: das Entwicklungs-Passwort von `--dev` (`PASSWORD` in device.ts).
+ * - Passwort: Mit `--dev` legt der erste Start „stowly“ als Hash an (`PASSWORD` in device.ts), wie jedes
+ *   andere Passwort in der Datenbank. Ohne (`dev: false`) gibt es keins, bis die App das erste setzt.
  *
  * Wer `startServer` ruft, ruft am Ende `dispose()` (in `afterAll`). Scheitert das, räumen
  * der Prozess selbst (Ereignis "exit") und zuletzt global-setup.ts auf. `startUntilExit` ist für einen
@@ -50,7 +51,7 @@ const LOCAL_URL = /^http:\/\/127\.0\.0\.1:\d+$/;
 export interface ServerOptions {
   /** Zusätzliche Umgebungsvariablen für den Server. */
   env?: Record<string, string>;
-  /** false: ohne `--dev`, also ohne das Entwicklungs-Passwort. Vorgabe true. */
+  /** false: ohne `--dev`; dann legt der Start kein Passwort an. Vorgabe true. */
   dev?: boolean;
   /** Ein HTTPS-Listener auf diesem Port (`--https-port`); ohne hat der Server im Quell-Checkout keinen. */
   httpsPort?: number;

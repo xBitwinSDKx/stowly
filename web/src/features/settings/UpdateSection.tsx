@@ -4,6 +4,7 @@ import {
   formatDate,
   formatTimestamp,
   isCoreError,
+  setupPath,
   toLocalDate,
   UPDATE_CHECK_INTERVAL_S,
   UPDATE_CHECK_MIN_GAP_S,
@@ -14,7 +15,7 @@ import {
   type UpdateStatus,
 } from "@/contract";
 import { ConfirmDialog, errorText, List, ListRow, Notice, Section, timeAgo, useNow, type NoticeTone } from "@/ui";
-import { Badge, Button, Spinner, Switch, useToast, type ToastTone } from "@/ui/base";
+import { Badge, Button, ButtonLink, Spinner, Switch, useToast, type ToastTone } from "@/ui/base";
 import { ChevronDownIcon, ChevronUpIcon, CircleCheckIcon, CloudOffIcon, DownloadIcon, ExternalLinkIcon, HourglassIcon, InfoIcon, RefreshIcon, WarningIcon } from "@/ui/icons";
 
 import { durationText, everyText } from "./HomeAssistantSection";
@@ -34,18 +35,69 @@ export const INSTALL_WARNING =
 const NOT_CONFIGURED = "Updates sind auf diesem Server aus. Einschalten unter Einstellungen → Aktualisierung.";
 const NO_UPDATER = "Der Updater auf dem Rechner meldet sich nicht. Anleitung: docs/betrieb.md, Abschnitt 9.";
 
-/**
- * Was unter dem Schalter „Nach neuen Versionen suchen" steht (`ServerConfig.update`,
- * docs/integrationen.md 12): ob er wirkt und woher der Wert kommt.
- */
+/** Was unter dem Schalter „Nach neuen Versionen suchen" steht (`ServerConfig.update`, docs/integrationen.md 12). */
 export function updateSwitchHint(update: UpdateConfig): string {
-  if (update.source === "env") {
-    return "Fest eingeschaltet über STOWLY_UPDATE_REPO und nur dort änderbar.";
-  }
-  if (!update.available) {
-    return "Dieses Image kennt kein Repository für Updates.";
-  }
   return update.enabled ? `An: Der Server fragt GitHub regelmäßig nach neuen Versionen${update.repo ? ` (${update.repo})` : ""}.` : "Aus: Der Server fragt GitHub nicht nach neuen Versionen.";
+}
+
+/** Das Update von Hand mit Docker Compose (docs/betrieb.md, Abschnitt 9), als ein Satz. */
+function ComposeWay() {
+  return (
+    <p>
+      Mit Docker Compose von Hand: unter „Sicherung“ erst „Jetzt sichern“, dann auf dem Rechner <code>docker compose pull</code> und <code>docker compose up -d</code>.
+    </p>
+  );
+}
+
+/**
+ * Hat sich noch nie ein Updater gemeldet oder zuletzt das Update-Skript: wie die neue Version auf den
+ * Rechner kommt, je nachdem, wie Stowly angelegt ist (docs/betrieb.md, Abschnitt 9).
+ */
+function UpdateWays({ version }: { version: string }) {
+  return (
+    <Notice
+      tone="info"
+      icon={<InfoIcon />}
+      title={`Stowly ${version} installieren`}
+      action={
+        <ButtonLink size="sm" to={setupPath("updates")}>
+          Updater anlegen
+        </ButtonLink>
+      }
+    >
+      <div className={styles.ways}>
+        <ComposeWay />
+        <p>Per Mausklick angelegt, etwa in DSM: einmal den Updater-Container anlegen, mit dem Befehl aus der Einrichtung im Schritt „Updates“. Danach geht es hier per Knopf.</p>
+        <p>Anleitung: docs/betrieb.md, Abschnitt 9.</p>
+      </div>
+    </Notice>
+  );
+}
+
+/**
+ * Das Update-Skript meldet sich noch (`updater_kind` "script"). Mit der Compose-Datei aus
+ * docs/betrieb.md, Abschnitt 3, kann es nicht arbeiten.
+ */
+export function ScriptNotice() {
+  return (
+    <Notice tone="warn" icon={<WarningIcon />} title="Das frühere Update-Skript meldet sich noch">
+      Es arbeitet nur mit der früheren Compose-Datei. Wer die neue nutzt, löscht seine Aufgabe auf dem Rechner und aktualisiert von Hand (docs/betrieb.md, Abschnitt 9).
+    </Notice>
+  );
+}
+
+/** Nach einem gescheiterten Update: der Weg von Hand, und wie ein Updater-Container neben Docker Compose verschwindet. */
+function ManualUpdate() {
+  return (
+    <Notice tone="neutral" icon={<InfoIcon />} title="Von Hand aktualisieren">
+      <div className={styles.ways}>
+        <ComposeWay />
+        <p>
+          Einen Updater-Container neben Docker Compose entfernt <code>docker rm -f stowly-updater</code>. Anleitung: docs/betrieb.md, Abschnitt 9.
+        </p>
+      </div>
+    </Notice>
+  );
 }
 
 /** Wie oft der Server von selbst bei GitHub fragt (`UPDATE_CHECK_INTERVAL_S`): „alle 6 Stunden". */
@@ -143,8 +195,8 @@ export function checkResult(update: UpdateStatus): { message: string; tone: Toas
 }
 
 /**
- * Der Satz des Servers zu "not_configured": Nur er weiß, was fehlt (STOWLY_UPDATE_REPO, der
- * Updater, die Abfrage bei GitHub). Ohne Satz gilt `fallback`.
+ * Der Satz des Servers zu "not_configured": Nur er weiß, was fehlt (der Schalter, der Updater, die
+ * Abfrage bei GitHub). Ohne Satz gilt `fallback`.
  */
 function notConfiguredText(caught: CoreError, fallback: string): string {
   return caught.message.trim() !== "" && caught.message !== caught.code ? caught.message : fallback;
@@ -183,8 +235,9 @@ interface CheckMessage {
 /**
  * „Aktualisierung": welche Version läuft, welche auf GitHub die neueste ist, und das Update auf
  * Knopfdruck (docs/integrationen.md, Abschnitt 10). Den Zustand meldet der Server mit den übrigen
- * Integrationen (`core.integrations.load`); installiert wird vom Updater auf dem Rechner, nach einer
- * Rückfrage. Solange ein Update angefordert ist oder läuft, lädt der Abschnitt den Zustand alle
+ * Integrationen (`core.integrations.load`); installiert wird vom Updater-Container, nach einer
+ * Rückfrage. Ohne ihn nennt der Abschnitt den Weg von Hand mit Docker Compose (docs/betrieb.md,
+ * Abschnitt 9). Solange ein Update angefordert ist oder läuft, lädt der Abschnitt den Zustand alle
  * `UPDATE_POLL_MS` neu, aber nur, solange er zu sehen ist. Antwortet der Server dabei nicht,
  * startet er gerade neu. Wechsel des Stands sagt eine Statuszeile für Screenreader an.
  */
@@ -360,10 +413,17 @@ export function UpdateSection({ integrations, onReload, serverConfig }: { integr
             </Notice>
           </div>
         ) : null}
+        {known.state === "failed" ? <ManualUpdate /> : null}
+        {known.updater_kind === "script" && known.updater_ready && !inFlight ? <ScriptNotice /> : null}
         {known.available && !known.updater_ready && !inFlight ? (
-          <Notice tone="warn" icon={<WarningIcon />} title={`Stowly ${known.latest ?? ""} lässt sich nicht installieren`}>
-            {sentences(NO_UPDATER, known.updater_seen_at ? `Zuletzt hat er sich am ${formatTimestamp(known.updater_seen_at)} gemeldet.` : "")}
-          </Notice>
+          // Ohne Updater bisher oder nach dem Skript: beide Wege; ein Updater-Container, der verstummt ist: das.
+          known.updater_seen_at === null || known.updater_kind === "script" ? (
+            <UpdateWays version={known.latest ?? ""} />
+          ) : (
+            <Notice tone="warn" icon={<WarningIcon />} title={`Stowly ${known.latest ?? ""} lässt sich nicht installieren`}>
+              {sentences(NO_UPDATER, `Zuletzt hat er sich am ${formatTimestamp(known.updater_seen_at)} gemeldet.`)}
+            </Notice>
+          )
         ) : null}
         <List>
           <ListRow label="Installierte Version" hint={known.repo ? `Neue Versionen kommen aus ${known.repo} auf GitHub.` : undefined} inline>
@@ -440,7 +500,7 @@ export function UpdateSection({ integrations, onReload, serverConfig }: { integr
     <Section
       title="Aktualisierung"
       id="aktualisierung"
-      description="Neue Versionen von Stowly erscheinen auf GitHub. Der Server sucht danach; installiert wird auf Wunsch vom Updater auf dem Rechner."
+      description="Neue Versionen von Stowly erscheinen auf GitHub. Der Server sucht danach. Installiert wird per Knopf vom Updater-Container oder, mit Docker Compose, von Hand."
     >
       <p className="sr-only" role="status">
         {announcement}
@@ -452,7 +512,7 @@ export function UpdateSection({ integrations, onReload, serverConfig }: { integr
               label="Nach neuen Versionen suchen"
               hint={updateSwitchHint(config.update)}
               checked={config.update.enabled}
-              disabled={toggling || config.update.source === "env" || !config.update.available}
+              disabled={toggling}
               onChange={(enabled) => void toggle(enabled)}
             />
           </div>

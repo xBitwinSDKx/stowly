@@ -36,10 +36,12 @@ log = logging.getLogger("stowly.pi")
 ROOT = "stowly"
 # Feste Zeit aller Einträge: 2026-01-01T00:00:00Z. Nach 1980, denn pip baut daraus ein Wheel (ZIP).
 MTIME = 1767225600
-# Ordner und Dateien, die nie ins Paket kommen.
+# Ordner und Dateien, die nie ins Paket kommen. Versteckte Dateien (der Name beginnt mit einem Punkt) auch
+# nicht: Das wären Dateien mit Umgebungsvariablen samt Geheimnissen, Einstellungen eines Editors oder Reste
+# wie .DS_Store.
 SKIPPED_DIRS = frozenset({"tests", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache", "build"})
 SKIPPED_SUFFIXES = frozenset({".pyc", ".pyo", ".key", ".pem", ".crt", ".csr", ".p12", ".pfx", ".sqlite3"})
-SKIPPED_NAMES = frozenset({".env", ".DS_Store", "Thumbs.db"})
+SKIPPED_NAMES = frozenset({"Thumbs.db"})
 PRINT_FILES = ("pyproject.toml", "requirements-brother.txt")
 
 # server/stowly/pi_bundle.py -> Wurzel des Repositorys (nur in einem Quell-Checkout sinnvoll)
@@ -56,8 +58,8 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 def _skipped(path: Path) -> bool:
     return (
-        path.name in SKIPPED_NAMES
-        or path.name.startswith(".env.")
+        path.name.startswith(".")
+        or path.name in SKIPPED_NAMES
         or path.suffix.lower() in SKIPPED_SUFFIXES
         or path.name.endswith(".egg-info")
     )

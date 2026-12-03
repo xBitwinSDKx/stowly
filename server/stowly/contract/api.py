@@ -92,7 +92,7 @@ class ErrorCode(StrEnum):
     INVALID_PASSWORD = "invalid_password"  # 401: falsches Haushalts-Passwort (auch beim Ändern)
     RATE_LIMITED = "rate_limited"  # 429: zu viele Fehlversuche, Retry-After beachten
     # 503: Auf dem Server gibt es noch kein Passwort, oder eine Integration, die der Aufruf braucht,
-    # ist nicht eingerichtet (Push: kein Kontakt, Sensor: kein Sensor-Token aus App oder Umgebung,
+    # ist nicht eingerichtet (Push: kein Kontakt, Sensor: kein Sensor-Token,
     # Updates: aus oder der Updater meldet sich nicht, Pi koppeln: keine CA oder kein Paket für den Pi,
     # Sicherung jetzt: kein Schlüssel oder kein brauchbarer Ordner, Zurückspielen: kein Neustart möglich).
     NOT_CONFIGURED = "not_configured"
@@ -126,8 +126,8 @@ class ServerHealth(Model):
     time: Timestamp
     configured: bool = Field(
         description=(
-            "false = es gibt noch kein Haushalts-Passwort (weder STOWLY_PASSWORD noch in der App "
-            "gesetzt). Die App zeigt dann die Einrichtung (POST /api/setup/password)."
+            "false = es gibt noch kein Haushalts-Passwort. Die App zeigt dann die Einrichtung "
+            "(POST /api/setup/password)."
         )
     )
 
@@ -420,8 +420,8 @@ class BackupStatus(Model):
 
     configured: bool = Field(
         description=(
-            "Die Sicherung ist wirksam: an, mit mindestens einem öffentlichen Schlüssel (Umgebung oder App) "
-            "und einem brauchbaren Ordner."
+            "Die Sicherung ist wirksam: an, mit mindestens einem öffentlichen Schlüssel und einem "
+            "brauchbaren Ordner."
         )
     )
     folder: str | None = Field(description="Ordner im Container, in dem die Sicherungen liegen.")
@@ -432,7 +432,7 @@ class BackupStatus(Model):
         description="Warum die Sicherung aus ist, obwohl etwas gesetzt ist; sonst null."
     )
     time: TimeOfDay | None = Field(
-        description="Wirksame Uhrzeit der täglichen Sicherung (Umgebung, App oder Vorgabe); null ohne jede Einstellung."
+        description="Wirksame Uhrzeit der täglichen Sicherung (aus der App, sonst die Vorgabe); null ohne jede Einstellung."
     )
     recipients: list[str] = Field(description="Öffentliche age-Schlüssel, gekürzt: 'age1ql3z…ac8p'.")
     last_ok_at: Timestamp | None = Field(description="Letzte gelungene Sicherung.")
@@ -463,10 +463,7 @@ class HaStatus(Model):
     """Home Assistant und Bring! (docs/integrationen.md, Abschnitt 5). Nie ein Token."""
 
     configured: bool = Field(
-        description=(
-            "Adresse, Token und To-do-Liste sind wirksam: alle drei aus der Umgebung (STOWLY_HA_URL, "
-            "STOWLY_HA_TOKEN, STOWLY_HA_TODO_ENTITY) oder alle drei aus der App."
-        )
+        description="Adresse, Token und To-do-Liste aus der App sind wirksam: Der Abgleich mit Bring! läuft."
     )
     problem: str | None = Field(
         description=(
@@ -480,16 +477,14 @@ class HaStatus(Model):
     last_error: str | None = Field(description="Fehler des letzten Abgleichs; null nach einem Erfolg.")
     last_error_at: Timestamp | None
     linked: int = Field(ge=0, description="Offene Einträge, die gerade in Bring! stehen.")
-    sensor: bool = Field(
-        description="Der Sensor ist eingerichtet (STOWLY_HA_SUMMARY_TOKEN oder ein Sensor-Token aus der App)."
-    )
+    sensor: bool = Field(description="Der Sensor ist eingerichtet: Es gibt einen Sensor-Token aus der App.")
 
 
 class PushStatus(Model):
     """Benachrichtigungen per Web-Push (docs/integrationen.md, Abschnitt 4)."""
 
     configured: bool = Field(
-        description="Ein Kontakt für die Push-Dienste ist wirksam (STOWLY_PUSH_CONTACT oder in der App)."
+        description="Ein Kontakt für die Push-Dienste ist in der App eingetragen; ohne ihn ist Push aus."
     )
     problem: str | None = Field(description="Warum Push aus ist, obwohl etwas gesetzt ist; sonst null.")
     subscriptions: int = Field(ge=0, description="Geräte des Haushalts mit Push-Abo.")
@@ -510,9 +505,9 @@ class UpdateState(StrEnum):
 
 
 class UpdaterKind(StrEnum):
-    """Welcher Updater sich meldet (docs/integrationen.md, 10.3 und 10.7)."""
+    """Welcher Updater sich meldet (docs/integrationen.md, 10.3, 10.6 und 10.7)."""
 
-    SCRIPT = "script"  # updater/stowly-update.sh auf dem Rechner (Compose und .env)
+    SCRIPT = "script"  # das frühere Update-Skript auf dem Rechner (bis 0.6.1, nur mit Docker Compose)
     CONTAINER = "container"  # Updater-Container (python -m stowly.updater, Engine API)
 
 
@@ -520,7 +515,7 @@ class UpdateStatus(Model):
     """Updates über GitHub (docs/integrationen.md, Abschnitt 10). Nie ein Token."""
 
     configured: bool = Field(
-        description="Updates sind an: STOWLY_UPDATE_REPO ist gesetzt oder der Schalter in der App an."
+        description="Updates sind an: Der Schalter „Nach neuen Versionen suchen“ in der App ist an."
     )
     repo: str | None = Field(description="Das Repository der Releases; null, solange Updates aus sind.")
     current: str = Field(description="Version dieses Servers.")
@@ -547,8 +542,7 @@ class UpdateStatus(Model):
     updater_command: str | None = Field(
         description=(
             "Befehl, der den Updater-Container anlegt oder erneuert (einmal als root, etwa im "
-            "Aufgabenplaner von DSM); null, wenn das Image keine Referenz kennt "
-            "(STOWLY_IMAGE_REF) oder Stowly seinen Container nicht erkennt."
+            "Aufgabenplaner von DSM); null, wenn Stowly seinen Container nicht erkennt."
         )
     )
     state: UpdateState
@@ -611,18 +605,16 @@ class PasswordChangeInput(Model):
 
 
 class PasswordSource(StrEnum):
-    """Woher das Haushalts-Passwort kommt."""
+    """Woher das Haushalts-Passwort kommt. Es gibt nur diesen einen Ort; das Feld bleibt für ältere Apps."""
 
-    ENV = "env"  # STOWLY_PASSWORD; in der App nicht änderbar
-    APP = "app"  # in der App gesetzt (nur sein Hash steht in der Datenbank)
+    APP = "app"  # nur sein Hash steht in der Datenbank (gesetzt in der App oder mit --set-password)
 
 
 class ConfigSource(StrEnum):
     """Woher ein wirksamer Wert kommt (docs/integrationen.md, Abschnitt 12)."""
 
-    ENV = "env"  # aus der Umgebung (.env, Einstellungen des Containers); in der App nicht änderbar
     APP = "app"  # in der App gesetzt
-    DEFAULT = "default"  # Vorgabe von Stowly bzw. des Images
+    DEFAULT = "default"  # Vorgabe von Stowly
 
 
 class SetupStepId(StrEnum):
@@ -695,7 +687,12 @@ class PortSource(StrEnum):
 class HttpsStatus(Model):
     """HTTPS durch Stowly selbst (docs/integrationen.md, Abschnitt 11)."""
 
-    enabled: bool = Field(description="Stowly hat einen HTTPS-Listener (STOWLY_HTTPS_PORT ist gesetzt).")
+    enabled: bool = Field(
+        description=(
+            "Stowly hat einen HTTPS-Listener: im Image immer (Port 8443), im Quell-Checkout nur mit "
+            "--https-port."
+        )
+    )
     listening: bool = Field(description="Der HTTPS-Listener läuft.")
     problem: str | None = Field(
         description="Warum HTTPS nicht läuft oder kein brauchbares Zertifikat hat; sonst null."
@@ -791,17 +788,12 @@ class PushConfig(Model):
 
 class UpdateConfig(Model):
     enabled: bool = Field(description="Der Server fragt GitHub nach neuen Versionen.")
-    repo: str | None = Field(description="Das Repository der Releases; null = keines bekannt.")
-    source: ConfigSource = Field(
-        description=(
-            "env: STOWLY_UPDATE_REPO (immer an); app: Schalter in der App; default: noch nicht "
-            "geschaltet, aus."
-        )
-    )
+    repo: str | None = Field(description="Das Repository der Releases; es steht fest im Code.")
+    source: ConfigSource = Field(description="app: Schalter in der App; default: noch nicht geschaltet, aus.")
     available: bool = Field(
         description=(
-            "Der Schalter wirkt: Das Image kennt ein Repository (STOWLY_UPDATE_REPO_DEFAULT) und die "
-            "Umgebung legt nichts fest."
+            "Immer true: Der Schalter wirkt an jedem Server, denn das Repository steht fest im Code. "
+            "Das Feld bleibt für ältere Apps."
         )
     )
 
@@ -814,7 +806,6 @@ BACKUP_TIME_DEFAULT = "03:30"
 class BackupFolderSource(StrEnum):
     """Woher der Ordner der Sicherungen kommt (docs/plan-einrichtung-b.md, Abschnitt 1)."""
 
-    ENV = "env"  # STOWLY_BACKUP_DIR
     MOUNTED = "mounted"  # /backups ist als eigener Ordner eingebunden und beschreibbar
     DATA = "data"  # /data/backups im Datenordner (Vorgabe ohne eigenen Ordner)
 
@@ -824,16 +815,15 @@ class BackupRecipientInfo(Model):
 
     key: str = Field(description="Der öffentliche Schlüssel, vollständig (age1…).")
     short: str = Field(description="Gekürzt für die Anzeige, etwa 'age1ql3z…ac8p'.")
-    added_at: Timestamp | None = Field(description="Wann er in der App hinzukam; null aus der Umgebung.")
+    added_at: Timestamp | None = Field(
+        description="Wann er in der App hinzukam; null, wenn der Zeitpunkt fehlt."
+    )
 
 
 class BackupConfig(Model):
     enabled: bool = Field(description="Die automatische Sicherung ist an.")
     enabled_source: ConfigSource = Field(
-        description=(
-            "env: fest an, weil die Schlüssel aus STOWLY_BACKUP_RECIPIENTS kommen; app: Schalter in der App; "
-            "default: noch nie geschaltet, dann an."
-        )
+        description="app: Schalter in der App; default: noch nie geschaltet, dann an."
     )
     recipients: list[BackupRecipientInfo]
     recipients_source: ConfigSource
@@ -853,7 +843,7 @@ class BackupConfig(Model):
 
 
 class ServerConfig(Model):
-    """Einstellungen des Servers, die auch in der App gehen. Die Umgebung geht vor; nie ein Geheimnis."""
+    """Einstellungen des Servers aus der App (docs/integrationen.md, Abschnitt 12); nie ein Geheimnis."""
 
     push: PushConfig
     update: UpdateConfig
@@ -861,7 +851,7 @@ class ServerConfig(Model):
 
 
 class ServerConfigChanges(Model):
-    """``PATCH /api/server-config``. Nur vorhandene Felder zählen; 409, wenn das Feld aus der Umgebung kommt."""
+    """``PATCH /api/server-config``. Nur vorhandene Felder zählen."""
 
     push_contact: PushContact | None = Field(
         default=None,
@@ -1016,9 +1006,7 @@ HaEntity = Annotated[str, Field(pattern=r"^todo\.[a-z0-9_]+$", max_length=255)]
 
 
 class HaSensorConfig(Model):
-    source: ConfigSource = Field(
-        description="env: STOWLY_HA_SUMMARY_TOKEN; app: in der App erzeugt; default: keiner."
-    )
+    source: ConfigSource = Field(description="app: in der App erzeugt; default: keiner.")
     set: bool
     set_at: Timestamp | None
 
@@ -1028,10 +1016,7 @@ class HaConfig(Model):
     außerhalb der Datenbank und jeder Sicherung."""
 
     source: ConfigSource = Field(
-        description=(
-            "env: Adresse, Token und Liste kommen aus der Umgebung (in der App gesperrt); app: aus der App; "
-            "default: nichts eingerichtet."
-        )
+        description="app: Adresse, Token oder Liste stehen in der App; default: nichts eingerichtet."
     )
     url: str | None
     entity: str | None
@@ -1044,8 +1029,8 @@ class HaConfig(Model):
 
 
 class HaConfigChanges(Model):
-    """``PATCH /api/server-config/ha``. Nur vorhandene Felder zählen; 409, wenn die Verbindung aus der
-    Umgebung kommt. Eine neue Adresse ohne token im selben Aufruf löscht den gespeicherten Token."""
+    """``PATCH /api/server-config/ha``. Nur vorhandene Felder zählen. Eine neue Adresse ohne token im selben
+    Aufruf löscht den gespeicherten Token."""
 
     url: HaUrl | None = Field(default=None, description="http(s)://Rechner[:Port]; null = entfernen.")
     entity: HaEntity | None = Field(default=None, description="Die To-do-Liste; null = entfernen.")
@@ -1399,10 +1384,10 @@ class LabelPreview(Model):
 # --- Was koche ich? (seit 0.6.0; docs/plan-0.6.md, docs/sync-protokoll.md 11.13) ---------
 #
 # Such-Links zu Cookidoo und Chefkoch baut die App allein. Hier steht nur der zweite Weg: Vorschläge
-# von Claude über die Anthropic-API, mit dem API-Schlüssel des Haushalts. Der Schlüssel liegt wie der
-# Token von Home Assistant in /data/secrets, nie in der Datenbank, einer Sicherung oder einer Antwort;
-# STOWLY_ANTHROPIC_API_KEY geht vor. Eine Anfrage läuft als Auftrag: POST startet ihn (202), GET holt den
-# Stand. Fehler von Anthropic stehen im fertigen Auftrag (CookProblem), nicht als HTTP-Fehler.
+# von Claude über die Anthropic-API, mit dem API-Schlüssel des Haushalts aus der App. Der Schlüssel liegt
+# wie der Token von Home Assistant in /data/secrets, nie in der Datenbank, einer Sicherung oder einer
+# Antwort. Eine Anfrage läuft als Auftrag: POST startet ihn (202), GET holt den Stand. Fehler von Anthropic
+# stehen im fertigen Auftrag (CookProblem), nicht als HTTP-Fehler.
 
 # Höchstens so viele Anfragen am Tag (Tag in STOWLY_TIMEZONE), für den ganzen Haushalt; dauerhaft gezählt.
 AI_DAILY_MAX = 20
@@ -1451,10 +1436,7 @@ class AiConfig(Model):
     """``GET /api/server-config/ai``. Nie der Schlüssel, auch kein Teil davon."""
 
     source: ConfigSource = Field(
-        description=(
-            "Woher der Schlüssel kommt. env: STOWLY_ANTHROPIC_API_KEY (in der App gesperrt); app: in der "
-            "App eingetragen; default: keiner."
-        )
+        description="Woher der Schlüssel kommt. app: in der App eingetragen; default: keiner."
     )
     key_set: bool
     key_set_at: Timestamp | None = Field(description="Wann der Schlüssel in der App eingetragen wurde.")
@@ -1469,8 +1451,8 @@ class AiConfig(Model):
 
 
 class AiConfigChanges(Model):
-    """``PATCH /api/server-config/ai``. Nur vorhandene Felder zählen; ``key`` mit 409, wenn der Schlüssel
-    aus der Umgebung kommt. Ein ungültiger Schlüssel gibt 422 an ``["body","key"]``, ohne seinen Wert."""
+    """``PATCH /api/server-config/ai``. Nur vorhandene Felder zählen. Ein ungültiger Schlüssel gibt 422 an
+    ``["body","key"]``, ohne seinen Wert."""
 
     key: AiKey | None = Field(default=None, description="API-Schlüssel (sk-ant-…); null = entfernen.")
     model: AiModel = Field(default=None, description="Das Modell für die Vorschläge.")

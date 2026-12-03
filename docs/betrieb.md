@@ -2,13 +2,16 @@
 
 Anleitung für den Betreiber einer Stowly-Installation: starten, erreichbar machen, auf den Handys installieren, sichern, aktualisieren. Was Stowly ist und wie es aufgebaut ist, steht in [`../README.md`](../README.md) und [`plan-stufe-1.md`](plan-stufe-1.md).
 
-> **Stand.** `Dockerfile`, `docker-compose.yml` und `docker-compose.usb.yml` sind auf dem Entwicklungsrechner **nicht gebaut und nicht gestartet** worden: Dort gibt es kein Docker. Auch Reverse Proxy, Zertifikate, Drucker und die Installation auf den Handys ließen sich nur beschreiben, nicht ausprobieren. Geprüft ist der Server selbst samt Druckdienst mit dem Bild-Treiber (automatische Tests und Durchläufe von Hand unter Windows, die Web-App mit eingeschalteter Content-Security-Policy im Browser). Alles Übrige prüft die [Prüfliste](#prüfliste-für-die-zielumgebung) am Ende; bitte beim ersten Aufsetzen Schritt für Schritt abhaken und Abweichungen melden. Aus Stufe 2 sind die automatische Sicherung, die Benachrichtigungen samt Tagesnachricht, die Zeitzone, der Abgleich mit Bring! über Home Assistant und der Sensor für Home Assistant bisher nur mit automatischen Tests geprüft (Testschlüssel für age, nachgebildete Push-Dienste, ein nachgebildetes Home Assistant, eingestellte Uhr); am Gerät, mit `age` und am echten Home Assistant prüfen sie D7 bis D13, I, J und K. Sicherung, Zurückspielen und Home Assistant in der App (0.4.0) sind mit automatischen Tests geprüft, auch gegen den echten Server und ein nachgebildetes Home Assistant; am NAS und an den Geräten prüft sie N. Für den Raspberry Pi gibt es eine eigene Anleitung samt Prüfliste: [`../pi/README.md`](../pi/README.md). Am 14.11.2026 liefen Bau und Start erstmals in einer Zielumgebung, auf einer Synology mit DSM 6.2.4 (Abschnitt 4.4); was dort geprüft ist, steht in [`pruefliste.md`](pruefliste.md).
+> **Stand.** `Dockerfile` und `docker-compose.yml` sind auf dem Entwicklungsrechner **nicht gebaut und nicht gestartet** worden: Dort gibt es kein Docker. Gebaut und gestartet wird das Image in GitHub Actions: Vor jedem Release startet der Image-Test es mit der Compose-Datei aus Abschnitt 3 und spielt ein Update wie per Knopf durch (Abschnitt 9.4). Auch Reverse Proxy, Zertifikate, Drucker und die Installation auf den Handys ließen sich nur beschreiben, nicht ausprobieren. Geprüft ist der Server selbst samt Druckdienst mit dem Bild-Treiber (automatische Tests und Durchläufe von Hand unter Windows, die Web-App mit eingeschalteter Content-Security-Policy im Browser). Alles Übrige prüft die [Prüfliste](#prüfliste-für-die-zielumgebung) am Ende; bitte beim ersten Aufsetzen Schritt für Schritt abhaken und Abweichungen melden. Aus Stufe 2 sind die automatische Sicherung, die Benachrichtigungen samt Tagesnachricht, die Zeitzone, der Abgleich mit Bring! über Home Assistant und der Sensor für Home Assistant bisher nur mit automatischen Tests geprüft (Testschlüssel für age, nachgebildete Push-Dienste, ein nachgebildetes Home Assistant, eingestellte Uhr); am Gerät, mit `age` und am echten Home Assistant prüfen sie D7 bis D13, I, J und K. Sicherung, Zurückspielen und Home Assistant in der App (0.4.0) sind mit automatischen Tests geprüft, auch gegen den echten Server und ein nachgebildetes Home Assistant; am NAS und an den Geräten prüft sie N. Für den Raspberry Pi gibt es eine eigene Anleitung samt Prüfliste: [`../pi/README.md`](../pi/README.md). Am 14.11.2026 liefen Bau und Start erstmals in einer Zielumgebung, auf einer Synology mit DSM 6.2.4 (Abschnitt 4.4); was dort geprüft ist, steht in [`pruefliste.md`](pruefliste.md).
 
 ## 1. Überblick
 
 - Stowly läuft als **ein Container mit einem Prozess**. Er liefert die Web-App und die Schnittstelle auf Port 8010 über HTTP und seit 0.3.0 dieselbe App auf Port 8443 über HTTPS, mit einer eigenen Zertifizierungsstelle (Abschnitt 20).
+- **Das Image** liegt fertig auf Docker Hub (`xbitwinsdkx/stowly`) und auf GitHub (`ghcr.io/xbitwinsdkx/stowly`), für Rechner mit x86-64 (linux/amd64).
 - **Am einfachsten** legt man den Container per Mausklick in der Docker-Oberfläche des NAS an und richtet alles Weitere im Einrichtungsassistenten der App ein: Passwort, Zertifikat, Raspberry Pi, Sicherung, Updates, Benachrichtigungen, Home Assistant (Abschnitt 19). Eine Kommandozeile braucht es dafür nicht.
-- **Alternativ stellt ein Reverse Proxy HTTPS davor bereit.** Beschrieben sind Nginx Proxy Manager mit eigener Zertifizierungsstelle (Abschnitt 4), der Reverse Proxy von Synology DSM (Abschnitt 4.4) und Tailscale (Abschnitt 5). Der Weg mit Docker Compose und `.env` (Abschnitt 3) bleibt für Rechner mit Kommandozeile.
+- **Mit Kommandozeile** startet man es mit Docker Compose und der Datei zum Kopieren aus Abschnitt 3; aktualisiert wird dann von Hand (Abschnitt 9.3).
+- **Ein Reverse Proxy davor** geht weiter, nötig ist er nicht. Beschrieben sind Nginx Proxy Manager mit eigener Zertifizierungsstelle (Abschnitt 4), der Reverse Proxy von Synology DSM (Abschnitt 4.4) und Tailscale (Abschnitt 5).
+- **Selbst bauen** muss nur, wer einen Brother-Drucker vom Server aus ansteuert oder keinen Rechner mit x86-64 hat (Abschnitt 12). Ohne Docker läuft Stowly nur aus dem geklonten Repository (ebenfalls Abschnitt 12).
 - **Offline-Betrieb, Kamera und die Installation als App gehen nur über die HTTPS-Adresse** (Abschnitt 6).
 - Alle Daten liegen in **einer SQLite-Datei** in einem Docker-Volume (Abschnitt 10).
 
@@ -16,10 +19,10 @@ Anleitung für den Betreiber einer Stowly-Installation: starten, erreichbar mach
 
 | Was | Wofür |
 |---|---|
-| Rechner mit Debian 13, ohne Bildschirm | Zielsystem; jedes Linux mit Docker sollte genauso gehen |
-| Docker Engine mit Compose-Plugin (`docker compose version` zeigt Version 2 oder neuer) | Bau und Betrieb des Containers |
-| Internet beim Bauen | lädt die Basis-Images und die Pakete von npm und PyPI (von PyPI nur Dateien, die auf Version und Prüfsumme festgelegt sind, Abschnitt 9.1) |
-| etwa 1 GB Plattenplatz für den Bau, danach wenige hundert MB | Images; die Datenbank selbst bleibt klein |
+| Rechner mit Debian 13, ohne Bildschirm, x86-64 (amd64) | Zielsystem; jedes Linux mit Docker sollte genauso gehen. Das fertige Image gibt es nur für amd64, auf anderen Rechnern selbst bauen (Abschnitt 12) |
+| Docker Engine mit Compose-Plugin (`docker compose version` zeigt Version 2 oder neuer) | Betrieb des Containers (Abschnitt 3); per Mausklick in DSM genügt das Paket „Docker“ bzw. „Container Manager“ (Abschnitt 19) |
+| Internet beim ersten Start und für Updates | lädt das Image von Docker Hub. Wer selbst baut, lädt die Quellen von GitHub, die Basis-Images und die Pakete von npm und PyPI (von PyPI nur Dateien, die auf Version und Prüfsumme festgelegt sind, Abschnitte 9.1 und 12) |
+| wenige hundert MB Plattenplatz je Image, für einen eigenen Bau etwa 1 GB | Images; die Datenbank selbst bleibt klein |
 | HTTPS: Stowly selbst mit eigener Zertifizierungsstelle (Abschnitt 20) **oder** ein Reverse Proxy (Nginx Proxy Manager, Synology DSM, Tailscale) | siehe Abschnitte 4, 4.4, 5 und 20 |
 | eine feste IP-Adresse des NAS im Heimnetz (im Router einstellen) | Zertifikat und Adresse der App hängen daran (Abschnitt 6) |
 | im Betrieb optional Internet | für das Nachschlagen bei Open Food Facts und für Benachrichtigungen (die Push-Dienste von Apple, Google, Mozilla und Microsoft, Abschnitt 15) |
@@ -28,52 +31,126 @@ Anleitung für den Betreiber einer Stowly-Installation: starten, erreichbar mach
 
 ## 3. Start mit Docker Compose
 
-Wie das Repository auf den Server kommt (ohne Remote): Abschnitt 12. Im Ordner des Repositorys auf dem Server:
+Die Datei als `docker-compose.yml` in einen eigenen Ordner legen, etwa `~/stowly`:
 
-```
-cp .env.example .env
-nano .env                      # STOWLY_PASSWORD setzen
-docker compose up -d --build
+```yaml
+services:
+  stowly:
+    image: xbitwinsdkx/stowly:latest
+    container_name: stowly
+    restart: unless-stopped
+    ports:
+      - "8010:8010" # Web-App über HTTP
+      - "8443:8443" # Web-App über HTTPS
+    environment:
+      - STOWLY_TIMEZONE=Europe/Berlin
+    volumes:
+      - stowly-data:/data
+volumes:
+  stowly-data:
+    name: stowly-data
 ```
 
-Der erste Bau dauert einige Minuten (die Web-App wird im Image mitgebaut). Danach:
+- **Start:** `docker compose up -d`, dann `http://<IP>:8010`.
+- **Aktualisieren:** in der App „Jetzt sichern“, dann `docker compose pull` und `docker compose up -d`.
+
+Dasselbe Image liegt auch unter `ghcr.io/xbitwinsdkx/stowly`. Wer eine feste Version will, schreibt sie in die Zeile `image`, etwa `xbitwinsdkx/stowly:0.7.0`; Einzelheiten zum Aktualisieren stehen in Abschnitt 9.3. Das ältere `docker-compose` mit Bindestrich versteht die Datei ab Version 1.27; ob es sie liest, zeigt `docker-compose config`.
+
+Was die Datei festlegt:
+
+- **Ports:** 8010 für HTTP und 8443 für HTTPS, beide im ganzen Heimnetz erreichbar. Über HTTP holen sich die Geräte das Zertifikat, und der Raspberry Pi koppelt sich darüber; die Handys arbeiten über HTTPS (Abschnitte 6 und 20). Ist ein Port auf dem Rechner schon belegt, links einen anderen nehmen, etwa `"8444:8443"`; rechts steht der Port im Container, der bleibt. Nur für einen Reverse Proxy auf demselben Rechner: `"127.0.0.1:8010:8010"` und die Zeile für 8443 löschen (Abschnitt 4.3).
+- **Volume:** Alles, was Stowly speichert, liegt im Volume `stowly-data` (Abschnitt 10). `docker compose down` lässt es bestehen.
+- **Neustart:** `unless-stopped` startet Stowly nach einem Neustart des Rechners von selbst wieder, ebenso nach dem Zurückspielen einer Sicherung (Abschnitt 8.3).
+- **Umgebung:** nur die Zeitzone; die übrigen Variablen stehen in der Tabelle unten.
+
+Nach dem Start:
 
 ```
 docker compose ps                              # Zustand "healthy" nach etwa 30 Sekunden
-curl -s http://127.0.0.1:8010/api/health       # {"app":"stowly","status":"ok",...,"configured":true}
+curl -s http://127.0.0.1:8010/api/health       # {"app":"stowly","status":"ok",...,"configured":false}
 docker compose logs -f stowly                  # Meldungen des Servers
 ```
 
-Die Einstellungen stehen in `.env` und sind dort beschrieben ([`.env.example`](../.env.example)):
+Dann `http://<IP>:8010` im Browser öffnen: Wer die Seite zuerst öffnet, vergibt das Haushalts-Passwort, und der Einrichtungsassistent führt durch den Rest (Abschnitt 19.2). Bis dahin meldet der Server `"configured": false`, und im Log steht „Noch kein Passwort: Wer Stowly jetzt öffnet, vergibt es.“
 
-| Variable | Bedeutung |
-|---|---|
-| `STOWLY_PASSWORD` | Haushalts-Passwort. Ist es gesetzt, gilt es und lässt sich in der App nicht ändern. Leer: Das erste Passwort vergibt, wer die App zuerst öffnet (Abschnitt 19); bis dahin meldet der Server `"configured": false`. |
-| `STOWLY_OFF_ENABLED` | `1`: unbekannte Barcodes bei Open Food Facts nachschlagen (höchstens 10 Abfragen je Minute). `0`: nie. |
-| `STOWLY_OFF_CONTACT` | freiwilliger Kontakt im `User-Agent` gegenüber Open Food Facts |
-| `STOWLY_LOG_LEVEL` | `info` (Vorgabe), `debug`, `warning` … |
-| `STOWLY_CSP` | Content-Security-Policy der Web-App: leer = vorsichtige Vorgabe, `off` = keine, sonst der angegebene Wert (Abschnitt 13) |
-| `STOWLY_TIMEZONE` | Zeitzone für „heute" und alle Uhrzeiten, Vorgabe `Europe/Berlin` (Abschnitt 16) |
-| `STOWLY_BACKUP_DIR`, `STOWLY_BACKUP_RECIPIENTS`, `STOWLY_BACKUP_TIME` | freiwillig, die Sicherung geht auch ganz in der App: Ordner im Container, öffentliche age-Schlüssel (dann fest an), Uhrzeit. Leer = Wahl des Ordners nach 8.1, Schlüssel und Uhrzeit aus der App (Vorgabe `03:30`) (Abschnitt 8.5) |
-| `STOWLY_PUSH_CONTACT` | Absender für Benachrichtigungen, `mailto:<Adresse>` oder eine `https://`-Adresse; leer = Kontakt aus der App, sonst kein Push (Abschnitt 15) |
-| `STOWLY_UPDATE_REPO` | Updates über GitHub immer an (Abschnitt 9.2); leer = Schalter in der App |
-| `STOWLY_HTTPS_PORT` | Port des HTTPS-Listeners im Container; im Image `8443`. Veröffentlicht wird er nur über `docker-compose.override.yml` (Abschnitt 20) |
-| `STOWLY_HA_URL`, `STOWLY_HA_TOKEN`, `STOWLY_HA_TODO_ENTITY`, `STOWLY_HA_CA` | Einkaufsliste nach Bring! über Home Assistant: Adresse, Token, To-do-Liste, eigene Zertifizierungsstelle. Ist eine der ersten drei gesetzt, kommen alle drei von hier; leer = Einrichtung in der App (Abschnitt 17.2). Die Zertifizierungsstelle gibt es nur hier (17.4) |
-| `STOWLY_HA_SUMMARY_TOKEN` | Token des Sensors für Home Assistant, mindestens 32 Zeichen; leer = der Sensor-Token aus der App, sonst kein Sensor (Abschnitt 18.1) |
-| `STOWLY_ANTHROPIC_API_KEY` | API-Schlüssel von Anthropic (`sk-ant-…`) für die Vorschläge von Claude; leer = der Schlüssel aus der App, sonst nur die Such-Links (Abschnitt 21) |
-| `STOWLY_PUBLISH` | unter welcher Adresse des Rechners der Container erreichbar ist; Vorgabe `127.0.0.1:8010` |
-| `STOWLY_USB_GID` | nur mit `docker-compose.usb.yml`: Gruppe, der der USB-Drucker gehört; Vorgabe `46` (plugdev) (Abschnitt 14.3) |
-| `TZ` | Zeitzone des Containers; Stowly selbst richtet sich nach `STOWLY_TIMEZONE` |
+Diese Variablen gibt es; alles andere stellt man in der App ein:
+
+| Variable | Wofür | Ohne sie |
+|---|---|---|
+| `STOWLY_TIMEZONE` | Zeitzone für „heute“ und alle Uhrzeiten, als IANA-Name wie `Europe/Vienna` (Abschnitt 16) | `Europe/Berlin` |
+| `STOWLY_OFF_ENABLED` | `0`: Barcodes nie bei Open Food Facts nachschlagen. `1`: unbekannte Barcodes nachschlagen, höchstens 10 Abfragen je Minute | `1` |
+| `STOWLY_LOG_LEVEL` | Fehlersuche: `debug` zeigt mehr; ebenso `warning`, `error` … | `info` |
+| `STOWLY_CSP` | ersetzt die Regel, was der Browser laden darf (Content-Security-Policy); `off` schaltet sie ab (Abschnitt 13) | die Vorgabe |
+| `STOWLY_HA_CA` | Pfad zur eigenen Zertifizierungsstelle, falls Home Assistant über https ein eigenes Zertifikat hat, etwa `/data/ha-ca.pem` (Abschnitt 17.4) | die des Systems |
+
+- Eine Variable steht als eigene Zeile unter `environment`, etwa `- STOWLY_OFF_ENABLED=0`, und gilt nach `docker compose up -d`. Beim Container per Mausklick steht sie in seinen Einstellungen unter „Umgebung“ (Abschnitt 19.1).
+- Ein leerer Wert gilt als nicht gesetzt. Nur `STOWLY_OFF_ENABLED=` ohne Wert heißt „aus“.
+- Jeder Wert wird beim Start geprüft. Ein Fehler beendet den Start mit „Konfigurationsfehler: …“ und dem Namen der Variable (`docker compose logs stowly`); den Wert nennt die Meldung nie.
+- Weitere Namen mit `STOWLY_` liest Stowly nicht. Das Log nennt sie beim Start, und Stowly läuft: Reste älterer Versionen unter „Ohne Wirkung, nichts zu tun“, alles andere unter „Unbekannt, ohne Wirkung“, etwa ein Tippfehler wie `STOWLY_OFF_ENABLD`.
+- Eine Variable, die es nicht mehr gibt und deren Wert sonst still ausfiele, beendet dagegen den Start mit „Konfigurationsfehler: STOWLY_… gibt es nicht mehr.“ und einem Satz Abhilfe, alle Funde auf einmal. Wohin welcher Wert gehört, steht im Kasten am Ende dieses Abschnitts.
+
+**Freiwillige Zeilen.** So lief die Compose-Datei bis 0.6.1: ohne besondere Rechte und mit begrenztem Log (höchstens drei Dateien zu 10 MB). Wer das will, fügt die Zeilen unter `stowly:` ein, so weit eingerückt wie `image:`:
+
+```yaml
+security_opt:
+  - no-new-privileges:true
+cap_drop:
+  - ALL
+logging:
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+```
 
 Hinweise:
 
-- Enthält das Passwort Sonderzeichen (`#`, `$`, Leerzeichen, Anführungszeichen), in einfache Anführungszeichen setzen: `STOWLY_PASSWORD='mein#Passwort'`.
-- Die `.env` kann Passwort, Tokens und den API-Schlüssel für Anthropic enthalten: nur für ihren Besitzer lesbar machen, `chmod 600 .env`. Der Updater behält Besitzer und Rechte bei (Abschnitt 9.2).
-- Geänderte Werte gelten nach `docker compose up -d`.
-- Ein geändertes Passwort lässt angemeldete Geräte angemeldet. Einzelne Geräte meldet man in der App unter „Einstellungen → Geräte" ab; das sperrt ihr Token.
+- Ein geändertes Passwort lässt angemeldete Geräte angemeldet. Einzelne Geräte meldet man in der App unter „Einstellungen → Geräte“ ab; das sperrt ihr Token.
 - Nach 5 falschen Passwörtern innerhalb von 5 Minuten lehnt der Server 60 Sekunden lang jede Anmeldung ab, für alle gemeinsam.
+- Ein vergessenes Passwort setzt `docker compose exec stowly python -m stowly --set-password` neu. Der Befehl fragt es zweimal ab, ohne es anzuzeigen; es gilt ohne Neustart, und angemeldete Geräte bleiben angemeldet. Per Mausklick in DSM: Abschnitt 19.2.
 - Der Container läuft als eigener Benutzer ohne Rechte (UID 10001). Wer statt des Volumes einen Ordner des Rechners einhängt (`./data:/data`), muss ihn diesem Benutzer geben: `sudo chown 10001:10001 data`. Dasselbe gilt für den Ordner der Sicherungen (Abschnitt 8.1).
-- Jeder Wert wird beim Start geprüft. Ein Fehler beendet den Start mit „Konfigurationsfehler: …" und dem Namen der Variable (`docker compose logs stowly`); der Wert eines Tokens steht nie darin. Ist nur ein Teil einer Integration gesetzt (etwa der Ordner der Sicherung ohne Schlüssel), startet der Server, schreibt eine Warnung ins Log, und die App nennt den Grund unter „Einstellungen".
+
+> **Von einer älteren Compose-Datei kommen.** Bis 0.6.1 baute die Compose-Datei das Image selbst oder nahm es mit `STOWLY_IMAGE` und `STOWLY_VERSION` aus der `.env`, reichte die ganze `.env` mit `env_file` in den Container, und Updates spielte das Skript `updater/stowly-update.sh` ein. Der Umstieg geht in dieser Reihenfolge:
+>
+> 1. **Noch unter 0.6.1 die gestrichenen Zeilen aus der `.env` nehmen,** `docker compose up -d`, dann die Werte in der App eintragen (Tabelle unten; solange eine Zeile in der `.env` steht, ist das Feld in der App gesperrt). Die neue Datei reicht die `.env` nicht mehr durch: Was dort bliebe, fiele ohne Meldung aus, auch die Sicherung, wenn ihre Schlüssel nur in `STOWLY_BACKUP_RECIPIENTS` stehen.
+> 2. **Die neue Datei mit dem alten Volume,** sonst startet Stowly leer. Das alte Volume heißt meist `stowly_stowly-data` (`docker volume ls` zeigt den Namen). Unter `stowly-data` kommen die Zeilen `external: true` (das Volume gibt es schon) und `name: stowly_stowly-data`:
+>
+>    ```yaml
+>    volumes:
+>      stowly-data:
+>        external: true
+>        name: stowly_stowly-data
+>    ```
+>
+>    Was weiter gelten soll, etwa `STOWLY_OFF_ENABLED=0`, kommt unter `environment`, der Ordner `./backups` als `- ./backups:/backups` unter `volumes` des Dienstes (Abschnitt 8.1). Eine `docker-compose.override.yml` liest Compose weiter von selbst mit; was sie ergänzt, gehört vorher in die neue Datei, etwa das Netz des Proxys (Abschnitt 4.3). Die Zertifizierungsstelle für Home Assistant kommt in den Datenordner (Abschnitt 17.4), und `"8443:8443"` steht schon drin. Danach die Override-Datei löschen.
+>
+>    Die neue Datei ersetzt die alte im selben Ordner; dann `docker compose up -d`. Wer sie in einen anderen Ordner legt, ruft vorher im alten `docker compose down` auf (sonst ist der Name `stowly` belegt) und schreibt `./backups` mit dem vollen Pfad.
+> 3. **Ports:** Bisher war nur `127.0.0.1:8010` offen, jetzt sind es 8010 und 8443 im Heimnetz. Liegt auf 8443 ein Reverse Proxy, die Zeile ändern, etwa auf `"8444:8443"`. Soll Stowly nur für einen Proxy auf demselben Rechner erreichbar sein, wie bisher `"127.0.0.1:8010:8010"` und ohne 8443; `STOWLY_PUBLISH` wirkt nicht mehr.
+> 4. **Die Aufgabe des Skripts löschen:** in DSM im Aufgabenplaner, unter Debian mit `sudo systemctl disable --now stowly-update.timer`. Mit der neuen Datei kann das Skript nicht arbeiten; solange seine Aufgabe läuft, meldet es sich trotzdem bei Stowly, und die App zeigt „Das frühere Update-Skript meldet sich noch“. Aktualisiert wird künftig von Hand (Abschnitt 9.3). Auch wer bei alter Datei und Skript bleibt, braucht Schritt 1: Sonst scheitert jeder Start von 0.7.0.
+>
+> Die `.env` braucht es danach nicht mehr; sie enthält Passwort und Tokens, also löschen, ebenso den Ordner `updater/`.
+>
+> **Eigene Umgebungsvariablen.** Mit einer gestrichenen startet 0.7.0 nicht und nennt sie. Das gilt ebenso für eigene Variablen an einem Container per Mausklick in DSM (Abschnitt 19): Dort läuft nach einem Update per Knopf dann 0.6.1 weiter, und den Grund zeigt `update/log` im Datenordner (am NAS in der File Station). Vorher also die Zeile löschen, neu starten und den Wert in der App eintragen:
+>
+> | Variable | Wohin |
+> |---|---|
+> | `STOWLY_PASSWORD` | Zeile löschen. Das Passwort gilt weiter, wenn Stowly 0.3.0 oder neuer einmal damit lief; von 0.2.x also erst auf 0.6.1 aktualisieren. Sonst hat der Bestand danach kein Passwort: Das erste vergibt, wer Stowly zuerst öffnet, wie bei einem neuen Stowly, oder `--set-password` setzt es. Ein vergessenes setzt `--set-password` neu (Hinweise oben). |
+> | `STOWLY_PUSH_CONTACT` | Einstellungen → „Einrichtung und Zugang“, Kontakt für Push (Abschnitt 15) |
+> | `STOWLY_BACKUP_RECIPIENTS` | Einstellungen → „Sicherung“: „Öffentlichen Schlüssel hinzufügen“, je Schlüssel einmal (Abschnitt 8.2) |
+> | `STOWLY_BACKUP_TIME` | Uhrzeit unter „Sicherung“, sonst 03:30; die Zeile ist ohne Wirkung und darf bleiben |
+> | `STOWLY_HA_URL`, `STOWLY_HA_TOKEN`, `STOWLY_HA_TODO_ENTITY` | Einstellungen → „Home Assistant und Bring!“ → „Verbindung“ (Abschnitt 17.2) |
+> | `STOWLY_HA_SUMMARY_TOKEN` | dort unter „Sensor“: „Sensor-Token erzeugen“. Der neue Token muss in die `secrets.yaml` von Home Assistant, dann HA neu starten (Abschnitt 18.1). |
+> | `STOWLY_ANTHROPIC_API_KEY` | Einstellungen → „KI-Vorschläge“ (Abschnitt 21.2) |
+> | `STOWLY_UPDATE_REPO` | Einstellungen → „Aktualisierung“, Schalter „Nach neuen Versionen suchen“ |
+> | `STOWLY_HOST`, `STOWLY_PORT`, `STOWLY_HTTPS_PORT` mit eigenem Wert | die Port-Zuordnung von Docker, etwa `"9000:8010"` oder `"127.0.0.1:8010:8010"` |
+> | `STOWLY_BACKUP_DIR` mit eigenem Ordner | den Ordner im Container als `/backups` einbinden (Abschnitt 8.1); mit dem Wert `/backups` ist die Zeile ohne Wirkung |
+> | `STOWLY_DATA_DIR` mit eigenem Ordner | den Ordner im Container als `/data` einbinden |
+> | `STOWLY_WEB_DIR`, `STOWLY_PI_BUNDLE`, `STOWLY_DEV`, `STOWLY_OFF_URL`, `STOWLY_ANTHROPIC_BASE_URL` | löschen; es gibt sie nur noch als Argumente für Entwicklung und Tests oder gar nicht |
+> | `STOWLY_TIMEZONE`, `STOWLY_OFF_ENABLED`, `STOWLY_LOG_LEVEL`, `STOWLY_CSP`, `STOWLY_HA_CA` | bleiben, unter `environment`; für `STOWLY_HA_CA` liegt die Datei jetzt im Datenordner (Abschnitt 17.4) |
+> | `STOWLY_IMAGE`, `STOWLY_VERSION`, `STOWLY_PUBLISH`, `STOWLY_VOLUME`, `STOWLY_USB_GID`, `STOWLY_OFF_CONTACT`, `TZ` | ohne Wirkung |
+> | was ein älteres Image selbst setzte: `STOWLY_IMAGE_REF`, `STOWLY_IMAGE_TAG`, `STOWLY_UPDATE_REPO_DEFAULT`, dazu `STOWLY_HOST`, `STOWLY_PORT`, `STOWLY_HTTPS_PORT`, `STOWLY_DATA_DIR`, `STOWLY_WEB_DIR`, `STOWLY_PI_BUNDLE` mit dem Wert von damals | ohne Wirkung; in DSM dürfen die Zeilen stehen bleiben (Abschnitt 19.1) |
+>
+> Woran der Start scheitert, nennt das Log als „Konfigurationsfehler: STOWLY_… gibt es nicht mehr.“ mit einem Satz Abhilfe, nie mit dem Wert, und alle Funde auf einmal (`docker compose logs stowly`).
 
 ## 4. Nginx Proxy Manager mit eigener Zertifizierungsstelle
 
@@ -128,7 +205,7 @@ Wohin der Proxy weiterleitet, hängt davon ab, wo er läuft:
 |---|---|---|
 | als Container **auf demselben Rechner** (der übliche Fall) | `stowly` | gemeinsames Docker-Netz, siehe unten |
 | auf demselben Rechner mit `network_mode: host` oder ohne Docker | `127.0.0.1` | nichts |
-| auf einem **anderen** Rechner | IP-Adresse des Stowly-Rechners | in `.env`: `STOWLY_PUBLISH=8010`; Port 8010 in der Firewall auf den Proxy beschränken |
+| auf einem **anderen** Rechner | IP-Adresse des Stowly-Rechners | Port 8010 ist im Heimnetz schon offen (Abschnitt 3); in der Firewall auf den Proxy beschränken |
 
 Ein Container erreicht `127.0.0.1` des Rechners nicht. Läuft Nginx Proxy Manager als Container auf demselben Rechner, bekommt Stowly deshalb Zugang zu dessen Netz. Den Namen des Netzes zeigt
 
@@ -136,14 +213,16 @@ Ein Container erreicht `127.0.0.1` des Rechners nicht. Läuft Nginx Proxy Manage
 docker inspect <Name des NPM-Containers> --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}'
 ```
 
-Damit neben `docker-compose.yml` eine Datei `docker-compose.override.yml` anlegen; Compose liest sie von selbst mit, und ein späteres `git pull` überschreibt sie nicht:
+Damit in der Compose-Datei aus Abschnitt 3 unter `stowly:` diese Zeilen einfügen, so weit eingerückt wie `image:`,
 
 ```yaml
-services:
-  stowly:
-    networks:
-      - proxy
+networks:
+  - proxy
+```
 
+und am Ende der Datei, ohne Einrückung:
+
+```yaml
 networks:
   proxy:
     external: true
@@ -156,17 +235,17 @@ Probe von einem Rechner im Heimnetz: `https://stowly.home/api/health` zeigt `"ap
 
 ### 4.4 Synology DSM
 
-Erprobt am 14.11.2026 auf DSM 6.2.4 (Docker 20.10.3, `docker-compose` 1.28.5, Kernel 3.10 ohne seccomp) mit einer FRITZ!Box als DNS-Server im Heimnetz. `docker-compose.yml` bleibt unverändert; HTTPS übernimmt der Reverse Proxy von DSM, Nginx Proxy Manager braucht es nicht. Die Images (Debian 13) laufen auch auf dem alten Kernel.
+Erprobt am 14.11.2026 auf DSM 6.2.4 (Docker 20.10.3, `docker-compose` 1.28.5, Kernel 3.10 ohne seccomp) mit einer FRITZ!Box als DNS-Server im Heimnetz, mit der Compose-Datei von damals. HTTPS übernimmt hier der Reverse Proxy von DSM, Nginx Proxy Manager braucht es nicht. Die Images (Debian 13) laufen auch auf dem alten Kernel. Einfacher ist auf einer Synology der Weg per Mausklick (Abschnitt 19); dort macht Stowly HTTPS selbst.
 
-**Dateien auf das NAS** ohne Git: der vierte Weg aus Abschnitt 12 (`git archive`).
+**Die Compose-Datei** aus Abschnitt 3 in einen Ordner auf dem NAS legen, etwa mit der File Station. Der Reverse Proxy von DSM, wie unten eingerichtet, belegt Port 8443: in der Datei die Zeile für 8443 löschen.
 
-**Bauen und starten** per SSH im Ordner der Dateien. `docker-compose` liegt unter `/usr/local/bin`, und das fehlt `sudo` im Suchpfad. Compose ruft zum Bauen `docker` auf und bräche sonst mit „No such file or directory: 'docker'" ab:
+**Starten** per SSH in diesem Ordner. `docker-compose` liegt unter `/usr/local/bin`, und das fehlt `sudo` im Suchpfad:
 
 ```
-sudo env PATH="/usr/local/bin:$PATH" /usr/local/bin/docker-compose up -d --build
+sudo env PATH="/usr/local/bin:$PATH" /usr/local/bin/docker-compose up -d
 ```
 
-Hakt die Internetverbindung des NAS, bricht pip im Bau mit `ReadTimeoutError` bei `files.pythonhosted.org` ab. Dann den Befehl einfach noch einmal starten: Fertige Schritte nimmt Docker aus dem Zwischenspeicher.
+Mit der Datei aus Abschnitt 3 ist das auf DSM 6.2 noch nicht erprobt; ob `docker-compose` 1.28.5 sie versteht, zeigt derselbe Befehl mit `config` statt `up -d`. Aktualisieren wie in Abschnitt 9.3, mit `docker-compose` statt `docker compose`.
 
 **Adresse ohne eigenen DNS-Server.** Eine FRITZ!Box löst keine eigenen Namen wie `stowly.home` auf, nur Gerätenamen unter `.fritz.box`. Ohne Pi-hole oder einen anderen eigenen DNS-Server nimmt man die feste IP-Adresse des NAS mit einem freien Port, etwa `https://<IP des NAS>:8443`. Das Zertifikat trägt dann die IP-Adresse als Subject Alternative Name. Ausstellen lässt es sich mit der Zertifizierungsstelle des Pi; vertraut ihr das Handy schon, braucht es kein weiteres Profil:
 
@@ -189,8 +268,7 @@ DSM reicht `Cache-Control` und `Content-Security-Policy` unverändert durch, beg
 Dazu:
 
 - **Druckdienst:** Der Pi muss die neue Adresse als Ursprung kennen: `https://<IP des NAS>:8443` in `origins` (`pi/README.md`, Abschnitt „Konfiguration"), danach `sudo systemctl restart stowly-print`.
-- **Passwort sichtbar:** Die Docker-App von DSM zeigt beim Container alle Umgebungsvariablen an, auch `STOWLY_PASSWORD`. Dieses Fenster nicht abfotografieren oder weitergeben.
-- **Noch nicht erprobt:** der Ordner `./backups` der automatischen Sicherung auf einer Freigabe von DSM. Dort entscheidet die Windows-ACL der Freigabe über den Zugriff, nicht allein `chown 10001:10001`. Darf Stowly nicht hinein, nimmt es ohne `STOWLY_BACKUP_DIR` den Datenordner und sagt es; mit der Variable ruht die Sicherung (Abschnitt 8.1).
+- **Noch nicht erprobt:** ein eigener Ordner für die Sicherungen (`- ./backups:/backups`, Abschnitt 8.1) auf einer Freigabe von DSM. Dort entscheidet die Windows-ACL der Freigabe über den Zugriff, nicht allein `chown 10001:10001`. Darf Stowly nicht hinein, nimmt es den Datenordner und sagt es (Abschnitt 8.1).
 
 ## 5. Tailscale
 
@@ -205,7 +283,7 @@ Die Alternative ohne eigene Zertifizierungsstelle: Tailscale stellt den Namen un
    tailscale serve status
    ```
 
-   Das veröffentlicht `http://127.0.0.1:8010` als `https://<rechnername>.<tailnet>.ts.net` innerhalb des Tailnets. `STOWLY_PUBLISH` bleibt bei der Vorgabe. (Die Schreibweise von `tailscale serve` hat sich über die Versionen geändert; im Zweifel `tailscale serve --help`.)
+   Das veröffentlicht `http://127.0.0.1:8010` als `https://<rechnername>.<tailnet>.ts.net` innerhalb des Tailnets. Soll Stowly nur über Tailscale erreichbar sein, in der Compose-Datei `"127.0.0.1:8010:8010"` statt `"8010:8010"` schreiben und die Zeile für 8443 löschen (Abschnitt 3). (Die Schreibweise von `tailscale serve` hat sich über die Versionen geändert; im Zweifel `tailscale serve --help`.)
 4. Auf jedem Handy die Tailscale-App installieren und im selben Tailnet anmelden.
 
 **Nicht** `tailscale funnel` verwenden: Das stellte Stowly ins offene Internet. Dafür ist die Anmeldung mit einem einzigen Haushalts-Passwort nicht gedacht.
@@ -259,11 +337,23 @@ Jeden Tag zur eingestellten Uhrzeit (Vorgabe `03:30`, in `STOWLY_TIMEZONE`) legt
 
 | Ordner im Container | wann |
 |---|---|
-| `STOWLY_BACKUP_DIR` | wenn die Variable gesetzt ist (8.5). Diesen Ordner legt Stowly nie an, und es weicht nicht aus: Fehlt er oder ist er nicht beschreibbar, ruht die Sicherung, und die App sagt warum. |
-| `/backups` | wenn dort ein eigener Ordner eingebunden ist und der Benutzer des Containers (10001) hineinschreiben darf. Bei Docker Compose ist das `./backups` aus `docker-compose.yml`, in DSM ein zweiter Ordner (Abschnitt 19.4). |
+| `/backups` | wenn dort ein eigener Ordner eingebunden ist und der Benutzer des Containers (10001) hineinschreiben darf. Bei Docker Compose ist das die Zeile `- ./backups:/backups` (unten), in DSM ein zweiter Ordner (Abschnitt 19.4). |
 | `/data/backups` | sonst, im Datenordner. Stowly legt ihn vor der ersten Sicherung an (Rechte `0700`). |
 
+**Ein eigener Ordner mit Docker Compose:** in der Compose-Datei aus Abschnitt 3 unter `volumes` des Dienstes die Zeile `- ./backups:/backups` ergänzen, dann im Ordner der Compose-Datei:
+
+```
+mkdir -p backups
+sudo chown 10001:10001 backups
+sudo chmod 700 backups
+docker compose up -d
+```
+
+Fehlt der Ordner auf dem Rechner, legt Docker ihn beim Start für root an; dann darf Stowly nicht hinein und nimmt den Datenordner.
+
 Ist `/backups` eingebunden, aber nicht beschreibbar, gehen die Sicherungen in den Datenordner, und die App sagt es unter „Sicherung" („Der eigene Ordner wird nicht benutzt"): „Der eigene Ordner /backups ist eingebunden, taugt aber nicht: Der Ordner für Sicherungen ist nicht beschreibbar (Benutzer 10001). Die Sicherungen gehen deshalb in den Datenordner." Abhilfe bei Docker Compose: `sudo chown 10001:10001 backups`; in DSM das Schreibrecht wie in 19.4. Danach nimmt Stowly `/backups` von selbst, ohne Neustart. Ins Log kommt der Hinweis einmal je Start.
+
+Beim Start nennt das Log die wirksame Einrichtung: „Automatische Sicherung täglich um 03:30 nach /backups an 2 Schlüssel." oder „Keine automatische Sicherung: …" mit dem Grund.
 
 **Ein Ordner auf derselben Platte ersetzt keine Kopie außer Haus.** Er hilft gegen Fehlbedienung und kaputte Daten, nicht gegen einen Plattenschaden, Diebstahl, Brand oder einen Fehler, der den ganzen Rechner trifft. Für `/data/backups` gilt das erst recht: Geht der Datenträger kaputt, sind Daten und Sicherungen zugleich weg. Die Dateien deshalb regelmäßig an einen anderen Ort kopieren (anderer Rechner, externe Platte, auch ein Cloud-Speicher: Sie sind verschlüsselt), auf einer Synology etwa mit Hyper Backup oder Cloud Sync, sonst etwa mit `rsync -a <benutzer>@<server>:~/stowly/backups/ /pfad/zur/kopie/`.
 
@@ -272,17 +362,15 @@ Ist `/backups` eingebunden, aber nicht beschreibbar, gehen die Sicherungen in de
 Unter Einstellungen → „Sicherung", im Assistenten im Schritt „Sicherung":
 
 1. **Schlüssel erzeugen.** Der Browser erzeugt ein Schlüsselpaar für age, auch über http. Den geheimen Teil (`AGE-SECRET-KEY-1…`) zeigt Stowly nur jetzt: zum Kopieren und mit **Als Datei speichern** als `stowly-schluessel-JJJJ-MM-TT.txt` (dasselbe Format wie von `age-keygen`). **Den geheimen Schlüssel an zwei Orten aufheben**, etwa auf einem USB-Stick und im Passwort-Manager: Nur mit ihm lässt sich eine Sicherung zurückspielen, und Stowly speichert ihn nicht. Erst nach dem Haken „Ich habe ihn gesichert." und mit dem **Haushalts-Passwort** schickt **Schlüssel übernehmen** den öffentlichen Schlüssel (`age1…`) an Stowly; der geheime verlässt das Gerät nie.
-2. **Weitere Schlüssel**, höchstens 10: noch einmal „Schlüssel erzeugen", oder **Öffentlichen Schlüssel hinzufügen** für einen, der schon anderswo liegt (etwa aus `age-keygen` auf einem anderen Rechner). Jeder geheime Schlüssel öffnet jede neue Sicherung allein. Einen geheimen Schlüssel schickt die App an dieser Stelle nie an den Server, und der Server lehnt ihn ab. **Entfernen** wirkt nur für neue Sicherungen; ältere lassen sich mit dem entfernten Schlüssel weiter öffnen.
+2. **Weitere Schlüssel**, höchstens 10: noch einmal „Schlüssel erzeugen", oder **Öffentlichen Schlüssel hinzufügen** für einen, der schon anderswo liegt (etwa aus `age-keygen -o stowly-schluessel-1.txt` auf einem eigenen Rechner; die Datei mit dem geheimen Schlüssel gehört nie auf den Server). Jeder geheime Schlüssel öffnet jede neue Sicherung allein. Einen geheimen Schlüssel schickt die App an dieser Stelle nie an den Server, und der Server lehnt ihn ab. **Entfernen** wirkt nur für neue Sicherungen; ältere lassen sich mit dem entfernten Schlüssel weiter öffnen.
 
-   **Einen Schlüssel hinzuzufügen braucht das Haushalts-Passwort**, auch den ersten, ob erzeugt oder eingefügt; gilt `STOWLY_PASSWORD`, ist es dieses. Wer einen Schlüssel hinzufügt, kann jede künftige Sicherung öffnen, samt Passwort-Hash, Schlüssel des Servers für Benachrichtigungen und Push-Abos. Ein falsches Passwort ergibt „Das Haushalts-Passwort stimmt nicht."; das erzeugte Paar bleibt stehen, und es lässt sich gleich noch einmal versuchen. Falsche Passwörter zählen wie bei der Anmeldung: nach 5 in 5 Minuten 60 Sekunden Sperre, gemeinsam mit der Anmeldung (Abschnitt 3, Hinweise). Entfernen braucht kein Passwort. Hat ein anderes Gerät die Schlüssel inzwischen geändert, sagt die App es; dann neu laden und noch einmal versuchen.
+   **Einen Schlüssel hinzuzufügen braucht das Haushalts-Passwort**, auch den ersten, ob erzeugt oder eingefügt. Wer einen Schlüssel hinzufügt, kann jede künftige Sicherung öffnen, samt Passwort-Hash, Schlüssel des Servers für Benachrichtigungen und Push-Abos. Ein falsches Passwort ergibt „Das Haushalts-Passwort stimmt nicht."; das erzeugte Paar bleibt stehen, und es lässt sich gleich noch einmal versuchen. Falsche Passwörter zählen wie bei der Anmeldung: nach 5 in 5 Minuten 60 Sekunden Sperre, gemeinsam mit der Anmeldung (Abschnitt 3, Hinweise). Entfernen braucht kein Passwort. Hat ein anderes Gerät die Schlüssel inzwischen geändert, sagt die App es; dann neu laden und noch einmal versuchen.
 3. **Uhrzeit** (Zeit des Servers, Vorgabe 03:30) und Schalter **Automatische Sicherung**. Ohne Einstellung ist er an. Aus heißt: Stowly sichert nicht von selbst; „Jetzt sichern" geht trotzdem.
 4. **Ordner** zeigt, wohin die Sicherungen gehen (8.1). Liegt er im Datenordner, steht der Rat dabei, einen zweiten Ordner einzubinden (19.4) oder den Ordner wegzukopieren.
 5. **Jetzt sichern** als Probe. Im Assistenten ist der Schritt erledigt, sobald die Sicherung wirkt und eine gelungen ist.
 6. **Schlüssel prüfen:** den aufgehobenen geheimen Schlüssel einfügen oder die Schlüsseldatei wählen. Der Browser errechnet daraus den öffentlichen und vergleicht ihn mit den gespeicherten: „Der Schlüssel passt" oder „Der Schlüssel passt nicht". Nichts davon geht an den Server. Ab und zu wiederholen, mit jedem aufgehobenen Schlüssel.
 
-Unter „Ordner und Sicherungen" stehen die Sicherungen im Ordner, neueste zuerst (höchstens 50), je mit **Herunterladen**: die verschlüsselte Datei, wie sie dort liegt. Öffnen lässt sie sich mit dem geheimen Schlüssel, in Stowly (8.3) oder mit `age` (8.4). Darüber zeigt die App die letzte gelungene Sicherung mit Größe, einen Fehler und den nächsten Versuch; nach 48 Stunden ohne gelungene Sicherung warnt sie. Ist die Sicherung nur zum Teil eingerichtet, nennt sie den Grund, etwa „Es fehlt ein öffentlicher Schlüssel (in der App oder in STOWLY_BACKUP_RECIPIENTS)." oder „Die automatische Sicherung ist ausgeschaltet."
-
-Was aus der Umgebung kommt (8.5), ist in der App gesperrt und so beschriftet.
+Unter „Ordner und Sicherungen" stehen die Sicherungen im Ordner, neueste zuerst (höchstens 50), je mit **Herunterladen**: die verschlüsselte Datei, wie sie dort liegt. Öffnen lässt sie sich mit dem geheimen Schlüssel, in Stowly (8.3) oder mit `age` (8.4). Darüber zeigt die App die letzte gelungene Sicherung mit Größe, einen Fehler und den nächsten Versuch; nach 48 Stunden ohne gelungene Sicherung warnt sie. Ist die Sicherung nur zum Teil eingerichtet, nennt sie den Grund, etwa „Es fehlt ein öffentlicher Schlüssel …" oder „Die automatische Sicherung ist ausgeschaltet."
 
 ### 8.3 Zurückspielen in der App
 
@@ -297,7 +385,7 @@ Stowly nimmt seine verschlüsselten Sicherungen (`.sqlite3.gz.age`), dazu gepack
 
 Stowly startet dann neu und tauscht die Datenbank, bevor etwas sie öffnet. Das dauert meist unter einer Minute; danach lädt die Seite neu. Die geprüfte Sicherung gilt 30 Minuten, danach braucht es ein neues Hochladen. Was danach gilt:
 
-- **Der Bestand kommt aus der Sicherung.** Aus dem laufenden Stowly bleiben die Geräte samt Anmeldungen und Sperren, das Haushalts-Passwort, für Benachrichtigungen der Schlüssel des Servers und die Abos, die Einstellungen aus der App und die Läufe der Aufgaben. Niemand wird abgemeldet, und gesperrte Geräte bleiben gesperrt. `STOWLY_PASSWORD` geht weiter vor.
+- **Der Bestand kommt aus der Sicherung.** Aus dem laufenden Stowly bleiben die Geräte samt Anmeldungen und Sperren, das Haushalts-Passwort, für Benachrichtigungen der Schlüssel des Servers und die Abos, die Einstellungen aus der App und die Läufe der Aufgaben. Niemand wird abgemeldet, und gesperrte Geräte bleiben gesperrt.
 - **Alle Geräte holen den Bestand beim nächsten Abgleich vollständig neu** (neue Kennung des Datenbestands). Auf den Handys ist nichts zu tun. Änderungen, die ein Gerät noch nicht abgeglichen hatte, sendet es erneut; was schon in der Sicherung steckt, erkennt der Server und führt es nicht doppelt aus.
 - Was nach der Sicherung geschah und schon abgeglichen war, ist weg: Das ist der Sinn des Zurückspielens.
 - **Kennungen:** Packungen, die erst nach der Sicherung entstanden, behalten ihre Kennungen als reserviert. So bekommt kein schon gedrucktes Etikett eine Kennung ein zweites Mal.
@@ -311,7 +399,7 @@ Stowly startet dann neu und tauscht die Datenbank, bevor etwas sie öffnet. Das 
 2. Das **Passwort aus der Sicherung** eingeben; das zeigt zugleich, dass die Sicherung echt ist. Enthält sie keins, legt man ein neues fest (mindestens 8 Zeichen); die Geräte aus der Sicherung gelten dann nicht mehr.
 3. Den **Namen dieses Geräts** eingeben, **Wiederherstellen**.
 
-Stowly startet neu, und dieses Gerät ist danach angemeldet. Weil die Zertifizierungsstelle auf dem neuen Rechner neu ist, beginnt der Assistent mit der sicheren Verbindung (Abschnitt 19.2). Die Tokens für Home Assistant und den Sensor stehen in keiner Sicherung und sind neu einzutragen (20.4). Das alles geht nur, solange es kein Passwort gibt (auch keines in `STOWLY_PASSWORD`), und nur im Heimnetz, wie das erste Passwort. Ein erstes Passwort und dieses Zurückspielen schließen sich aus; wer zuerst kommt, gewinnt. Ein Rückgängig gibt es beim ersten Start nicht.
+Stowly startet neu, und dieses Gerät ist danach angemeldet. Weil die Zertifizierungsstelle auf dem neuen Rechner neu ist, beginnt der Assistent mit der sicheren Verbindung (Abschnitt 19.2). Die Tokens für Home Assistant und den Sensor stehen in keiner Sicherung und sind neu einzutragen (20.4). Das alles geht nur, solange es kein Passwort gibt, und nur im Heimnetz, wie das erste Passwort. Ein erstes Passwort und dieses Zurückspielen schließen sich aus; wer zuerst kommt, gewinnt. Ein Rückgängig gibt es beim ersten Start nicht.
 
 **Über http** geht der geheime Schlüssel unverschlüsselt durchs Heimnetz; die App weist darauf hin („Unverschlüsselte Verbindung"). Sicherer ist es über die HTTPS-Adresse von Stowly (Abschnitt 20).
 
@@ -359,46 +447,23 @@ docker compose up -d
 - `--new-dataset` gibt dem Datenbestand eine neue Kennung und endet; danach holen alle Geräte den Bestand vollständig neu. Eine Sicherung von Stowly bringt zwar eine eigene Kennung mit; war dieselbe Datei aber schon einmal eingespielt, kennen die Geräte sie bereits. Andere Kopien der Datenbank (Schnappschuss des Volumes, Kopie der Datei bei angehaltenem Server, Sicherung des ganzen Rechners) tragen die alte; ohne neue Kennung behielten die Geräte Packungen, die es auf dem Server nicht mehr gibt. Der Befehl schadet nie.
 - **Anders als in der App** behält dieser Weg nichts aus der laufenden Datenbank: Geräte, Passwort, Abos für Benachrichtigungen und die Einstellungen aus der App kommen aus der Sicherung, und Kennungen von Packungen, die erst nach der Sicherung entstanden, sind nicht reserviert. Geräte, die erst nach der Sicherung angemeldet wurden, melden sich neu an; ihre lokalen Daten und ungesendeten Änderungen bleiben dabei erhalten. Abos für Benachrichtigungen, die nach der Sicherung entstanden sind, fehlen; die App meldet sich beim nächsten Start von selbst neu an.
 
-### 8.5 Sicherung über die `.env`
-
-Mit Docker Compose lässt sich die Sicherung weiter in der `.env` einstellen. Alle drei Variablen sind freiwillig; was dort steht, geht vor und ist in der App gesperrt:
-
-| Variable | Wirkung |
-|---|---|
-| `STOWLY_BACKUP_RECIPIENTS` | öffentliche Schlüssel (`age1…`), getrennt durch Komma oder Leerzeichen. Damit ist die Sicherung fest an; Schlüssel und Schalter sind in der App nur zu sehen. Ein geheimer Schlüssel hier beendet den Start mit einem Konfigurationsfehler, der ihn nicht zitiert. |
-| `STOWLY_BACKUP_TIME` | Uhrzeit `HH:MM`; leer = die Uhrzeit aus der App, sonst 03:30 |
-| `STOWLY_BACKUP_DIR` | Ordner im Container; leer = Wahl nach 8.1. Ein gesetzter Ordner gilt fest, auch wenn er nicht taugt. |
-
-Öffentliche Schlüssel für die `.env` entstehen auf einem eigenen Rechner, nicht auf dem Server, mit `age-keygen -o stowly-schluessel-1.txt`; jeder Aufruf zeigt den öffentlichen Schlüssel (`Public key: age1…`), er steht auch in der Datei. Die Dateien mit den geheimen Schlüsseln (`AGE-SECRET-KEY-1…`) gehören **nie** auf den Server.
-
-Den Ordner `./backups` (in `docker-compose.yml` nach `/backups` eingebunden) im Ordner des Repositorys anlegen und dem Benutzer des Containers geben:
-
-```
-mkdir -p backups
-sudo chown 10001:10001 backups
-sudo chmod 700 backups
-```
-
-Fehlt der Ordner auf dem Rechner, legt Docker ihn beim Start für root an; dann darf Stowly nicht hinein und nimmt ohne `STOWLY_BACKUP_DIR` den Datenordner (8.1).
-
-Die frühere `.env.example` (bis 0.3.x) setzte `STOWLY_BACKUP_DIR=/backups` und `STOWLY_BACKUP_TIME=03:30`. Wer das übernommen hat, behält beides aus der `.env`: Die Uhrzeit ist in der App gesperrt, und taugt `./backups` nicht, ruht die Sicherung statt auszuweichen. Ohne die beiden Zeilen nimmt Stowly `/backups` trotzdem, sobald es hineinschreiben darf, und die Uhrzeit lässt sich in der App einstellen.
-
-Beim Start nennt das Log die wirksame Einrichtung: „Automatische Sicherung täglich um 03:30 nach /backups an 2 Schlüssel." oder „Keine automatische Sicherung: …" mit dem Grund.
-
 ## 9. Aktualisieren
 
-Läuft Stowly mit dem fertigen Image von GitHub, geht ein Update per Knopf in der App (9.2) oder von Hand mit `docker compose pull` (9.3). Wer selbst baut:
+Wie ein Update geht, hängt davon ab, wie der Container entstand:
 
-```
-# vorher in der App „Jetzt sichern" und die Sicherung herunterladen (Abschnitt 8)
-git pull                       # neuen Stand holen; ohne Remote siehe Abschnitt 12
-docker compose up -d --build
-docker compose logs --tail 50 stowly
-```
+| Container | Update | Abschnitt |
+|---|---|---|
+| mit Docker Compose (Abschnitt 3) | von Hand: in der App „Jetzt sichern“, dann `docker compose pull` und `docker compose up -d` | 9.3 |
+| per Mausklick in DSM (Abschnitt 19) | per Knopf in der App; eingespielt wird es vom Updater-Container | 9.2, 19.3 |
 
+Für beide gilt:
+
+- Ob es eine neue Version gibt, zeigt die App unter Einstellungen → „Aktualisierung“ samt Änderungen, solange dort der Schalter „Nach neuen Versionen suchen“ an ist; je Version kommt einmal eine Push-Nachricht.
+- Vorher sichern: in der App „Jetzt sichern“ und die Sicherung herunterladen (Abschnitt 8).
 - Die Datenbank bringt der Server beim Start selbst auf den neuen Stand (Migrationen).
 - Zurück auf eine ältere Version geht nicht mit einer neueren Datenbank: Der Server verweigert dann den Start mit einer Meldung. Dafür ist die Sicherung von vorher da.
 - Die Web-App auf den Handys aktualisiert sich selbst, sobald sie den Server das nächste Mal erreicht. Passen App und Server einmal nicht zusammen, fordert die App zum Aktualisieren auf; ungesendete Änderungen bleiben erhalten.
+- Muss beim Umstieg auf eine Version etwas von Hand geschehen, steht es im Changelog unter „Von Hand“.
 
 Alte Images räumt `docker image prune` weg.
 
@@ -414,72 +479,42 @@ Das Image installiert die Python-Pakete aus zwei Dateien, in denen jede Datei vo
 
 Wer eine Abhängigkeit ergänzt oder aktualisiert und die Sperrdatei vergisst, merkt es an `server/tests/test_requirements_lock.py`: Der Test nennt, was fehlt oder abweicht. `print/requirements-brother.txt` wird von Hand gepflegt (Versionen und Prüfsummen aus `https://pypi.org/pypi/<name>/<version>/json`); der Test prüft, dass der Brother-Bibliothek zusammen mit der Sperrdatei nichts fehlt.
 
-### 9.2 Über GitHub, per Knopf in der App
+### 9.2 Per Knopf in der App, mit dem Updater-Container
 
-Stowly erscheint als fertiges Image auf GitHub (`ghcr.io/<konto>/stowly:X.Y.Z`) und seit 0.3.0 auch auf Docker Hub (`<konto>/stowly`). Ob der Server nach neuen Versionen fragt, entscheidet seit 0.3.0 der Schalter unter Einstellungen → „Aktualisierung"; `STOWLY_UPDATE_REPO` in der `.env` schaltet es fest ein. Der Server merkt selbst, wenn eine neue Version als „latest" veröffentlicht ist.
+Für einen Container, der per Mausklick in DSM entstand (Abschnitt 19). Der Server merkt selbst, wenn eine neue Version als „latest“ veröffentlicht ist, und die App bietet sie unter Einstellungen → „Aktualisierung“ an. Ein Tipp auf „Update installieren“ legt eine Anforderung im Datenordner ab. Ausgeführt wird sie vom **Updater-Container** `stowly-updater`, denn der Server selbst darf Docker nicht bedienen. Der Updater läuft aus demselben Image wie der Server und nimmt dessen Datenordner mit. Regeln und Dateien: [`integrationen.md`](integrationen.md), Abschnitt 10.
 
-Es gibt zwei Updater. Für einen Container aus der Docker-Oberfläche (Abschnitt 19) ist es der **Updater-Container** (19.3). Für Docker Compose ist es das Skript `updater/stowly-update.sh`, eingerichtet wie unten beschrieben. Die App zeigt sie unter Einstellungen → „Aktualisierung" samt Änderungen, und je Version kommt einmal eine Push-Nachricht. Ein Tipp auf „Update installieren" legt eine Anforderung ab. Ausgeführt wird sie vom **Updater** auf dem Rechner, denn der Server selbst darf Docker nicht bedienen. Regeln und Dateien: [`integrationen.md`](integrationen.md), Abschnitt 10.
-
-**Einmal einrichten:**
-
-1. In der `.env`:
-
-   ```
-   STOWLY_UPDATE_REPO=<konto>/stowly
-   STOWLY_IMAGE=ghcr.io/<konto>/stowly
-   STOWLY_VERSION=0.2.0
-   ```
-
-   `STOWLY_VERSION` ist die Version, die gerade laufen soll; der Updater stellt sie danach selbst um.
-2. Auf das fertige Image umstellen (statt zu bauen): `docker compose pull`, dann `docker compose up -d`, ohne `--build`.
-3. Den Updater als **root** jede Minute starten lassen. Er tut nur etwas, wenn in der App jemand „Installieren" getippt hat; sonst meldet er sich nur beim Server.
-   - **Synology DSM:** Systemsteuerung → Aufgabenplaner → Erstellen → Geplante Aufgabe → Benutzerdefiniertes Skript.
-     - Reiter „Allgemein": Benutzer `root`.
-     - Reiter „Zeitplan": täglich; erste Ausführungszeit **00:00**, Häufigkeit **alle 1 Minute(n)**, letzte Ausführungszeit **23:59**. Die letzte Ausführungszeit erscheint erst, wenn eine Häufigkeit gewählt ist. Prüfen lässt sich das Ergebnis in `/etc/crontab`: In der Zeile `synoschedtask --run id=…` der Aufgabe müssen bei den Stunden 0 bis 23 und bei den Minuten 0 bis 59 stehen. Steht dort nur eine Stunde, läuft der Updater nur in dieser Stunde, und die App meldet, dass er sich nicht meldet.
-     - Reiter „Aufgabeneinstellungen": `sh /volume1/…/stowly/updater/stowly-update.sh`, mit dem Pfad des Projektordners.
-   - **Debian:** ein systemd-Timer, jede Minute:
-
-     ```
-     # /etc/systemd/system/stowly-update.service
-     [Service]
-     Type=oneshot
-     ExecStart=/bin/sh /home/<benutzer>/stowly/updater/stowly-update.sh
-
-     # /etc/systemd/system/stowly-update.timer
-     [Timer]
-     OnBootSec=1min
-     OnUnitActiveSec=1min
-     [Install]
-     WantedBy=timers.target
-     ```
-
-     Danach `sudo systemctl daemon-reload && sudo systemctl enable --now stowly-update.timer`.
-4. Probe: Nach spätestens einer Minute zeigt die App unter „Aktualisierung", dass sich der Updater meldet.
+**Einmal einrichten:** im Assistenten im Schritt „Updates“ (Abschnitt 19.2) den Schalter „Nach neuen Versionen suchen“ einschalten und den Updater-Container mit dem Befehl von dort anlegen (19.3). Danach zeigt die App unter „Aktualisierung“ „Updater bereit“.
 
 **Was beim Update geschieht** (etwa ein bis zwei Minuten):
 - Der Updater lädt das neue Image; scheitert das, läuft die alte Version unverändert weiter.
-- Er hält Stowly an und legt eine Kopie der Datenbank in `update/` im Datenvolume ab (`before-<alt>-<zeit>.sqlite3`; die drei neuesten bleiben).
-- Er stellt `STOWLY_VERSION` in der `.env` um (vorher `.env.bak`) und startet. Wird der Container binnen drei Minuten nicht „healthy", spielt er die Kopie zurück und startet die alte Version.
-- Das Ergebnis zeigt die App, die Einzelheiten stehen in `update/log` im Datenvolume. Die Web-App auf den Handys kommt danach wie immer über „Jetzt aktualisieren".
-- Eine ältere Version installiert keiner der beiden Updater: Zurück geht es nur mit der Sicherung (9.3).
+- Er hält Stowly an und legt eine Kopie der Datenbank in `update/` im Datenordner ab (`before-<alt>-<zeit>.sqlite3`; die drei neuesten bleiben).
+- Er legt den Container mit dem neuen Image neu an, mit denselben Ports, Ordnern, Umgebung und Neustart-Regel, und startet ihn. Wird der Container binnen drei Minuten nicht „healthy“, spielt er die Kopie zurück und startet die alte Version.
+- Das Ergebnis zeigt die App, die Einzelheiten stehen in `update/log` im Datenordner. Die Web-App auf den Handys kommt danach wie immer über „Jetzt aktualisieren“.
+- Eine ältere Version installiert der Updater nicht: Zurück geht es nur mit der Sicherung (Abschnitt 8.3).
 
 **Grenzen:**
-- Der Updater tauscht nur das Image. Ändert eine Version `docker-compose.yml`, die `.env` oder den Updater selbst, steht das im Changelog unter „Von Hand" und wird einmal von Hand nachgezogen.
-- Der Updater läuft als root aus dem Projektordner: Wer diesen Ordner ändern darf, kann darüber Befehle als root ausführen. Der Ordner gehört deshalb nur Administratoren.
-- Die Docker-Oberfläche von DSM nicht zum Ändern eines Compose-Containers benutzen. Compose und der Updater sind dann nicht mehr im Bilde.
-- Seit 0.3.0 folgt der Updater in `update/` keinen symbolischen Links mehr. Wer von 0.2.x kommt, kopiert den Ordner `updater/` einmal neu (Changelog 0.3.0).
+- Nicht für Docker Compose: Neben einem Container aus Docker Compose läuft der Updater zwar, meldet sich aber nicht bereit, und die App bietet kein Installieren an. Dort wird von Hand aktualisiert (9.3).
+- Der Updater-Container läuft als root und bedient Docker über dessen Socket. Ein eigenes Netz hat er nicht; das Image lädt Docker selbst.
+- Meldet die App nach einem Update, dass der Updater älter ist als Stowly, den Befehl noch einmal ausführen, aber erst, wenn das Update fertig ist (19.3).
 
-### 9.3 Von Hand, mit dem fertigen Image
+### 9.3 Von Hand mit Docker Compose
 
-Ohne Updater, oder wenn er streikt: in der App „Jetzt sichern" und die Sicherung herunterladen (Abschnitt 8), `STOWLY_VERSION` in der `.env` auf die neue Version setzen, dann
+Für einen Container aus der Compose-Datei (Abschnitt 3), im Ordner der Datei:
 
-```
-docker compose pull
-docker compose up -d
-docker compose logs --tail 50 stowly
-```
+1. In der App „Jetzt sichern“ und die Sicherung herunterladen (Abschnitt 8).
+2. Das neue Image holen und den Container damit neu anlegen:
 
-Zurück geht es nur mit der Sicherung von vorher (siehe oben), denn eine ältere Version startet nicht mit einer neueren Datenbank.
+   ```
+   docker compose pull
+   docker compose up -d
+   docker compose logs --tail 50 stowly
+   ```
+
+Steht in der Zeile `image` eine feste Version (Abschnitt 3), dort vorher die neue eintragen. Nach etwa einer halben Minute zeigt `docker compose ps` wieder „healthy“.
+
+Neben einem Container aus Docker Compose den Updater-Container (19.3) nicht anlegen, und den Container nicht in der Docker-Oberfläche von DSM bearbeiten: Compose ist dann nicht mehr im Bilde.
+
+Zurück geht es nur mit der Sicherung von vorher (Abschnitt 8.3), denn eine ältere Version startet nicht mit einer neueren Datenbank.
 
 ### 9.4 Eine neue Version veröffentlichen
 
@@ -487,20 +522,20 @@ Am Entwicklungsrechner, im Repository:
 
 1. In `CHANGELOG.md` einen Abschnitt `## X.Y.Z` schreiben. Muss beim Umstieg etwas von Hand geschehen, kommt es dort unter „Von Hand".
 2. `python scripts/release.py X.Y.Z` setzt die Nummer an allen Stellen. Danach alle Prüfungen laufen lassen, committen („Version X.Y.Z") und das Tag setzen: `git tag vX.Y.Z`.
-3. `git push` und `git push origin vX.Y.Z`. GitHub Actions (`.github/workflows/release.yml`) testet, baut das Image ohne die Brother-Bibliothek, lädt es hoch und veröffentlicht danach das Release als „latest". Erst dann sieht es der Server. Als „latest" (Image `:latest` und Release) gilt nur die höchste Version unter allen Tags `vX.Y.Z`; die vorige verliert die Markierung dabei von selbst. Eine später nachgereichte ältere Nummer bekommt sie nicht.
+3. `git push` und `git push origin vX.Y.Z`. GitHub Actions (`.github/workflows/release.yml`) testet, baut das Image ohne die Brother-Bibliothek und startet es, bevor es hochgeladen wird: Der Image-Test (`scripts/image_smoke.py`) prüft das Image selbst, die Compose-Datei aus Abschnitt 3 samt den freiwilligen Zeilen, einen Container mit den Resten von 0.6.1 und ein Update wie per Knopf in DSM. Ist er rot, wird nichts veröffentlicht. Sonst lädt GitHub Actions das Image hoch und veröffentlicht danach das Release als „latest". Erst dann sieht es der Server. Als „latest" (Image `:latest` und Release) gilt nur die höchste Version unter allen Tags `vX.Y.Z`; die vorige verliert die Markierung dabei von selbst. Eine später nachgereichte ältere Nummer bekommt sie nicht.
 
-Ein Tag mit Zusatz (`vX.Y.Z-rc.1`) durchläuft dasselbe als Vorabversion: Das Image heißt `:X.Y.Z-rc.1`, es gibt kein `:latest`, und das Release ist als Vorabversion markiert. Der Server bietet es nicht an; so lässt sich die Pipeline gefahrlos ausprobieren.
+Ein Tag mit Zusatz (`vX.Y.Z-rc.1`) durchläuft dasselbe als Vorabversion: Das Image heißt `:X.Y.Z-rc.1`, es gibt kein `:latest`, und das Release ist als Vorabversion markiert. Der Server bietet es nicht an; so lässt sich die Pipeline gefahrlos ausprobieren. Bei jedem Push läuft der Image-Test vollständig, mit allen Stufen (`.github/workflows/tests.yml`).
+
+Das Image setzt keine Umgebungsvariable. Wo der Server nach neuen Versionen fragt, steht im Code: `UPDATE_REPO` in `server/stowly/config.py`. Ein Fork setzt es auf sein eigenes Repository (Besitzer/Name); sonst scheitert sein Release mit „UPDATE_REPO nennt ein anderes Repository als GITHUB_REPOSITORY“. Der Befehl für den Updater-Container (19.3) fragt Docker nach dem Image des laufenden Containers.
 
 Beim allerersten Image muss das Paket auf GitHub einmal öffentlich gestellt werden (Paket `stowly` → Package settings → Change visibility → Public). Sonst kann der Rechner es nicht ohne Anmeldung laden.
 
-**Docker Hub** (seit 0.3.0, damit DSM das Image über seine Suche findet): einmal ein kostenloses Konto anlegen und dort einen Zugangs-Token mit „Read, Write, Delete" erzeugen. Zum Hochladen der Images reichte „Read & Write"; die Beschreibung ändern darf nur ein Token mit dem dritten Recht. Im Repository auf GitHub unter Settings → Secrets and variables → Actions die Secrets `DOCKERHUB_USERNAME` und `DOCKERHUB_TOKEN` sowie die Variable `DOCKERHUB_IMAGE` (`<konto>/stowly`) anlegen. Fehlt der Token, baut die Pipeline nur für ghcr.io.
+**Docker Hub** (seit 0.3.0, damit DSM das Image über seine Suche findet): einmal ein kostenloses Konto anlegen und dort einen Zugangs-Token mit „Read, Write, Delete" erzeugen. Zum Hochladen der Images reichte „Read & Write"; die Beschreibung ändern darf nur ein Token mit dem dritten Recht. Im Repository auf GitHub unter Settings → Secrets and variables → Actions die Secrets `DOCKERHUB_USERNAME` und `DOCKERHUB_TOKEN` sowie die Variable `DOCKERHUB_IMAGE` (etwa `xbitwinsdkx/stowly`) anlegen. Fehlt der Token, baut die Pipeline nur für ghcr.io.
 
 **Beschreibung auf Docker Hub:** Kurzbeschreibung (sie erscheint in der Suche von Docker Hub und DSM) und Übersicht stehen in [`dockerhub.md`](dockerhub.md): oben zwischen zwei Zeilen `---` die Kurzbeschreibung mit höchstens 100 Bytes, darunter die Übersicht mit der Compose-Datei zum Kopieren, höchstens 25 000 Bytes.
 - **Setzen:** `.github/workflows/dockerhub.yml` überträgt beides, sobald sich die Datei auf `main` ändert, und von Hand (Actions → „Docker Hub" → „Run workflow"). Ob es geklappt hat, sagt die Meldung „gesetzt und nachgeprüft" am Lauf. Reicht der Token nicht, scheitert nur dieser Lauf, mit einem Satz dazu; das Release hängt nicht daran.
 - **Nicht auf Docker Hub selbst ändern:** Der nächste Lauf überschreibt es.
-- **Passend zu `latest`:** Der Text gilt für die Version hinter `latest`. Wer Ports, Datenordner oder die genannten Variablen ändert, zieht `dockerhub.md` nach; `server/tests/test_dockerhub_description.py` vergleicht die Compose-Datei darin mit dem Dockerfile und die Variablen mit `config.py`. Ändert eine Version den Text, die Datei erst pushen, wenn das Release fertig ist.
-
-Im Image stehen dann `STOWLY_IMAGE_REF=docker.io/<konto>/stowly` und `STOWLY_IMAGE_TAG` mit dem Tag des Releases (beide für den Befehl des Updater-Containers) und `STOWLY_UPDATE_REPO_DEFAULT` (für den Schalter in der App).
+- **Passend zu `latest`:** Der Text gilt für die Version hinter `latest`. Wer Ports, Datenordner oder die Variablen ändert, zieht `dockerhub.md` nach: `server/tests/test_install_docs.py` vergleicht die Compose-Datei an ihren vier Stellen (`docker-compose.yml`, README, Abschnitt 3 hier und `dockerhub.md`) und mit dem Dockerfile, `server/tests/test_dockerhub_description.py` die genannten Variablen mit `config.py`. Ändert eine Version den Text, die Datei erst pushen, wenn das Release fertig ist.
 
 ## 10. Wo die Daten liegen
 
@@ -508,17 +543,18 @@ Im Image stehen dann `STOWLY_IMAGE_REF=docker.io/<konto>/stowly` und `STOWLY_IMA
 |---|---|
 | Datenbank mit allem: Bestand, Einkaufsliste, Produktbilder, Geräte und ihre Abos für Benachrichtigungen, Ereignisprotokoll, der Schlüssel des Servers für Benachrichtigungen, was Stowly zuletzt nach Bring! geschrieben hat, die Einstellungen aus der App (ohne Tokens) | Docker-Volume `stowly-data`, im Container `/data/stowly.sqlite3` (im Betrieb dazu `-wal` und `-shm`) |
 | Druckdienst des Servers: Auftragsspeicher samt `boot_id`, Bilder des Bild-Treibers | im selben Volume unter `/data/print/` (`jobs.sqlite3`, `images/`). Nicht in den Sicherungen; geht er verloren, fragt die App bei offenen Etiketten nach, statt doppelt zu drucken |
-| Sicherungen, verschlüsselt | `/backups`, wenn dort ein eigener Ordner eingebunden ist (Docker Compose: `backups` im Ordner des Repositorys; DSM: Abschnitt 19.4), sonst im Volume unter `/data/backups/` (Abschnitt 8.1); die geheimen Schlüssel dazu nur beim Haushalt |
+| Sicherungen, verschlüsselt | `/backups`, wenn dort ein eigener Ordner eingebunden ist (Docker Compose: die Zeile `- ./backups:/backups`; DSM: Abschnitt 19.4), sonst im Volume unter `/data/backups/` (Abschnitt 8.1); die geheimen Schlüssel dazu nur beim Haushalt |
 | Tokens aus der App: für Home Assistant und den Sensor; der API-Schlüssel für die Vorschläge von Claude | im Volume unter `/data/secrets/` (Ordner `0700`, Dateien `0600`); nicht in den Sicherungen (Abschnitte 17.2, 18.1, 21) |
 | Zurückspielen: die hochgeladene Datei, die geprüfte Kopie und 7 Tage lang die Datenbank von vor dem Zurückspielen (`previous.sqlite3`) | im Volume unter `/data/restore/` (`0700`); nicht in den Sicherungen (Abschnitt 8.3) |
-| Einstellungen des Servers | `.env` im Ordner des Repositorys bzw. die Umgebung des Containers, samt Passwort und Tokens, soweit dort gesetzt; was in der App eingestellt wurde (Push-Kontakt, Updates, Sicherung, Adresse und Liste von Home Assistant, Modell und Tageszähler der Vorschläge von Claude, Stand der Einrichtung), in der Datenbank (`server_config`), das Passwort aus der App nur als Hash, die Tokens aus der App in `/data/secrets/` |
+| Einstellungen des Servers | die fünf Variablen aus Abschnitt 3 in der Compose-Datei bzw. in den Einstellungen des Containers in DSM; alles, was in der App eingestellt wurde (Push-Kontakt, Updates, Sicherung, Adresse und Liste von Home Assistant, Modell und Tageszähler der Vorschläge von Claude, Stand der Einrichtung), in der Datenbank (`server_config`), das Passwort nur als Hash, die Tokens aus der App in `/data/secrets/` |
 | Zertifizierungsstelle und Zertifikat für HTTPS (Abschnitt 20) | im Volume unter `/data/tls/`; nicht in den Sicherungen, beim Umzug den ganzen Datenordner mitnehmen |
-| eigene Anpassung an den Proxy, die Zertifizierungsstelle für Home Assistant | `docker-compose.override.yml`, falls angelegt; die Zertifizierungsstelle etwa als `ha-ca.pem` im Ordner des Repositorys (Abschnitt 17.4) |
+| eigene Anpassungen: Ports, Netz des Proxys, Ordner der Sicherungen | in der Compose-Datei (Abschnitte 3, 4.3 und 8.1) |
+| die Zertifizierungsstelle für Home Assistant | im Volume als `/data/ha-ca.pem`, falls angelegt (Abschnitt 17.4) |
 | lokale Kopie je Gerät, ungesendete Änderungen, Token | im Browser-Speicher des Handys (IndexedDB) |
 
-Das Volume findet `docker volume inspect <ordnername>_stowly-data` (unter Debian üblicherweise `/var/lib/docker/volumes/…/_data`). `docker compose down` lässt es bestehen; erst `docker compose down -v` löscht es und damit den ganzen Haushalt. Beim Container per Mausklick (Abschnitt 19) ist der Datenordner der Ordner, der unter `/data` eingebunden ist, etwa `docker/stowly`.
+Das Volume findet `docker volume inspect stowly-data` (unter Debian üblicherweise `/var/lib/docker/volumes/stowly-data/_data`). `docker compose down` lässt es bestehen; erst `docker compose down -v` löscht es und damit den ganzen Haushalt. Beim Container per Mausklick (Abschnitt 19) ist der Datenordner der Ordner, der unter `/data` eingebunden ist, etwa `docker/stowly`.
 
-**Was neben der Datenbank liegt** (`/data/tls`, `/data/secrets`, `/data/restore`, `/data/print`), steht in keiner Sicherung. Wer umzieht, nimmt deshalb den ganzen Datenordner mit (Abschnitt 20.4). Sonst entsteht eine neue Zertifizierungsstelle, und die Tokens für Home Assistant und den Sensor sowie der API-Schlüssel für Anthropic sind neu einzutragen.
+**Was neben der Datenbank liegt** (`/data/tls`, `/data/secrets`, `/data/restore`, `/data/print`, eine `ha-ca.pem`), steht in keiner Sicherung. Wer umzieht, nimmt deshalb den ganzen Datenordner mit (Abschnitt 20.4). Sonst entsteht eine neue Zertifizierungsstelle, und die Tokens für Home Assistant und den Sensor sowie der API-Schlüssel für Anthropic sind neu einzutragen.
 
 Im Log des Servers (`docker compose logs stowly`) stehen Zugriffe und Hinweise, nie Passwort, Tokens, API-Schlüssel oder ein geheimer Schlüssel. Von den Vorschlägen von Claude stehen dort nur Modell, Tokens und die Kennung der Anfrage, nie Vorratsliste, Wunsch oder Antwort.
 
@@ -526,13 +562,12 @@ Im Log des Servers (`docker compose logs stowly`) stehen Zugriffe und Hinweise, 
 
 | Beobachtung | Wahrscheinliche Ursache |
 |---|---|
-| `/api/health` zeigt `"configured": false`; die App zeigt „Willkommen bei Stowly" | Es gibt noch kein Passwort. In der App vergeben (Abschnitt 19.2) oder `STOWLY_PASSWORD` setzen und neu starten. |
+| `/api/health` zeigt `"configured": false`; die App zeigt „Willkommen bei Stowly" | Es gibt noch kein Passwort. In der App vergeben (Abschnitt 19.2). |
 | Statt der App erscheint eine Seite „Stowly kann nicht in seinen Datenordner schreiben" | Der eingebundene Ordner gehört einem anderen Benutzer. Abhilfe steht auf der Seite (Abschnitt 19.1). |
 | `http://<NAS>:8010` lädt nicht, der Container läuft aber | In DSM steht die Zahl in der Spalte „Container-Port" statt „Lokaler Port"; links steht dann eine Zahl wie 49159. Container anhalten, bearbeiten, links 8010 und 8443 eintragen, rechts 8010 und 8443 (Abschnitt 19.1). |
 | Die App meldet „Noch keine sichere Verbindung", obwohl das Zertifikat installiert ist | iPhone: Schalter unter Zertifikatsvertrauenseinstellungen aus; Windows: Browser nicht neu gestartet; oder Port 8443 in DSM in der falschen Spalte („Container-Port" statt „Lokaler Port", Abschnitt 19.1). |
-| `docker compose up` bricht ab: „env file … not found" | `.env` fehlt: `cp .env.example .env` |
-| Die Startseite zeigt „die Web-App ist noch nicht gebaut" (Status 503) | Die Web-App fehlt im Image: Der Bau der ersten Stufe ist gescheitert oder `STOWLY_WEB_DIR` wurde verstellt. |
-| Der Proxy meldet „502 Bad Gateway" | Er erreicht den Container nicht: Tabelle in Abschnitt 4.3 (gemeinsames Netz oder `STOWLY_PUBLISH`). |
+| Die Startseite zeigt „die Web-App ist noch nicht gebaut" (Status 503) | Nur beim Betrieb aus dem geklonten Repository: im Ordner `web` `npm ci` und `npm run build` (Abschnitt 12). Im Image startet Stowly ohne Web-App gar nicht (Exit-Code 3, siehe unten). |
+| Der Proxy meldet „502 Bad Gateway" | Er erreicht den Container nicht: Tabelle in Abschnitt 4.3 (gemeinsames Netz oder die Port-Zuordnung in der Compose-Datei). |
 | Zertifikatswarnung auf dem Handy | Wurzelzertifikat nicht installiert, auf dem iPhone das volle Vertrauen nicht eingeschaltet, oder dem Zertifikat fehlt der Subject Alternative Name. |
 | Die App meldet, der Server sei nicht erreichbar, obwohl die Adresse im Browser aufgeht | Der Proxy liefert unter `/api/health` etwas anderes als Stowly; Probe B3. |
 | Scannen fehlt oder die App lässt sich nicht installieren | Die App läuft über `http://` statt über die HTTPS-Adresse (Abschnitt 6). |
@@ -545,32 +580,37 @@ Im Log des Servers (`docker compose logs stowly`) stehen Zugriffe und Hinweise, 
 | Die Anmeldung wird trotz richtigem Passwort abgelehnt (zu viele Fehlversuche) | Sperre nach 5 falschen Passwörtern; 60 Sekunden warten. |
 | Ein Update per Knopf steht lange auf „wird installiert“, Stowly läuft aber schon mit der neuen Version | Der Updater wurde mitten im Update ersetzt, meist weil sein Befehl (DSM-Aufgabe) währenddessen noch einmal lief. Ein Updater ab 0.5.1 übernimmt das angefangene Update eine Minute, nachdem der alte Updater-Container gelöscht wurde. Starb der alte schon beim Laden des Images, oder ist der neue älter als 0.5.1, wartet er 30 Minuten und bringt es dann zu Ende. Den Befehl nie während „wird installiert“ ausführen (Abschnitt 19.3). Die Schritte stehen in `update/log` im Datenordner. |
 | Etiketten für einen Drucker am Server bleiben „ausstehend" | Sagt die App „Der Druckdienst des Servers läuft nicht": Im Log steht „Der Druckdienst des Servers ließ sich nicht starten", meist ist `/data/print` nicht beschreibbar (`docker compose exec stowly ls -ld /data/print`); `/print/…` antwortet dann mit 503. Sonst ist das Etikett noch nicht abgeglichen; die App versucht es nach dem nächsten Abgleich wieder („Jetzt drucken" gleicht vorher ab). |
-| Im Log „Schrift DejaVuSans… fehlt" | Die Etiketten entstehen mit einer Ersatzschrift ohne Umlaute. Die Schriften liegen im Paket `stowly_print` (Ordner `fonts`) und im Image zusätzlich als `fonts-dejavu-core`; fehlen sie an beiden Stellen, ist die Installation unvollständig: Image neu bauen (`docker compose build --no-cache`), ohne Docker `sudo apt install fonts-dejavu-core` und den Server neu starten. |
-| Ein Brother am Server meldet `config` | Modell, Adresse oder Rolle passen nicht, oder die Brother-Bibliothek fehlt; Grund im Log (Abschnitt 14). |
-| Der Container startet nicht; im Log „Konfigurationsfehler: STOWLY_…" | Ein Wert in `.env` hat die falsche Form: Die Meldung nennt die Variable und, außer bei Tokens und Schlüsseln, den Wert. Korrigieren, dann `docker compose up -d`. |
-| Die App meldet unter „Sicherung": „Der Ordner für Sicherungen fehlt." | Der Ordner aus `STOWLY_BACKUP_DIR` ist nicht eingebunden oder fehlt auf dem Rechner. Einbindung prüfen oder die Variable leeren; dann wählt Stowly den Ordner selbst (Abschnitt 8.1). |
-| „… ist nicht beschreibbar (Benutzer 10001)." | Mit `STOWLY_BACKUP_DIR`: `sudo chown 10001:10001 backups`; der nächste Versuch kommt nach einer Stunde von selbst, oder gleich mit „Jetzt sichern". |
+| Im Log „Schrift DejaVuSans… fehlt" | Die Etiketten entstehen mit einer Ersatzschrift ohne Umlaute. Die Schriften liegen im Paket `stowly_print` (Ordner `fonts`) und im Image zusätzlich als `fonts-dejavu-core`; fehlen sie an beiden Stellen, ist die Installation unvollständig: ein selbst gebautes Image mit `docker build --no-cache` neu bauen (Abschnitt 12), beim fertigen Image bitte melden; ohne Docker `sudo apt install fonts-dejavu-core` und den Server neu starten. |
+| Ein Brother am Server meldet `config` | Modell, Adresse oder Rolle passen nicht, oder die Brother-Bibliothek fehlt: Im fertigen Image fehlt sie immer (Abschnitte 12 und 14.5). Grund im Log (Abschnitt 14). |
+| Der Container startet nicht; im Log „Konfigurationsfehler: STOWLY_…" | Ein Wert unter `environment` hat die falsche Form: Die Meldung nennt die Variable und was erwartet ist, nie den Wert. Korrigieren, dann `docker compose up -d`; in DSM unter „Umgebung“ des Containers (Abschnitt 19.1). |
+| Der Container startet nicht; im Log „Konfigurationsfehler: STOWLY_… gibt es nicht mehr. …“ | Am Container steht noch eine Variable, die es nicht mehr gibt. Die Zeile löschen und den Wert in der App eintragen; der Satz nach der Meldung nennt die Stelle, und das Log nennt alle Funde auf einmal. Wohin welcher Wert gehört: Kasten am Ende von Abschnitt 3. Nach einem Update per Knopf läuft die alte Version weiter; den Grund zeigt `update/log` im Datenordner. |
+| Im Log beim Start „Ohne Wirkung, nichts zu tun: …“ | Reste einer älteren Version am Container. Nichts zu tun; die Zeilen dürfen bleiben. |
+| Im Log beim Start „Unbekannt, ohne Wirkung: …“ | Ein Name mit `STOWLY_`, den Stowly nicht kennt, vielleicht ein Tippfehler wie `STOWLY_OFF_ENABLD`. Stowly läuft, aber die Einstellung wirkt nicht: den Namen mit der Tabelle in Abschnitt 3 vergleichen. |
+| Der Container startet nicht; im Log „Die Installation ist unvollständig: …“ (Exit-Code 3) | Das Image ist falsch gebaut: Ihm fehlt die Web-App oder das Paket für den Raspberry Pi. Ein selbst gebautes neu bauen (Abschnitt 12); beim fertigen Image bitte melden. |
+| Das Haushalts-Passwort ist vergessen | `docker compose exec stowly python -m stowly --set-password` (Abschnitt 3, Hinweise); per Mausklick in DSM über das Terminal des Containers (Abschnitt 19.2). |
+| Unter „Aktualisierung“ steht „Das frühere Update-Skript meldet sich noch“ | Seine Aufgabe auf dem Rechner läuft noch; mit der neuen Compose-Datei kann es nicht arbeiten. Die Aufgabe löschen (Kasten am Ende von Abschnitt 3) und von Hand aktualisieren (Abschnitt 9.3). |
+| „… ist nicht beschreibbar (Benutzer 10001)." | Der Benutzer des Containers darf nicht in den Ordner der Sicherungen schreiben. Docker Compose: `sudo chown 10001:10001 backups`; DSM: Schreibrecht wie in Abschnitt 19.4. Der nächste Versuch kommt nach einer Stunde von selbst, oder gleich mit „Jetzt sichern". |
 | Unter „Sicherung" steht „Der eigene Ordner wird nicht benutzt" | `/backups` ist eingebunden, aber Benutzer 10001 darf nicht hineinschreiben; die Sicherungen gehen so lange in den Datenordner. Docker Compose: `sudo chown 10001:10001 backups`; DSM: Schreibrecht wie in Abschnitt 19.4. |
-| Die App nennt bei der Sicherung „Es fehlt ein öffentlicher Schlüssel …" | Etwas ist eingestellt (Uhrzeit, Schalter oder Ordner), aber es gibt keinen Schlüssel: in der App „Schlüssel erzeugen" (Abschnitt 8.2). |
-| „Benachrichtigungen" fehlen in der App oder melden „nicht eingerichtet" | `STOWLY_PUSH_CONTACT` ist leer (Abschnitt 15). |
-| Die Testnachricht meldet „Der Push-Dienst lehnt ab (403). Stimmt STOWLY_PUSH_CONTACT?" | Der Absender ist keine gültige `mailto:`- oder `https:`-Adresse; Apple prüft das streng. |
+| Die App nennt bei der Sicherung „Es fehlt ein öffentlicher Schlüssel …" | Uhrzeit oder Schalter ist in der App eingestellt, aber es gibt keinen Schlüssel: in der App „Schlüssel erzeugen" (Abschnitt 8.2). |
+| „Benachrichtigungen" fehlen in der App oder melden „nicht eingerichtet" | Es fehlt der Kontakt für die Push-Dienste: in der App unter Einstellungen → „Einrichtung und Zugang“ eintragen (Abschnitt 15). |
+| Die Testnachricht meldet „Der Push-Dienst lehnt ab (403). Stimmt der Kontakt für die Push-Dienste?“ | Der Kontakt ist keine gültige E-Mail- oder `https:`-Adresse; Apple prüft das streng. |
 | Die Testnachricht meldet „nicht erreichbar" | Der Container kommt nicht ins Internet (die Push-Dienste von Apple, Google, Mozilla und Microsoft). |
 | Die Tagesnachricht kommt nicht | Sie kommt nur, wenn seit der letzten etwas neu bald fällig oder abgelaufen ist, und nur bis 21 Uhr (Abschnitt 15.1). Unter „Einstellungen" nennt die App den letzten Lauf und einen Fehler; im Log steht „Tagesnachricht: nichts Neues." oder „… kein Abo erreicht". |
-| Unter „Home Assistant" steht „Home Assistant lehnt den Token ab." | Der Token ist falsch, oder er wurde in HA gelöscht: neuen langlebigen Token anlegen (Abschnitt 17.2) und in der App unter „Zugangs-Token" → „Ersetzen" eintragen; aus der `.env`: `STOWLY_HA_TOKEN` ändern, `docker compose up -d`. |
+| Unter „Home Assistant" steht „Home Assistant lehnt den Token ab." | Der Token ist falsch, oder er wurde in HA gelöscht: neuen langlebigen Token anlegen (Abschnitt 17.2) und in der App unter „Zugangs-Token" → „Ersetzen" eintragen. |
 | „Der Token für Home Assistant fehlt (steht in keiner Sicherung); bitte neu eintragen." | Nach dem Zurückspielen auf einem neuen Rechner oder einem Umzug ohne Datenordner: den Token in der App neu eintragen (Abschnitt 17.2). Ebenso „Der Sensor-Token fehlt …": neu erzeugen und in HA eintragen (18.1). |
-| „Die Liste todo.… gibt es in Home Assistant nicht." | Die Liste stimmt nicht: in der App „Verbindung prüfen" und eine Liste wählen; aus der `.env`: `STOWLY_HA_TODO_ENTITY`, in HA unter „Entwicklerwerkzeuge → Zustände" nach `todo.` suchen. |
+| „Die Liste todo.… gibt es in Home Assistant nicht." | Die Liste stimmt nicht: in der App „Verbindung prüfen" und eine Liste wählen. In HA zeigt „Entwicklerwerkzeuge → Zustände" die Listen unter `todo.`. |
 | „Die Liste ist in Home Assistant gerade nicht verfügbar." | HA startet gerade neu, oder die Integration Bring! hat ein Problem (in HA unter „Geräte & Dienste"). Stowly versucht es alle zwei Minuten wieder; die Einkaufsliste in Stowly bleibt, wie sie ist. |
-| „Home Assistant ist nicht erreichbar." | Adresse falsch (in der App oder in `STOWLY_HA_URL`), ein Name auf `.local` (löst im Container nicht auf: IP nehmen), Firewall oder HA aus. Probe aus dem Container: `docker compose exec stowly python -c "import httpx2; print(httpx2.get('http://192.168.1.20:8123/api/').status_code)"` zeigt `401` (erreichbar; ohne Token lehnt HA ab). |
+| „Home Assistant ist nicht erreichbar." | Adresse in der App falsch, ein Name auf `.local` (löst im Container nicht auf: IP nehmen), Firewall oder HA aus. Probe aus dem Container: `docker compose exec stowly python -c "import httpx2; print(httpx2.get('http://192.168.1.20:8123/api/').status_code)"` zeigt `401` (erreichbar; ohne Token lehnt HA ab). |
 | „… Zertifikat nicht vertraut, siehe STOWLY_HA_CA." | HA läuft per https mit eigenem Zertifikat: Abschnitt 17.4. |
 | „Home Assistant antwortet mit …" | Ein Fehler in HA; Einzelheiten im Log von HA, bei Stowly steht nur Status und Pfad. „… kennt todo.get_items nicht so (400)": HA liefert über seine Schnittstelle keine Antworten von Diensten (`?return_response`); HA aktualisieren. |
 | Ein Eintrag erscheint nicht in Bring! | Er ist keine zwei Minuten offen, oder er hat keinen Namen (ein Platzhalter, der noch auf Open Food Facts wartet), oder in Bring! steht schon ein Artikel desselben Namens: Dann bindet Stowly den Eintrag an ihn, statt einen zweiten anzulegen (Abschnitt 17.1). |
-| Der Sensor in HA ist „nicht verfügbar", im Log von HA steht 401 | In `secrets.yaml` fehlt `Bearer ` vor dem Token, oder er stimmt nicht mit dem Sensor-Token überein, etwa nach „Neu erzeugen" (Abschnitt 18.1). Bei 503: Es gibt keinen Sensor-Token, weder aus der App noch aus `STOWLY_HA_SUMMARY_TOKEN`. Bei einem Fehler zum Zertifikat: Abschnitt 18.3. |
+| Der Sensor in HA ist „nicht verfügbar", im Log von HA steht 401 | In `secrets.yaml` fehlt `Bearer ` vor dem Token, oder er stimmt nicht mit dem Sensor-Token überein, etwa nach „Neu erzeugen" (Abschnitt 18.1). Bei 503: Es gibt keinen Sensor-Token; in der App erzeugen (18.1). Bei einem Fehler zum Zertifikat: Abschnitt 18.3. |
 | Die App bleibt nach einer Änderung an `STOWLY_CSP` leer, oder die Konsole des Browsers meldet „Content Security Policy" | Die eigene Policy verbietet etwas, das die App braucht: zurück zur Vorgabe (`STOWLY_CSP` leer) und Abschnitt 13. |
 | Unter „KI-Vorschläge“ steht „Der API-Schlüssel für die KI-Vorschläge fehlt (steht in keiner Sicherung); bitte neu eintragen.“ | Nach dem Zurückspielen auf einem neuen Rechner oder einem Umzug ohne Datenordner: den Schlüssel in der App neu eintragen (Abschnitt 21.2). |
-| „Anthropic lehnt den API-Schlüssel ab. …“ (bei „Prüfen“ oder einem Vorschlag) | Der Schlüssel ist falsch oder wurde in der Console gelöscht: neuen anlegen (21.1) und in der App unter „Ersetzen“ eintragen; aus der `.env`: `STOWLY_ANTHROPIC_API_KEY` ändern, `docker compose up -d`. |
+| „Anthropic lehnt den API-Schlüssel ab. …“ (bei „Prüfen“ oder einem Vorschlag) | Der Schlüssel ist falsch oder wurde in der Console gelöscht: neuen anlegen (21.1) und in der App unter „Ersetzen“ eintragen. |
 | „Für das Konto des API-Schlüssels gibt es kein Guthaben, oder die Abrechnung ist nicht eingerichtet …“ | In der Console von Anthropic Guthaben aufladen oder die Abrechnung einrichten. Die Anfrage zählt nicht zum Tageslimit. Meldet Anthropic das als gewöhnlichen Fehler (400), steht in der App „Anthropic hat die Anfrage nicht angenommen …“ und im Log der Satz von Anthropic. |
 | „Das gewählte Modell steht für diesen API-Schlüssel nicht bereit. …“ | Das Modell ist für das Konto nicht freigeschaltet oder wurde abgekündigt: ein anderes wählen, „Prüfen“. |
-| „Anthropic ist nicht erreichbar (Internetverbindung oder DNS des Servers prüfen).“ | Der Container kommt nicht ins Internet, oder eine Firewall sperrt `api.anthropic.com`: Probe in Abschnitt 21.5. Im Log steht die Art des Fehlers. |
+| „Anthropic ist nicht erreichbar (Internetverbindung oder DNS des Servers prüfen).“ | Der Container kommt nicht ins Internet, oder eine Firewall sperrt `api.anthropic.com`: Probe in Abschnitt 21.4. Im Log steht die Art des Fehlers. |
 | „Anthropic bremst gerade …“ oder „Anthropic ist gerade überlastet oder gestört. …“ | Eine kurze Wartezeit hat Stowly schon selbst abgewartet und es noch einmal versucht. Später noch einmal; die Anfrage zählt nicht. Kommt es oft vor, in der Console die Grenzen des Kontos ansehen. |
 | „Die Verbindung zu Anthropic ist während der Anfrage abgebrochen. …“ | Das Netz des Servers war kurz weg, nachdem die Anfrage schon unterwegs war. Noch einmal; die Anfrage zählt, denn Anthropic kann sie berechnet haben. |
 | „Claude hat nicht rechtzeitig geantwortet. …“ | Claude brauchte zu lange; ein Auftrag wartet höchstens 90 Sekunden. Noch einmal, oder Sonnet bzw. Haiku wählen. Die Anfrage zählt, denn Anthropic kann sie berechnet haben. |
@@ -578,66 +618,33 @@ Im Log des Servers (`docker compose logs stowly`) stehen Zugriffe und Hinweise, 
 | Mit Opus und Sonnet scheitert jede Anfrage mit „Anthropic hat die Anfrage nicht angenommen …“, mit Haiku nicht | Vermutlich nimmt Anthropic den Kopf für das Ersatzmodell (`server-side-fallback-2026-07-01`) für dieses Konto nicht an; im Log steht der Satz von Anthropic mit der Kennung der Anfrage. Bis zu einem Update Haiku wählen. |
 | „Heute sind schon 20 Anfragen an Claude gegangen …“ | Das Tageslimit des Haushalts ist erreicht; um Mitternacht (`STOWLY_TIMEZONE`) geht es wieder. Die Such-Links gehen weiter. |
 
-## 12. Das Repository auf den Server bringen
+## 12. Selbst bauen
 
-Das Repository hat kein Remote. Vier Wege auf den Server, alle über SSH (`<benutzer>@<server>` ist der eigene Zugang). Auf dem Server liegt danach ein Ordner `~/stowly`, in dem `docker compose` läuft; `.env` und `docker-compose.override.yml` legt man dort einmal an, keiner der Wege überschreibt sie.
-
-**Git-Bundle.** Das ganze Repository samt Verlauf als eine Datei. Vorteil: Auf dem Server liegt ein echtes Git-Repository, ein Stand lässt sich mit `git log` nachsehen und mit `git checkout` zurückholen, und es braucht nur `scp`. Nachteil: Jede Aktualisierung braucht ein neues Bundle und einen Kopierschritt, und die Datei enthält immer den ganzen Verlauf.
+Das fertige Image (Abschnitt 3) enthält die Brother-Bibliothek nicht (Abschnitt 14.5), und es gibt es nur für amd64. Wer einen Brother-Drucker vom Server aus ansteuert, im Heimnetz (14.2) oder am USB des Servers (14.3), baut das Image selbst, ebenso, wer einen anderen Rechner hat (ungeprüft). Dafür braucht es Docker, `git` auf dem Rechner und Internet für die Quellen, die Basis-Images und die Pakete von npm und PyPI (Abschnitt 9.1). Docker holt die Quellen zum Tag einer Version selbst von GitHub; auf dem Rechner bleibt kein Ordner davon zurück:
 
 ```
-# Entwicklungsrechner, im Repository
-git bundle create stowly.bundle --all
-git bundle verify stowly.bundle
-scp stowly.bundle <benutzer>@<server>:~/stowly.bundle
-
-# Server, beim ersten Mal
-git clone ~/stowly.bundle ~/stowly
-cd ~/stowly && git checkout main
-
-# später: neues Bundle wie oben erzeugen und an dieselbe Stelle kopieren, dann auf dem Server
-cd ~/stowly && git pull          # liest ~/stowly.bundle (beim Klonen als origin eingetragen)
-docker compose up -d --build
+docker build --build-arg STOWLY_BROTHER=1 -t stowly:0.7.0-brother https://github.com/xBitwinSDKx/stowly.git#v0.7.0
 ```
 
-**rsync über SSH.** Kopiert den Arbeitsstand ohne Git. Vorteil: Am einfachsten, und es überträgt nur, was sich geändert hat. Nachteil: Auf dem Server gibt es keinen Verlauf und kein Zurück, und die Ausnahmen müssen stimmen, sonst landen `.venv`, Daten oder ein lokales `.env` auf dem Server.
+`STOWLY_BROTHER=1` ist die Vorgabe und nimmt die Brother-Bibliothek auf; das fertige Image entsteht mit `0`. Der Bau dauert einige Minuten (die Web-App wird im Image mitgebaut) und bricht ab, wenn der Installation etwas fehlt (Exit-Code 3). In der Compose-Datei aus Abschnitt 3 dann `image: stowly:0.7.0-brother` statt `image: xbitwinsdkx/stowly:latest` eintragen und `docker compose up -d`.
 
-```
-# Entwicklungsrechner, im Repository (der Schrägstrich hinter ./ zählt)
-rsync -av --delete \
-  --exclude .git --exclude .venv --exclude data --exclude .env \
-  --exclude docker-compose.override.yml --exclude web/node_modules --exclude web/dist \
-  --exclude '__pycache__' --exclude '.pytest_cache' --exclude '.ruff_cache' \
-  ./ <benutzer>@<server>:~/stowly/
-# Server
-cd ~/stowly && docker compose up -d --build
-```
+Ein selbst gebautes Image gibt es nur auf diesem Rechner: `docker compose pull` findet dafür nichts. Für eine neue Version in der App „Jetzt sichern“, mit dem Tag der neuen Version noch einmal bauen (etwa `#v0.7.1` und `-t stowly:0.7.1-brother`), den neuen Namen in die Zeile `image` schreiben, dann `docker compose up -d`. Wer ein Image mit der Brother-Bibliothek an andere weitergibt, muss deren GPL-Bedingungen einhalten (Abschnitt 14.5).
 
-Ausgeschlossene Dateien löscht `--delete` auf dem Server nicht; `.env` und `docker-compose.override.yml` bleiben dort also stehen.
+**Drucker am USB des Servers:** In der Compose-Datei unter `stowly:` die Zeilen unter `volumes` so ergänzen und die übrigen dazusetzen, so weit eingerückt wie `image:`:
 
-**Eigenes Remote auf dem Server.** Ein leeres Repository auf dem Server, in das man wie gewohnt schiebt. Vorteil: `git push` und `git pull` wie bei jedem Remote, Verlauf auf beiden Seiten, kein Kopieren von Dateien. Nachteil: Es muss einmal eingerichtet werden, und ein Remote bei einem fremden Dienst (statt auf dem eigenen Server) brächte den Code dorthin, was der Plan ohne ausdrücklichen Wunsch nicht vorsieht.
-
-```
-# Server, einmal
-git init --bare ~/stowly.git
-git clone ~/stowly.git ~/stowly     # zunächst leer
-
-# Entwicklungsrechner, einmal
-git remote add server <benutzer>@<server>:stowly.git
-git push server main
-
-# Server: holen und starten (beim ersten Mal und nach jedem git push)
-cd ~/stowly && git pull origin main
-docker compose up -d --build
+```yaml
+volumes:
+  - stowly-data:/data
+  - /dev/bus/usb:/dev/bus/usb
+device_cgroup_rules:
+  - "c 189:* rmw"
+group_add:
+  - "46"
 ```
 
-**`git archive` über SSH.** Packt den letzten Commit und entpackt ihn auf dem Server, etwa auf einem NAS ohne Git (Abschnitt 4.4). Vorteil: Es kommt genau der committete Stand an, ohne `.git`, Daten oder lokale Dateien, und auf dem Server braucht es nur `tar`. Nachteil: Kein Verlauf auf dem Server, und Dateien, die es im neuen Stand nicht mehr gibt, bleiben dort liegen.
+Eingebunden wird der ganze USB-Baum statt eines festen Gerätepfads, denn die Nummer des Geräts ändert sich bei jedem Einstecken; `device_cgroup_rules` erlaubt dem Container die USB-Geräte (Hauptnummer 189). `group_add` gibt dem Prozess die Gruppe `plugdev`, der die udev-Regel den Drucker gibt: 46 unter Debian, sonst zeigt `getent group plugdev` die Nummer. Danach `docker compose up -d`. Die udev-Regel und die Einstellungen in der App stehen in Abschnitt 14.3.
 
-```
-# Entwicklungsrechner, im Repository
-git archive --format=tar HEAD | ssh <benutzer>@<server> 'mkdir -p ~/stowly && tar -xf - -C ~/stowly'
-# Server
-cd ~/stowly && docker compose up -d --build
-```
+**Ohne Docker** läuft Stowly nur aus dem geklonten Repository, eingerichtet wie im [README](../README.md) beschrieben. Dort lauscht es an `127.0.0.1` auf Port 8010, ohne HTTPS, mit den Daten in `data/` im Repository. Für den Betrieb im Heimnetz braucht es `--host`, `--https-port` und `--data-dir`, etwa `python -m stowly --host 0.0.0.0 --https-port 8443 --data-dir <Ordner>`.
 
 ## 13. Content-Security-Policy
 
@@ -647,7 +654,9 @@ Jede Antwort der Web-App trägt eine Content-Security-Policy (Kopfzeile `Content
 |---|---|
 | nicht gesetzt oder leer | die Vorgabe unten |
 | `off` | keine Policy |
-| etwas anderes | genau dieser Wert ersetzt die Vorgabe; in `.env` in doppelte Anführungszeichen setzen |
+| etwas anderes | genau dieser Wert ersetzt die Vorgabe |
+
+In der Compose-Datei steht ein eigener Wert als ganze Zeile in doppelten Anführungszeichen, denn die Policy enthält `: ` und `;`, etwa `- "STOWLY_CSP=default-src 'self'; img-src 'self' blob: data:"`. In DSM kommt der Wert ohne Anführungszeichen unter „Umgebung“ des Containers.
 
 Die Vorgabe ist vorsichtig gewählt, damit nichts bricht:
 
@@ -683,23 +692,21 @@ Für Tests lässt sich der Treiber stören: `docker compose exec stowly sh -c 'e
 
 Ein Brother QL-820NWBc (oder QL-810W) im Heimnetz, mit fester Adresse (Reservierung im Router). In der App: Treiber „Brother QL", Modell `QL-820NWB`, Adresse `tcp://192.168.1.60:9100`, Rolle `62`.
 
+- Der Treiber „Brother QL“ braucht die Brother-Bibliothek, und die gibt es nur in einem selbst gebauten Image (Abschnitte 12 und 14.5). Mit dem fertigen Image meldet der Drucker `config`.
 - Der Container erreicht Rechner im Heimnetz von selbst; Port 9100 des Druckers muss offen sein.
 - Über das Netz kann der Treiber nur senden: Ein Etikett endet als „gesendet" statt „gedruckt", und „Etiketten leer" zeigt der Drucker selbst, nicht Stowly.
 
 ### 14.3 Drucker am USB des Servers
 
-Möglich, aber nicht empfohlen: Ein Container bekommt keine Hotplug-Ereignisse; nach dem Aus- und Einschalten des Druckers kann ein Neustart des Containers nötig sein. Dafür gibt es die zuschaltbare Datei `docker-compose.usb.yml`:
+Möglich, aber nicht empfohlen: Ein Container bekommt keine Hotplug-Ereignisse; nach dem Aus- und Einschalten des Druckers kann ein Neustart des Containers nötig sein. Es braucht ein selbst gebautes Image und einige Zeilen in der Compose-Datei (Abschnitt 12), dazu einmal auf dem Rechner eine udev-Regel, damit die Gruppe `plugdev` den Drucker öffnen darf:
 
 ```
-# einmal auf dem Rechner: udev-Regel, dann den Drucker neu einstecken
 echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="04f9", MODE="0660", GROUP="plugdev"' \
   | sudo tee /etc/udev/rules.d/99-stowly-brother.rules
 sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=usb
-
-docker compose -f docker-compose.yml -f docker-compose.usb.yml up -d
 ```
 
-Die Datei reicht `/dev/bus/usb` in den Container (`device_cgroup_rules: c 189:* rmw`) und gibt dem Prozess die Gruppe `plugdev` (`STOWLY_USB_GID`, Vorgabe 46). In der App: Treiber „Brother QL", Modell `QL-800`, Adresse `usb://04f9:209b` (Produktnummer aus `lsusb`). Am USB bestätigt der Drucker den Druck („gedruckt") und meldet „Etiketten leer" vorab. Beim QL-800 muss der Editor-Lite-Modus aus sein.
+Danach den Drucker neu einstecken. In der App: Treiber „Brother QL", Modell `QL-800`, Adresse `usb://04f9:209b` (Produktnummer aus `lsusb`). Am USB bestätigt der Drucker den Druck („gedruckt") und meldet „Etiketten leer" vorab. Beim QL-800 muss der Editor-Lite-Modus aus sein.
 
 ### 14.4 Raspberry Pi im Keller
 
@@ -708,19 +715,15 @@ Seit 0.3.0 koppelt man den Pi mit einem Befehl, den die App zeigt: im Einrichtun
 ### 14.5 Schriften und Brother-Bibliothek
 
 - Die Etiketten werden mit DejaVu gesetzt. Die drei Schriftdateien liefert Stowly selbst mit (Paket `stowly_print`, Ordner `fonts`: DejaVu 2.37 samt Lizenztext `DejaVu-LICENSE.txt`); so sehen die Etiketten am Server und am Pi gleich aus. Das Image enthält sie zusätzlich als Systempaket `fonts-dejavu-core`, als Rückfall. Beim Start nennt der Druckdienst im Log, welche Schrift er nimmt („Schriften der Etiketten: regular: …/stowly_print/fonts/DejaVuSans.ttf, …“). Fehlt die Schrift an beiden Stellen, druckt Stowly mit einer Ersatzschrift ohne Umlaute („ü“ wird „ue“) und meldet das im Log. Die Lizenz von DejaVu erlaubt das Weitergeben, solange ihr Text dabei bleibt.
-- Die Brother-Bibliothek `brother_ql_next` steht unter der GPL-3.0. Sie gehört nicht zum Quelltext von Stowly: Das Image lädt sie beim Bau auf Version und Prüfsumme festgelegt von PyPI nach (`print/requirements-brother.txt`; `packbits` gibt es nur als Quellpaket und wird mit dem setuptools aus der Sperrdatei gebaut, Abschnitt 9.1), und nur der Brother-Treiber lädt sie, erst beim Benutzen. Wer ein Image mit ihr an andere weitergibt, muss deren GPL-Bedingungen einhalten. Das fertige Image auf GitHub (Abschnitt 9.2) entsteht deshalb ohne sie (`--build-arg STOWLY_BROTHER=0`): Ein Brother-Drucker direkt am Server meldet dort `config`. Wer einen braucht, baut das Image selbst; ohne Angabe ist die Bibliothek dabei.
+- Die Brother-Bibliothek `brother_ql_next` steht unter der GPL-3.0. Sie gehört nicht zum Quelltext von Stowly: Das Image lädt sie beim Bau auf Version und Prüfsumme festgelegt von PyPI nach (`print/requirements-brother.txt`; `packbits` gibt es nur als Quellpaket und wird mit dem setuptools aus der Sperrdatei gebaut, Abschnitt 9.1), und nur der Brother-Treiber lädt sie, erst beim Benutzen. Wer ein Image mit ihr an andere weitergibt, muss deren GPL-Bedingungen einhalten. Das fertige Image (Abschnitt 9.4) entsteht deshalb ohne sie (`--build-arg STOWLY_BROTHER=0`): Ein Brother-Drucker am Server meldet dort `config`, im Heimnetz wie am USB. Wer einen braucht, baut das Image selbst (Abschnitt 12); ohne Angabe ist die Bibliothek dabei. Der Raspberry Pi installiert sie für sich selbst.
 
 ## 15. Benachrichtigungen (Web-Push)
 
 Stowly schickt selbst Benachrichtigungen an die Handys, über die Push-Dienste der Browser (Apple, Google, Mozilla, Microsoft), ohne fremden Dienst dazwischen: einmal am Tag eine Nachricht „nur Neues" (15.1), dazu auf Wunsch eine Testnachricht.
 
-**Einrichten:** In `.env` den Absender setzen, dann `docker compose up -d`:
+**Einrichten:** in der App unter Einstellungen → „Einrichtung und Zugang“ den Kontakt für Push eintragen, im Assistenten im Schritt „Benachrichtigungen“ (Abschnitt 19.2).
 
-```
-STOWLY_PUSH_CONTACT=mailto:betrieb@example.org
-```
-
-- Der Absender ist eine `mailto:`-Adresse oder eine `https://`-Adresse, unter der der Betreiber erreichbar ist. Die Push-Dienste bekommen ihn mit jeder Nachricht zu sehen; **Apple lehnt Nachrichten ohne gültigen Absender ab**. Ohne `STOWLY_PUSH_CONTACT` ist Push aus, und der Server meldet der App „nicht eingerichtet".
+- Der Kontakt ist eine E-Mail-Adresse (Stowly setzt `mailto:` davor) oder eine `https://`-Adresse, unter der der Betreiber erreichbar ist. Die Push-Dienste bekommen ihn mit jeder Nachricht zu sehen; **Apple lehnt Nachrichten ohne gültigen Kontakt ab**. Ohne Kontakt ist Push aus, und der Server meldet der App „nicht eingerichtet".
 - Den Schlüssel, mit dem der Server seine Nachrichten unterschreibt, legt er beim ersten Start selbst an und bewahrt ihn in der Datenbank auf (er kommt mit jeder Sicherung mit). Beim Zurückspielen in der App behält ein laufender Stowly seinen Schlüssel und die Abos (Abschnitt 8.3). Kommt der Schlüssel aus einer älteren Sicherung (Notweg, 8.4), melden sich die Geräte beim nächsten Start von selbst neu an.
 - Der Container braucht dafür Zugang ins Internet (ausgehend, https). Angesprochen werden nur Adressen der bekannten Push-Dienste; ein Gerät kann den Server keine Anfragen ins Heimnetz schicken lassen.
 
@@ -744,7 +747,7 @@ Einmal am Tag schickt Stowly allen Geräten mit Benachrichtigungen eine Nachrich
 
 ## 16. Zeitzone
 
-„Heute" (für das MHD in Sensor und Tagesnachricht, die Monate der Statistik, die Dateinamen der Sicherungen) und alle Uhrzeiten (die der Sicherung und die der Tagesnachricht, beide in den Einstellungen der App) gelten in `STOWLY_TIMEZONE`, Vorgabe `Europe/Berlin`. Erlaubt ist jeder IANA-Name, genau so geschrieben (`Europe/Vienna`, `UTC`); ein unbekannter Name beendet den Start mit einem Konfigurationsfehler. Die Zeitzonendaten bringt Stowly selbst mit; die Variable `TZ` des Containers spielt dafür keine Rolle. Gespeicherte Zeitpunkte sind immer UTC; die App zeigt sie in der Zeitzone des Handys und nennt die Zeitzone des Servers dazu, wenn sie abweicht.
+„Heute" (für das MHD in Sensor und Tagesnachricht, die Monate der Statistik, die Dateinamen der Sicherungen) und alle Uhrzeiten (die der Sicherung und die der Tagesnachricht, beide in den Einstellungen der App) gelten in `STOWLY_TIMEZONE`, Vorgabe `Europe/Berlin`. Erlaubt ist jeder IANA-Name, genau so geschrieben (`Europe/Vienna`, `UTC`); ein unbekannter Name beendet den Start mit einem Konfigurationsfehler. Die Zeitzonendaten bringt Stowly selbst mit; andere Einstellungen der Zeitzone des Rechners oder Containers spielen dafür keine Rolle. Gespeicherte Zeitpunkte sind immer UTC; die App zeigt sie in der Zeitzone des Handys und nennt die Zeitzone des Servers dazu, wenn sie abweicht.
 
 Sommer- und Winterzeit brauchen nichts: Fällt die Uhrzeit einer Aufgabe in die Lücke beim Umstellen auf Sommerzeit (etwa 02:30), läuft sie mit dem Sprung um 03:00; gibt es sie beim Umstellen auf Winterzeit zweimal, läuft sie beim ersten Mal.
 
@@ -806,15 +809,7 @@ Was „Verbindung prüfen" sagen kann:
 
 **Verbindung entfernen** vergisst Adresse, Token und Liste. Die Einkaufsliste in Stowly bleibt; in Bring! erscheint nichts Neues mehr.
 
-**Aus der `.env`** (Docker Compose) geht es weiter wie bisher: eintragen, dann `docker compose up -d`.
-
-```
-STOWLY_HA_URL=http://192.168.1.20:8123
-STOWLY_HA_TOKEN=…
-STOWLY_HA_TODO_ENTITY=todo.zuhause
-```
-
-Adresse, Token und Liste gehören zusammen: Steht eine der drei Variablen in der Umgebung, kommen alle drei von dort, und die App zeigt sie nur an (Adresse, Liste, Token „gesetzt" oder „fehlt"). „Verbindung prüfen" geht trotzdem und zeigt die Listen von HA. Fehlt in der Umgebung etwas, nennt die App die Variable, etwa „STOWLY_HA_TOKEN fehlt." Beim Start steht im Log „Einkaufsliste nach Bring! über Home Assistant, Liste todo.zuhause (aus der Umgebung)." bzw. „(aus der App)". Der Token steht dann nur in der `.env`, mit denselben Regeln für Log und Antworten. Die eigene Zertifizierungsstelle gibt es nur über die Umgebung (17.4), auch wenn die Verbindung aus der App kommt.
+Eine eigene Zertifizierungsstelle für HA gibt es nur über die Variable `STOWLY_HA_CA` (17.4).
 
 ### 17.3 Was der Zustand in der App sagt
 
@@ -831,20 +826,16 @@ Die Meldungen schreibt der Server; die App zeigt sie mit dem Zeitpunkt des letzt
 | `error` | Fehler | „Home Assistant antwortet mit 500.", „… antwortet unerwartet." oder „Die Antwort von Home Assistant ist zu groß (mehr als 8 MiB)." | Log von HA |
 | `off` | aus | – (nicht eingerichtet) | 17.2 |
 
-Ist nur ein Teil eingerichtet, nennt die App, was fehlt, etwa „Für Home Assistant fehlt noch die To-do-Liste.", „Der Token für Home Assistant fehlt (steht in keiner Sicherung); bitte neu eintragen." oder aus der Umgebung „STOWLY_HA_TOKEN fehlt." Außerdem nennt die App die Zahl der offenen Einträge, die gerade in Bring! stehen. Solange etwas nicht geht, bleibt die Einkaufsliste in Stowly vollständig; der nächste Versuch kommt nach zwei Minuten. Ins Log schreibt Stowly nur einen Wechsel des Zustands, nicht jeden gescheiterten Versuch.
+Ist nur ein Teil eingerichtet, nennt die App, was fehlt, etwa „Für Home Assistant fehlt noch die To-do-Liste." oder „Der Token für Home Assistant fehlt (steht in keiner Sicherung); bitte neu eintragen." Außerdem nennt die App die Zahl der offenen Einträge, die gerade in Bring! stehen. Solange etwas nicht geht, bleibt die Einkaufsliste in Stowly vollständig; der nächste Versuch kommt nach zwei Minuten. Ins Log schreibt Stowly nur einen Wechsel des Zustands, nicht jeden gescheiterten Versuch.
 
 ### 17.4 Eigene Zertifizierungsstelle
 
-Läuft HA im Heimnetz per http, entfällt dieser Schritt. Läuft HA per https mit einem Zertifikat der eigenen Zertifizierungsstelle, muss Stowly ihr vertrauen. Das geht nur über die Umgebung, auch wenn Adresse, Token und Liste aus der App kommen: die Zertifizierungsstelle (das Wurzelzertifikat im Format PEM, nicht den Schlüssel) als `ha-ca.pem` in den Ordner des Repositorys legen und in `docker-compose.override.yml` einbinden (Compose liest die Datei von selbst mit, siehe Abschnitt 4.3; gibt es sie schon, etwa für das Netz des Proxys, kommt `volumes` dort dazu):
+Läuft HA im Heimnetz per http, entfällt dieser Schritt. Läuft HA per https mit einem Zertifikat der eigenen Zertifizierungsstelle, muss Stowly ihr vertrauen. Das geht nur über die Variable `STOWLY_HA_CA`, auch wenn Adresse, Token und Liste aus der App kommen. Die Zertifizierungsstelle liegt dafür im Datenordner:
 
-```yaml
-services:
-  stowly:
-    volumes:
-      - ./ha-ca.pem:/config/ha-ca.pem:ro
-```
+1. Die Zertifizierungsstelle (das Wurzelzertifikat im Format PEM, nicht den Schlüssel) als `ha-ca.pem` in den Datenordner legen, im Container `/data/ha-ca.pem`. Mit Docker Compose: `docker cp ha-ca.pem stowly:/data/ha-ca.pem`; per Mausklick in DSM mit der File Station in den Ordner, der unter `/data` eingebunden ist (etwa `docker/stowly`). Der Benutzer des Containers (10001) muss die Datei lesen dürfen (`chmod 644 ha-ca.pem` vor dem Kopieren).
+2. `STOWLY_HA_CA=/data/ha-ca.pem` unter `environment` in die Compose-Datei schreiben (`- STOWLY_HA_CA=/data/ha-ca.pem`), dann `docker compose up -d`. In DSM: Container anhalten, unter „Umgebung“ dieselbe Variable mit dem Wert `/data/ha-ca.pem` hinzufügen, wieder starten.
 
-In `.env`: `STOWLY_HA_CA=/config/ha-ca.pem`, dann `docker compose up -d`. Als Adresse von HA (in der App oder in `STOWLY_HA_URL`) gilt der Name, auf den das Zertifikat ausgestellt ist, etwa `https://ha.example:8123`. Lässt sich die Datei nicht lesen oder ist sie kein PEM, beendet der Server den Start mit einem Konfigurationsfehler. Stowly vertraut dann dieser Zertifizierungsstelle, zusätzlich zu denen des Systems, im Abgleich und bei „Verbindung prüfen". Allein gesetzt ist `STOWLY_HA_CA` keine halbe Einrichtung: Die Verbindung lässt sich trotzdem in der App eintragen.
+Als Adresse von HA (in der App) gilt der Name, auf den das Zertifikat ausgestellt ist, etwa `https://ha.example:8123`. Lässt sich die Datei nicht lesen oder ist sie kein PEM, beendet der Server den Start mit einem Konfigurationsfehler. Stowly vertraut dann dieser Zertifizierungsstelle, zusätzlich zu denen des Systems, im Abgleich und bei „Verbindung prüfen". Gelesen wird die Datei beim Start; eine ersetzte gilt nach einem Neustart des Containers. Allein gesetzt ist `STOWLY_HA_CA` keine halbe Einrichtung: Die Verbindung lässt sich trotzdem in der App eintragen.
 
 ### 17.5 Neustart von HA und andere Ausfälle
 
@@ -852,7 +843,7 @@ In `.env`: `STOWLY_HA_CA=/config/ha-ca.pem`, dann `docker compose up -d`. Als Ad
 - **Kurz eine leere Liste:** Als in Bring! gelöscht gilt ein Artikel erst, wenn er **zweimal nacheinander** fehlt, während HA und die Liste erreichbar sind. Ein Neustart, der die Liste einen Abgleich lang leer zeigt, leert so nicht die Liste von Stowly.
 - **Fehlen zählt nur bei Artikeln, die schon einmal in der Liste standen.** Ändert HA oder Bring! beim Anlegen den Namen (etwa gekürzt), sieht Stowly den Artikel nie: Er gilt dann nie als gelöscht oder abgehakt, und nach zehn Minuten steht einmal eine Warnung im Log („… steht zehn Minuten nach dem Anlegen noch nicht in der Liste").
 - **Ohne Antwort von HA auf das Anlegen** (Zeitüberschreitung) gilt der Artikel als angelegt: lieber so als ein zweiter Artikel desselben Namens.
-- **Die Liste wechseln** hakt seit 0.4.0 nichts mehr ab. Stowly merkt sich, zu welcher Liste seine gespiegelten Artikel gehören. Liest es zum ersten Mal erfolgreich eine andere Liste, vergisst es die Artikel der alten und löst die Bindungen der Einkaufsliste, in einem Schritt; die offenen Einträge gehen danach neu in die neue Liste. **In der alten Liste bleiben sie stehen:** dort von Hand löschen. Stehen gerade Einträge in Bring!, fragt die App vor dem Speichern nach („Liste wechseln?"). Das gilt auch für einen Wechsel von `STOWLY_HA_TODO_ENTITY`. Im Log steht „Home Assistant: Liste gewechselt (todo.neu statt todo.alt): … Nichts wird abgehakt."
+- **Die Liste wechseln** hakt seit 0.4.0 nichts mehr ab. Stowly merkt sich, zu welcher Liste seine gespiegelten Artikel gehören. Liest es zum ersten Mal erfolgreich eine andere Liste, vergisst es die Artikel der alten und löst die Bindungen der Einkaufsliste, in einem Schritt; die offenen Einträge gehen danach neu in die neue Liste. **In der alten Liste bleiben sie stehen:** dort von Hand löschen. Stehen gerade Einträge in Bring!, fragt die App vor dem Speichern nach („Liste wechseln?"). Im Log steht „Home Assistant: Liste gewechselt (todo.neu statt todo.alt): … Nichts wird abgehakt."
 - **Nach dem Zurückspielen** kommt mit der Sicherung auch, zu welcher Liste ihre Artikel gehören (8.3). Eine Sicherung aus 0.3.x weiß das nicht: Dann vergisst Stowly diese Artikel wie bei einem Wechsel, ohne etwas abzuhaken. Stehen sie noch offen in Bring!, bindet Stowly die Einträge an sie, statt zweite anzulegen; diese Artikel behandelt es dann wie eure eigenen (17.1).
 
 ## 18. Sensor für Home Assistant
@@ -869,21 +860,13 @@ In der App unter Einstellungen → „Home Assistant und Bring!" → „Sensor",
 
 Jede Änderung gilt sofort, ohne Neustart. Der Sensor-Token liegt wie der Token für HA in `/data/secrets`, in keiner Sicherung. Nach dem Zurückspielen auf einem neuen Rechner oder einem Umzug ohne Datenordner fehlt er, und die App sagt es: „Der Sensor-Token fehlt (steht in keiner Sicherung); bitte neu erzeugen."
 
-**Aus der `.env`** geht `STOWLY_HA_SUMMARY_TOKEN` vor. Er muss mindestens 32 Zeichen lang sein und darf nur druckbare Zeichen ohne Leerraum enthalten; auf einem beliebigen Rechner erzeugen, etwa mit `openssl rand -hex 32`, eintragen, dann `docker compose up -d`:
-
-```
-STOWLY_HA_SUMMARY_TOKEN=…
-```
-
-Die App zeigt ihn dann nur als „gesetzt"; in ihrem YAML steht statt des Tokens ein Platzhalter.
-
 Probe, ohne HA (`-k` nur bei eigener Zertifizierungsstelle, die der Rechner nicht kennt):
 
 ```
 curl -s -H "Authorization: Bearer …" https://stowly.example/api/ha/summary
 ```
 
-zeigt JSON mit `"state"` und `"message"`. Ohne Token antwortet Stowly mit 401, ohne Sensor-Token (weder aus der App noch aus `STOWLY_HA_SUMMARY_TOKEN`) mit 503: „Der Sensor ist auf diesem Server nicht eingerichtet (Sensor-Token in der App unter Einstellungen, Home Assistant, oder STOWLY_HA_SUMMARY_TOKEN)."
+zeigt JSON mit `"state"` und `"message"`. Ohne Token antwortet Stowly mit 401. Gibt es in der App keinen Sensor-Token, antwortet es mit 503 und einem Satz, der auf die App verweist („Der Sensor ist auf diesem Server nicht eingerichtet …“).
 
 ### 18.2 In Home Assistant
 
@@ -1031,11 +1014,13 @@ Je Zone eine Tabelle, darin nach MHD; abgelaufene Daten rot, bald fällige orang
 
 Der einfachste Weg auf einer Synology: den Container in der Docker-Oberfläche anlegen, alles Weitere führt die App. Beschrieben für DSM 6.2 (Paket „Docker"); in DSM 7 heißt das Paket „Container Manager", die Schritte sind ähnlich.
 
+**Vor jedem „Bearbeiten“ in DSM** (etwa für einen zweiten Ordner, 19.4) unter **Registrierung** das Image `xbitwinsdkx/stowly` mit dem Tag `latest` neu laden. Der Updater lädt nur feste Versionen; das `latest` auf dem NAS bleibt deshalb auf dem Stand des ersten Downloads. DSM legt den Container beim Bearbeiten womöglich aus diesem alten Image neu an. Stowly startet dann nicht, weil die Datenbank neuer ist; die Daten bleiben unversehrt, und nach dem Neuladen von `latest` und einem neuen Start läuft es wieder.
+
 ### 19.1 Container anlegen
 
 1. **Feste IP-Adresse:** Im Router dem NAS eine feste IP-Adresse geben, falls noch nicht geschehen. Zertifikat und Adresse der App hängen daran.
-2. **Image laden:** Docker → **Registrierung** → nach `stowly` suchen → `<konto>/stowly` markieren → **Download** → Tag `latest`.
-3. **Starten:** Docker → **Image** → `<konto>/stowly` markieren → **Starten**. Containername `stowly`, dann **Erweiterte Einstellungen**:
+2. **Image laden:** Docker → **Registrierung** → nach `stowly` suchen → `xbitwinsdkx/stowly` markieren → **Download** → Tag `latest`.
+3. **Starten:** Docker → **Image** → `xbitwinsdkx/stowly` markieren → **Starten**. Containername `stowly`, dann **Erweiterte Einstellungen**:
    - Reiter **Erweiterte Einstellungen:** Haken bei „Automatischen Neustart aktivieren".
    - Reiter **Volume:** **Ordner hinzufügen** → im Ordner `docker` mit **Ordner erstellen** einen Ordner `stowly` anlegen und auswählen → Mount-Pfad `/data`. Freiwillig, besser auf einem anderen Datenträger: ein zweiter Ordner mit Mount-Pfad `/backups` für die Sicherungen (19.4).
    - Reiter **Port-Einstellungen:** DSM zeigt zwei Zeilen; links „Lokaler Port" mit „Automatisch", rechts „Container-Port" mit 8010 bzw. 8443. **Nur links** etwas eintragen, rechts nichts ändern:
@@ -1046,8 +1031,10 @@ Der einfachste Weg auf einer Synology: den Container in der Docker-Oberfläche a
      | 8443 | 8443 |
 
      Stowly hört im Container immer auf 8010 und 8443. Steht rechts eine andere Zahl, antwortet niemand; das ist die häufigste Falle dieser Oberfläche (die Spalten sehen gleich aus). Steht ein Port auf dem NAS schon anderweitig in Gebrauch (etwa 8443 beim Reverse Proxy von DSM), links einen anderen nehmen, etwa 8444; der Assistent fragt dann unter „Erweitert" danach.
-   - Umgebungsvariablen braucht es keine.
+   - Reiter **Umgebung:** Umgebungsvariablen braucht es keine. Ein neuer Container zeigt hier nur die Zeilen des Basis-Images (`PATH`, `LANG`, `GPG_KEY`, `PYTHON_VERSION`, `PYTHON_SHA256`). Wer eine der fünf Variablen aus Abschnitt 3 braucht, etwa `STOWLY_OFF_ENABLED` mit dem Wert `0`, fügt sie hier hinzu.
 4. **Übernehmen → Weiter → Übernehmen.** Nach etwa 30 Sekunden steht der Container unter **Container** auf „Wird ausgeführt".
+
+Ein Container, der mit einer älteren Version angelegt wurde, zeigt unter „Umgebung“ weitere Zeilen mit `STOWLY_` und `PYTHON`, die das damalige Image mitbrachte. Sie dürfen stehen bleiben und bewirken nichts; das Log nennt sie beim Start unter „Ohne Wirkung, nichts zu tun“. Selbst eingetragene Variablen dagegen vor dem Update auf 0.7.0 löschen und ihre Werte in der App eintragen: Kasten am Ende von Abschnitt 3.
 
 Lässt sich der Ordner nicht beschreiben (etwa ein Ordner mit Windows-ACL), zeigt `http://<NAS>:8010` statt der App eine Hilfeseite mit Ursache und Abhilfe: in der File Station beim Ordner → Eigenschaften → Berechtigung → „Jeder" mit Lesen und Schreiben; bei Docker Compose `sudo chown -R 10001:10001 <Ordner>`. Die Hilfeseite prüft alle 10 Sekunden neu. Ist der Ordner beschreibbar, beendet sie sich, und Docker startet Stowly neu (automatischer Neustart muss dafür an sein). Im Log steht dann „Der Datenordner ist jetzt beschreibbar".
 
@@ -1061,14 +1048,24 @@ Ohne Passwort steht im Log des Containers „Noch kein Passwort: Wer Stowly jetz
 2. **Sichere Verbindung:** Stowly hat schon ein Zertifikat für die Adresse, unter der die Seite offen ist. Das Zertifikat der Zertifizierungsstelle auf jedes Gerät laden und ihm vertrauen; der Assistent zeigt die Schritte für iPhone/iPad, Android, Windows und Mac (Abschnitt 20.3) und prüft, ob es geklappt hat. Dann „Zur sicheren Adresse wechseln" und dort einmal anmelden.
 3. **Drucker:** SD-Karte für den Raspberry Pi vorbereiten (Raspberry Pi Imager: Raspberry Pi OS Lite, Hostname mit `stowly` am Anfang wie `stowly-pi`, Benutzer, Heim-WLAN, SSH), den Drucker per USB anschließen, dann den Befehl aus dem Assistenten per SSH auf dem Pi ausführen. Der Pi richtet sich ein, koppelt sich mit Stowly und druckt ein Testetikett ([`../pi/README.md`](../pi/README.md)).
 4. **Sicherung:** „Schlüssel erzeugen", den geheimen Schlüssel an zwei Orten aufheben und mit dem Haushalts-Passwort übernehmen, dann Uhrzeit, Ordner und „Jetzt sichern" als Probe (Abschnitt 8.2). Erledigt ist der Schritt, sobald die Sicherung wirkt und eine gelungen ist. Wo die Sicherungen liegen, zeigt der Schritt; besser als der Datenordner ist ein zweiter Ordner (19.4).
-5. **Updates:** Den Schalter „Nach Updates suchen" einschalten. Für Updates per Knopf den Updater-Container einmal anlegen (19.3).
+5. **Updates:** Den Schalter „Nach neuen Versionen suchen“ einschalten und für Updates per Knopf den Updater-Container einmal mit dem Befehl aus diesem Schritt anlegen (19.3). Der Schritt nennt auch den Weg für Docker Compose; dort gibt es keinen Updater-Container (Abschnitt 9.3).
 6. **Benachrichtigungen:** eine Kontakt-Adresse für die Push-Dienste eintragen, dann auf dem Gerät einschalten. Auf dem iPhone geht das nur in der App auf dem Home-Bildschirm (Abschnitt 7).
 7. **Home Assistant:** Adresse und Token eintragen, „Verbindung prüfen", die Liste wählen, „Speichern"; danach „Sensor-Token erzeugen" mit dem YAML für HA (Abschnitte 17.2 und 18.1). Wer kein Home Assistant hat, überspringt den Schritt.
 8. **Fertig:** jeder Schritt mit seinem Stand. Übersprungene lassen sich hier mit „Nachholen" oder später unter Einstellungen → „Einrichtung und Zugang" nachholen.
 
 Wer die Einrichtung schon abgeschlossen hat, etwa vor dem Update auf 0.4.0, dem drängt sich der Assistent nicht auf. Öffnet man ihn unter Einstellungen → „Einrichtung und Zugang", beginnt er bei „Fertig"; Sicherung und Home Assistant stehen dort als offen, mit „Nachholen".
 
-Ein vergessenes Passwort: beim Container die Umgebungsvariable `STOWLY_PASSWORD` setzen (Container anhalten → Bearbeiten → Umgebung), neu starten, anmelden und dann in der App ein neues Passwort vergeben.
+**Ein vergessenes Passwort** setzt man im Terminal des Containers neu: Docker → **Container** → `stowly` markieren → **Details** → Reiter **Terminal** → **Erstellen**, dann im neuen Terminal
+
+```
+python -m stowly --set-password
+```
+
+Der Befehl fragt das neue Passwort zweimal ab, ohne es anzuzeigen (mindestens 8 Zeichen). Es gilt sofort, ohne Neustart; angemeldete Geräte bleiben angemeldet. Das Terminal von DSM sollte als der Benutzer des Containers laufen (`id -u` zeigt `10001`). Weigert sich der Befehl, weil er unter einem anderen Benutzer läuft, geht es per SSH auf dem NAS, mit dem Namen des Containers (etwa `stowly`) für `<Container>`. `docker` liegt dort unter `/usr/local/bin`, und das fehlt `sudo` im Suchpfad (Abschnitt 4.4):
+
+```
+sudo /usr/local/bin/docker exec -it -u stowly <Container> python -m stowly --set-password
+```
 
 ### 19.3 Der Updater-Container
 
@@ -1076,9 +1073,19 @@ DSM 6.2 kann in der Oberfläche den Socket von Docker nicht in einen Container e
 
 1. Systemsteuerung → **Aufgabenplaner** → Erstellen → **Geplante Aufgabe** → **Benutzerdefiniertes Skript**.
 2. Reiter **Allgemein:** Name `Stowly-Updater anlegen`, Benutzer `root`. Reiter **Zeitplan:** beliebig, die Aufgabe wird nur einmal von Hand ausgeführt.
-3. Reiter **Aufgabeneinstellungen:** den Befehl aus dem Assistenten einfügen (Einrichtung → Updates; nach dem Abschluss der Einrichtung über Einstellungen → „Einrichtung und Zugang“). OK.
+3. Reiter **Aufgabeneinstellungen:** den Befehl aus der App einfügen, wie er dort steht (im Assistenten Einrichtung → Updates; nach dem Abschluss der Einrichtung über Einstellungen → „Einrichtung und Zugang“). OK.
 4. Die Aufgabe markieren → **Ausführen**. Nach wenigen Sekunden zeigt die App „Updater bereit".
 5. Die Aufgabe wieder löschen. Der Updater-Container `stowly-updater` läuft von selbst weiter, auch nach einem Neustart des NAS.
+
+Der Befehl fragt Docker zuerst nach dem Image des laufenden Stowly; so stammt der Updater immer aus demselben Image wie der Server, auch bei einer Vorabversion. Erst wenn diese Abfrage gelang, löscht er den alten Updater und legt den neuen an. Neben einem Container aus Docker Compose den Updater nicht anlegen (Abschnitt 9.3).
+
+**Nimmt DSM den Befehl nicht an** (etwa wegen der Abfrage in `$( … )`), geht es mit dem Namen des Images statt der Abfrage:
+
+```
+/usr/local/bin/docker rm -f stowly-updater; /usr/local/bin/docker run -d --name stowly-updater --restart unless-stopped --user 0:0 --network none --read-only --tmpfs /tmp --no-healthcheck -v /var/run/docker.sock:/var/run/docker.sock --volumes-from <Container> xbitwinsdkx/stowly:<Version> python -m stowly.updater
+```
+
+`<Container>` ist die Kennung aus dem Befehl der App oder der Name des Containers, etwa `stowly`. `<Version>` ist die Version, mit der Stowly gerade läuft (die App nennt sie unter Einstellungen → „Aktualisierung“), etwa `0.7.0`, bei einer Vorabversion samt `-rc.N`. Unter dieser Nummer liegt jedes Image auf Docker Hub, auch eines, das als `latest` geladen wurde. Kam das Image von GitHub, heißt es `ghcr.io/xbitwinsdkx/stowly:<Version>`.
 
 Meldet die App nach einem Update, dass der Updater älter ist als Stowly, den Befehl auf dieselbe Weise noch einmal ausführen; er ersetzt den alten Updater. Das aber erst, wenn das Update fertig ist und Einstellungen → Aktualisierung „Aktualisiert auf …“ zeigt. Der Befehl löscht den laufenden Updater (`docker rm -f`), und ein Update, das er gerade abschließt, bricht dann mittendrin ab. Seit 0.5.1 gilt:
 - **Kein Befehl während eines Updates:** Die App zeigt ihn nicht, solange ein Update läuft und der Updater sich meldet, höchstens eine Stunde lang (gemessen mit der Uhr des NAS).
@@ -1090,11 +1097,12 @@ Meldet die App nach einem Update, dass der Updater älter ist als Stowly, den Be
 
 Ohne weiteres Zutun legt Stowly die Sicherungen in den Datenordner (`docker/stowly/backups`, im Container `/data/backups`). Geht der Datenträger kaputt, sind Daten und Sicherungen zugleich weg. Besser liegen sie in einem zweiten Ordner, am besten auf einem anderen Datenträger:
 
-1. Docker → **Container** → `stowly` anhalten → **Bearbeiten**.
-2. Reiter **Volume:** **Ordner hinzufügen** → einen Ordner wählen oder mit **Ordner erstellen** anlegen, etwa `stowly-backups` → Mount-Pfad `/backups`.
-3. **Übernehmen**, dann den Container wieder starten.
+1. Docker → **Registrierung** → `xbitwinsdkx/stowly` → **Download** → Tag `latest`, damit DSM beim Bearbeiten kein altes Image nimmt (Abschnitt 19, Anfang).
+2. Docker → **Container** → `stowly` anhalten → **Bearbeiten**.
+3. Reiter **Volume:** **Ordner hinzufügen** → einen Ordner wählen oder mit **Ordner erstellen** anlegen, etwa `stowly-backups` → Mount-Pfad `/backups`.
+4. **Übernehmen**, dann den Container wieder starten.
 
-Stowly findet den Ordner von selbst; eine Umgebungsvariable braucht es nicht, und `STOWLY_BACKUP_DIR` sollte leer bleiben. Unter Einstellungen → „Sicherung" steht danach als Ordner `/backups` („Ein eigener Ordner, in DSM als /backups eingebunden"), und die nächste Sicherung landet dort. Die älteren bleiben im Datenordner liegen; Stowly zeigt und räumt nur den wirksamen Ordner.
+Stowly findet den Ordner von selbst; eine Umgebungsvariable braucht es nicht. Unter Einstellungen → „Sicherung" steht danach als Ordner `/backups` („Ein eigener Ordner, in DSM als /backups eingebunden"), und die nächste Sicherung landet dort. Die älteren bleiben im Datenordner liegen; Stowly zeigt und räumt nur den wirksamen Ordner.
 
 **Schreibrecht:** Ein Ordner, den DSM unter `docker` anlegt, ist für Stowly (Benutzer 10001) beschreibbar. Bei einem anderen freigegebenen Ordner, etwa mit Windows-ACL, kann das fehlen. Dann zeigt die App „Der eigene Ordner wird nicht benutzt" mit dem Grund, und die Sicherungen gehen weiter in den Datenordner (8.1). Abhilfe wie in 19.1: in der File Station beim Ordner → Eigenschaften → Berechtigung → „Jeder" (oder der Benutzer 10001) mit Lesen und Schreiben. Danach nimmt Stowly den Ordner von selbst, ohne Neustart.
 
@@ -1113,16 +1121,7 @@ Seit 0.3.0 kann Stowly HTTPS ohne Reverse Proxy: Es hat eine eigene Zertifizieru
 ### 20.2 Freigeben
 
 - **Mausklick-Weg (19.1):** Port 8443 in der Spalte „Lokaler Port" eintragen. Ein anderer lokaler Port geht auch; der Assistent lernt ihn beim ersten Aufruf über HTTPS, vorher fragt er unter „Erweitert".
-- **Docker Compose:** `docker-compose.yml` veröffentlicht nur 8010. HTTPS kommt über eine Datei `docker-compose.override.yml` daneben, die Compose und der Updater von selbst lesen:
-
-  ```yaml
-  services:
-    stowly:
-      ports:
-        - "8443:8443"
-  ```
-
-  Dazu in `.env` `STOWLY_PUBLISH=8010`, damit HTTP für den Pi-Installer und das Zertifikat im Heimnetz erreichbar ist. Läuft auf 8443 schon ein Reverse Proxy, erst dessen Regel löschen.
+- **Docker Compose:** Die Datei aus Abschnitt 3 veröffentlicht 8010 und 8443 im Heimnetz; über HTTP holen sich die Geräte das Zertifikat, und der Pi-Installer kommt darüber. Ist 8443 auf dem Rechner schon belegt, etwa von einem Reverse Proxy, links einen anderen Port nehmen, etwa `"8444:8443"`; der Assistent fragt dann unter „Erweitert“ danach.
 - Ein Reverse Proxy davor geht weiter wie in Abschnitt 4. Der HTTPS-Listener bleibt dann ungenutzt; der Assistent erkennt die sichere Adresse.
 
 ### 20.3 Das Zertifikat auf den Geräten
@@ -1164,17 +1163,9 @@ Die Seite „Was koche ich?“ steht in der Hauptnavigation gleich hinter der Ei
    - **Sonnet 5.5**: etwa halb so teuer.
    - **Haiku 5.5**: unter einem Cent.
 
-Der Schlüssel liegt danach nur auf dem Server in `/data/secrets` (Abschnitt 10) und in keiner Sicherung. Nach dem Zurückspielen auf einem anderen Rechner ist er neu einzutragen; die App sagt es.
+Der Schlüssel liegt danach nur auf dem Server in `/data/secrets` (Abschnitt 10) und in keiner Sicherung. Nach dem Zurückspielen auf einem anderen Rechner ist er neu einzutragen; die App sagt es. Eine Umgebungsvariable gibt es dafür nicht; auch `ANTHROPIC_API_KEY` liest Stowly nicht.
 
-### 21.3 Aus der `.env`
-
-```
-STOWLY_ANTHROPIC_API_KEY=sk-ant-…
-```
-
-Dann `docker compose up -d`; beim Container per Mausklick steht die Variable in seinen Einstellungen unter „Umgebung“. Sie geht vor, und der Schlüssel ist in der App gesperrt. Das Modell wählt man trotzdem in der App. Eine Variable `ANTHROPIC_API_KEY` liest Stowly nicht.
-
-### 21.4 Was an Anthropic geht
+### 21.3 Was an Anthropic geht
 
 Nur auf Knopfdruck („Vorschläge von Claude“) und nur vom Server aus:
 
@@ -1183,7 +1174,7 @@ Nur auf Knopfdruck („Vorschläge von Claude“) und nur vom Server aus:
 
 Nie dabei sind Zonen, Barcodes, Bilder, Kennungen, Geräte und die Einkaufsliste. Höchstens 20 Anfragen am Tag gehen für den ganzen Haushalt hinaus, eine zugleich und je Gerät mit 30 Sekunden Abstand. Was Anthropic nicht berechnet hat (etwa ein abgelehnter Schlüssel), zählt nicht.
 
-### 21.5 Netz
+### 21.4 Netz
 
 Der Container braucht Zugang zu `https://api.anthropic.com`. Probe aus dem Container:
 
@@ -1193,7 +1184,7 @@ docker compose exec stowly python -c "import httpx2; print(httpx2.get('https://a
 
 Sie zeigt `401`: erreichbar, nur ohne Schlüssel abgelehnt. Beim Container per Mausklick heißt es `docker exec <container> python …`.
 
-Ein Proxy aus der Umgebung des Containers (`HTTPS_PROXY`, `ALL_PROXY`) gilt auch für diese Verbindung; TLS bleibt dabei bis zu Anthropic geschlossen. `SSL_CERT_FILE` und `SSL_CERT_DIR` ersetzen die Zertifizierungsstellen, denen Stowly vertraut, und mit `SSLKEYLOGFILE` schriebe der Server die Schlüssel der TLS-Sitzungen in eine Datei. Diese Variablen setzt nur, wer die Verbindung bewusst umlenken oder mitlesen will; wer die Umgebung des Containers ändern kann, sieht auch den API-Schlüssel.
+Ein Proxy aus der Umgebung des Containers (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, Ausnahmen in `NO_PROXY`) gilt auch für diese Verbindung; TLS bleibt dabei bis zu Anthropic geschlossen. `SSL_CERT_FILE` und `SSL_CERT_DIR` ersetzen die Zertifizierungsstellen, denen Stowly vertraut. Diese Variablen setzt nur, wer die Verbindung bewusst umlenken will.
 
 ## Prüfliste für die Zielumgebung
 
@@ -1204,20 +1195,22 @@ Alles hier ließ sich auf dem Entwicklungsrechner nicht prüfen. Bitte der Reihe
 | # | Schritt | Erwartet |
 |---|---|---|
 | A1 | `docker --version`, `docker compose version` | Docker Engine vorhanden, Compose in Version 2 oder neuer |
-| A2 | `cp .env.example .env`, `STOWLY_PASSWORD` setzen | – |
-| A3 | `docker compose build` | Beide Stufen laufen durch: `npm ci` und `npm run build` (Web-App), `pip install` (Server). Kein Fehler, am Ende ein Image `stowly:local`. |
+| A2 | Die Datei aus Abschnitt 3 als `docker-compose.yml` in einen leeren Ordner legen, dort `docker compose config` | zeigt die Datei ohne Fehler |
+| A3 | `docker compose pull`, dann `docker image inspect xbitwinsdkx/stowly:latest --format '{{json .Config.Env}}'` | Das Image ist geladen. Seine Umgebung enthält nur `PATH`, `LANG`, `GPG_KEY`, `PYTHON_VERSION` und `PYTHON_SHA256`, keine Variable mit `STOWLY_`. |
 | A4 | `docker compose up -d`, nach 40 Sekunden `docker compose ps` | Zustand `running (healthy)` |
-| A5 | `curl -s http://127.0.0.1:8010/api/health` | JSON mit `"app":"stowly"` und `"configured":true` |
-| A6 | `curl -sI http://127.0.0.1:8010/` | `200`, `content-type: text/html`. (Ein `503` hieße: Die Web-App fehlt im Image.) |
+| A5 | `curl -s http://127.0.0.1:8010/api/health` | JSON mit `"app":"stowly"` und `"configured":false`, solange es kein Passwort gibt |
+| A6 | `curl -sI http://127.0.0.1:8010/` | `200`, `content-type: text/html` |
 | A7 | `curl -sI http://127.0.0.1:8010/sw.js` | `200`, `content-type: text/javascript`, `cache-control: no-cache` |
 | A8 | `docker compose exec stowly id` und `docker compose exec stowly ls -l /data` | `uid=10001(stowly)`; `stowly.sqlite3` gehört `stowly` |
 | A9 | `docker compose logs stowly` | kein Traceback; beim ersten Start „Etikett-Vorlagen übernommen: package, zone" |
-| A10 | Anmelden: `curl -s -X POST http://127.0.0.1:8010/api/auth/login -H 'Content-Type: application/json' -d '{"password":"<Passwort>","device_name":"Prüfung"}'` | JSON mit `token` und `device`. Mit falschem Passwort: `401` und `invalid_password`. (Das Gerät „Prüfung" später in der App sperren.) |
+| A10 | Das Passwort in der App vergeben (`http://<IP des Rechners>:8010`, Abschnitt 19.2), dann anmelden: `curl -s -X POST http://127.0.0.1:8010/api/auth/login -H 'Content-Type: application/json' -d '{"password":"<Passwort>","device_name":"Prüfung"}'` | JSON mit `token` und `device`. Mit falschem Passwort: `401` und `invalid_password`. (Das Gerät „Prüfung" später in der App sperren.) |
 | A11 | `docker compose restart`, danach A5 | antwortet wieder; das Gerät „Prüfung" steht noch in der Geräteliste (Daten überleben den Neustart) |
 | A12 | `docker compose down`, `docker compose up -d`, danach A5 | wie A11: Das Volume bleibt |
-| A13 | Vom Netz aus, ohne Proxy: `curl http://<IP des Rechners>:8010/api/health` von einem anderen Rechner | **keine** Verbindung, solange `STOWLY_PUBLISH` nicht gesetzt ist |
+| A13 | Vom Netz aus, ohne Proxy: `curl http://<IP des Rechners>:8010/api/health` von einem anderen Rechner | JSON mit `"app":"stowly"`: Die Datei öffnet 8010 und 8443 im Heimnetz. Mit `"127.0.0.1:8010:8010"` in der Datei dagegen **keine** Verbindung |
 | A14 | In der Scan-Ansicht einen echten, noch unbekannten Barcode scannen (oder von Hand eingeben), dann `docker compose logs stowly \| grep "Open Food Facts"` | Im Dialog stehen nach ein, zwei Sekunden Name, Marke und Größe; im Log eine Zeile mit „gefunden" oder „unbekannt". Nach dem Einlagern hat das Produkt Name und Bild. „fehlgeschlagen (ConnectError)" hieße: Der Container kommt nicht ins Internet. |
-| A15 | `docker compose stop` | endet binnen weniger Sekunden, ohne dass Docker nach 15 Sekunden (`stop_grace_period`) hart beendet |
+| A15 | `docker compose stop` | endet binnen weniger Sekunden, ohne dass Docker nach 10 Sekunden hart beendet |
+| A16 | `docker compose exec stowly python -m stowly --set-password`, ein neues Passwort zweimal eingeben; dann anmelden wie in A10, einmal mit dem alten, einmal mit dem neuen Passwort | Die Eingabe erscheint nicht; danach steht dort „Das Haushalts-Passwort ist neu gesetzt. …“. Ohne Neustart gilt nur noch das neue Passwort; das Gerät „Prüfung" bleibt angemeldet |
+| A17 | Dasselbe als root: `docker compose exec -u root stowly python -m stowly --set-password` | Der Befehl weigert sich mit Exit-Code 2, ändert nichts und nennt den Aufruf mit `-u stowly` |
 
 ### B. Reverse Proxy
 
@@ -1258,7 +1251,7 @@ Je einmal auf dem Android-Gerät und dem iPhone, über die HTTPS-Adresse:
 
 ### D. Sicherung und Zurückspielen
 
-Die Abläufe in der App prüft N; hier geht es um die Dateien auf dem Server, die `.env` und den Notweg.
+Die Abläufe in der App prüft N; hier geht es um die Dateien auf dem Server, den eigenen Ordner und den Notweg.
 
 | # | Schritt | Erwartet |
 |---|---|---|
@@ -1268,38 +1261,39 @@ Die Abläufe in der App prüft N; hier geht es um die Dateien auf dem Server, di
 | D4 | Diese Sicherung in der App zurückspielen (Abschnitt 8.3) | Vorschau mit Stand und Zahlen; nach dem Neustart lädt die Seite neu; `docker compose exec stowly ls -l /data` zeigt `stowly.sqlite3` im Besitz von `stowly` |
 | D5 | Beide Handys öffnen | Sie gleichen ab und zeigen den Stand der Sicherung; die Packung aus D3 ist weg; niemand muss sich neu anmelden |
 | D6 | Nur wer Schnappschüsse des Volumes zurückspielen will: `docker compose run --rm --no-deps stowly python -m stowly --new-dataset` | Ausgabe „Neue Kennung des Datenbestands: …"; nach dem Start holen beide Handys den Bestand neu |
-| D7 | Nur mit `.env`: Sicherung nach Abschnitt 8.5 einrichten (zwei öffentliche Schlüssel in `STOWLY_BACKUP_RECIPIENTS`, `./backups` für Benutzer 10001), `docker compose up -d`, `docker compose logs stowly` | „Automatische Sicherung täglich um 03:30 nach /backups an 2 Schlüssel."; ist 03:30 heute vorbei, gleich danach „Sicherung geschrieben: stowly-….sqlite3.gz.age"; in der App sind Schlüssel und Schalter gesperrt |
+| D7 | Nur mit Docker Compose: in der App zwei Schlüssel (Abschnitt 8.2), dann einen eigenen Ordner nach Abschnitt 8.1 einbinden (`- ./backups:/backups`, Ordner für Benutzer 10001), `docker compose up -d`, `docker compose logs stowly` | „Automatische Sicherung täglich um 03:30 nach /backups an 2 Schlüssel."; ist 03:30 heute vorbei, gleich danach „Sicherung geschrieben: stowly-….sqlite3.gz.age"; unter „Ordner“ zeigt die App `/backups` |
 | D8 | `ls -l backups` auf dem Rechner | eine Datei `stowly-JJJJ-MM-TT-HHMM.sqlite3.gz.age` mit Rechten `-rw-------`, Besitzer 10001; keine `.tmp`-Datei |
 | D9 | In der App „Einstellungen → Sicherung" | „Letzte gelungene" mit Uhrzeit und Größe, die gekürzten Schlüssel (`age1…`), „Nächster Versuch"; keine Warnung |
 | D10 | Probe-Entschlüsselung nach 8.4 mit **jedem** geheimen Schlüssel | beide Male `SQLite format 3`; mit `sqlite3`: `ok` und die Zahl der Packungen |
 | D11 | Eine Sicherung auf dem Notweg zurückspielen (8.4, samt `--new-dataset`) | Befehle laufen ohne Fehler; danach wie D5. Geräte, die erst nach der Sicherung angemeldet wurden, melden sich neu an |
-| D12 | Mit `STOWLY_BACKUP_DIR=/backups`: `sudo chown root:root backups`, `docker compose restart`, in der App „Sicherung" ansehen; danach wieder `sudo chown 10001:10001 backups` | „Der Ordner für Sicherungen ist nicht beschreibbar (Benutzer 10001)."; „Jetzt sichern" nennt denselben Grund. Nach dem Zurücksetzen gelingt „Jetzt sichern", sonst die nächste Sicherung spätestens eine Stunde nach dem letzten Versuch |
+| D12 | Mit dem eigenen Ordner aus D7: `sudo chown root:root backups`, in der App „Sicherung" ansehen und „Jetzt sichern"; danach wieder `sudo chown 10001:10001 backups` | „Der eigene Ordner wird nicht benutzt" mit dem Grund „… nicht beschreibbar (Benutzer 10001)"; „Jetzt sichern" schreibt nach `/data/backups`. Nach dem Zurücksetzen nimmt Stowly `/backups` wieder, ohne Neustart |
 | D13 | Die Sicherungen an einen anderen Ort kopieren (Abschnitt 8.1, „Kopie außer Haus") | Die Kopie lässt sich wie in D10 öffnen |
 
 ### E. Aktualisieren
 
 | # | Schritt | Erwartet |
 |---|---|---|
-| E1 | `git pull`, `docker compose up -d --build` | neuer Container, `healthy`; Bestand unverändert |
+| E1 | In der App „Jetzt sichern“, dann `docker compose pull`, `docker compose up -d` (Abschnitt 9.3) | neuer Container mit dem neuen Image, `healthy`; Bestand unverändert |
 | E2 | App auf einem Handy öffnen | arbeitet weiter; zeigt gegebenenfalls, dass eine neue Version bereitsteht |
-| E3 | Aktualisieren über ein Git-Bundle (Abschnitt 12) | `git pull` auf dem Server meldet die neuen Commits |
+| E3 | Eine feste Version in die Zeile `image` schreiben, etwa `xbitwinsdkx/stowly:0.7.0`, dann `docker compose up -d` | `docker compose ps` zeigt das Image mit dieser Version; Bestand unverändert |
+| E4 | Nur mit selbst gebautem Image: neu bauen wie in Abschnitt 12, den Namen in die Zeile `image`, `docker compose up -d` | neuer Container, `healthy`; Bestand unverändert |
 
 ### F. Druck am Server
 
 | # | Schritt | Erwartet |
 |---|---|---|
-| F1 | `docker compose build` | Im zweiten Teil laufen `apt-get install fonts-dejavu-core libusb-1.0-0` und die drei `pip install` durch: die Sperrdatei (nur Wheels, darunter `pillow`, `pydantic_core`, `cryptography`, `cffi` und `pyrage` für `manylinux…_x86_64` bzw. `…_aarch64`), Druckdienst und Server („Successfully built stowly-print stowly-server", ohne Download), die Brother-Bibliothek („Building wheel for packbits", aber nirgends „Installing build dependencies"). Danach „Successfully uninstalled setuptools-78.1.1" und „No broken requirements found." |
+| F1 | Das Image selbst bauen wie in Abschnitt 12 (`docker build --build-arg STOWLY_BROTHER=1 …`) | Im zweiten Teil laufen `apt-get install fonts-dejavu-core libusb-1.0-0` und die drei `pip install` durch: die Sperrdatei (nur Wheels, darunter `pillow`, `pydantic_core`, `cryptography`, `cffi` und `pyrage` für `manylinux…_x86_64` bzw. `…_aarch64`), Druckdienst und Server („Successfully built stowly-print stowly-server", ohne Download), die Brother-Bibliothek („Building wheel for packbits", aber nirgends „Installing build dependencies"). Danach „Successfully uninstalled setuptools-78.1.1" und „No broken requirements found." |
 | F2 | `docker compose exec stowly python -c "import stowly_print, pathlib; print(sorted(p.name for p in (pathlib.Path(stowly_print.__file__).parent / 'fonts').iterdir()))"` | `DejaVu-LICENSE.txt`, `DejaVuSans-Bold.ttf`, `DejaVuSans.ttf`, `DejaVuSansMono-Bold.ttf`; dieselben drei Schriften liegen als Rückfall unter `/usr/share/fonts/truetype/dejavu/` |
-| F3 | `docker compose exec stowly python -c "import brother_ql, usb; print('ok')"` | `ok` |
+| F3 | Mit dem selbst gebauten Image aus F1: `docker compose exec stowly python -c "import brother_ql, usb; print('ok')"` | `ok`; mit dem fertigen Image dagegen ein `ModuleNotFoundError` |
 | F4 | `docker compose logs stowly` nach dem Start | „Druckdienst unter /print bereit (boot_id …)"; „Schriften der Etiketten:“ nennt dreimal eine Datei unter `…/stowly_print/fonts/` (die mitgelieferten DejaVu-Schriften), nicht „eingebaut“; keine Meldung „Schrift … fehlt" |
 | F5 | `docker compose exec stowly ls -l /data/print` | `jobs.sqlite3` und `images/`, beide im Besitz von `stowly` |
 | F6 | In der App einen Drucker „am Server" mit dem Bild-Treiber anlegen, als Standarddrucker wählen, eine Packung einlagern | Etikett „gedruckt"; „Etikett ansehen" zeigt es mit echten Umlauten; auf dem zweiten Handy erscheint „gedruckt" nach dem nächsten Abgleich |
 | F7 | `curl -s https://stowly.home/print/v1/health` (ohne Token) | `401` mit `"code":"unauthorized"` |
 | F8 | `docker compose exec stowly sh -c 'echo hang > /data/print/images/simulate.txt'`, Packung einlagern, `docker compose restart`, Datei wieder entfernen | Das Etikett ist danach „unklar" (Druck unterbrochen), es entsteht kein Bild, nichts druckt nach |
-| F9 | `docker compose stop` | endet binnen etwa 15 Sekunden, auch wenn gerade eine App auf ein Etikett wartet |
-| F10 | Netzwerkdrucker (Abschnitt 14.2) anlegen, Packung einlagern | Etikett kommt aus dem Drucker; in der App „gesendet" |
+| F9 | `docker compose stop` | endet binnen etwa 10 Sekunden, auch wenn gerade eine App auf ein Etikett wartet |
+| F10 | Mit dem selbst gebauten Image: Netzwerkdrucker (Abschnitt 14.2) anlegen, Packung einlagern | Etikett kommt aus dem Drucker; in der App „gesendet" |
 | F11 | Netzwerkdrucker ausschalten, „Verbindung prüfen" | nicht erreichbar (`offline`) |
-| F12 | Nur USB: `docker compose -f docker-compose.yml -f docker-compose.usb.yml up -d`, dann `docker compose exec stowly python -c "import usb.core; print([hex(d.idProduct) for d in usb.core.find(find_all=True, idVendor=0x04f9)])"` | die Produktnummer des Druckers, z. B. `['0x209b']` |
+| F12 | Nur USB: udev-Regel nach Abschnitt 14.3, die Compose-Datei nach Abschnitt 12 ergänzen, `docker compose up -d`, dann `docker compose exec stowly python -c "import usb.core; print([hex(d.idProduct) for d in usb.core.find(find_all=True, idVendor=0x04f9)])"` | die Produktnummer des Druckers, z. B. `['0x209b']` |
 | F13 | Nur USB: Drucker mit `usb://04f9:209b` anlegen, Packung einlagern | „gedruckt" (am USB bestätigt der Drucker) |
 | F14 | Nur USB: Drucker aus- und einschalten, wieder drucken | druckt; falls erst nach `docker compose restart`, bitte melden |
 | F15 | Etiketten aus dem Gefrierschrank (DK-22212, vier Wochen bei −18 °C) mit beiden Handys scannen | haftet, QR-Code lesbar |
@@ -1316,19 +1310,19 @@ Die eigene Prüfliste in [`../pi/README.md`](../pi/README.md#prüfliste-am-gerä
 | H2 | Desktop-Chrome: App öffnen, Entwicklertools → Konsole, anmelden, Bestand, Einstellungen, Drucker, „Etikett ansehen", Scannen | keine Meldung „Content Security Policy" |
 | H3 | Android (Chrome, per USB-Debugging an `chrome://inspect`) und iPhone (Safari, Web-Inspektor am Mac): Scannen mit Kamera, ein Etikett direkt zum Pi drucken | Kamera und Erkennung laufen, Druck geht; keine Meldung „Content Security Policy" |
 | H4 | Ein iPhone mit iOS 15 oder älter, falls vorhanden: Scannen | Erkennung läuft; sonst Abschnitt 13 (`'unsafe-eval'` oder `STOWLY_CSP=off`) |
-| H5 | `STOWLY_CSP=off` in `.env`, `docker compose up -d`, dann H1 | keine Kopfzeile mehr; danach zurück auf leer |
+| H5 | `- STOWLY_CSP=off` unter `environment` der Compose-Datei, `docker compose up -d`, dann H1 | keine Kopfzeile mehr; danach die Zeile wieder löschen |
 
 ### I. Benachrichtigungen und Zeitzone
 
 | # | Schritt | Erwartet |
 |---|---|---|
-| I1 | `STOWLY_PUSH_CONTACT` nach Abschnitt 15 setzen, `docker compose up -d` | Start ohne Konfigurationsfehler; mit `STOWLY_PUSH_CONTACT=betrieb` (ohne `mailto:`) dagegen „Konfigurationsfehler: STOWLY_PUSH_CONTACT …" |
+| I1 | Den Kontakt für Push in der App eintragen (Abschnitt 15), vorher einmal `betrieb` (keine Adresse) | Die E-Mail-Adresse wird gespeichert; `betrieb` lehnt die App ab und nennt den Grund |
 | I2 | Android, Chrome, HTTPS-Adresse: „Einstellungen → Dieses Gerät" → Benachrichtigungen einschalten, erlauben, „Testnachricht senden" | Die App meldet „Der Push-Dienst hat die Nachricht angenommen."; binnen Sekunden erscheint „Testnachricht" mit „Benachrichtigungen kommen auf diesem Gerät an."; Tippen öffnet die Einstellungen |
 | I3 | iPhone (ab iOS 16.4), **installierte** App: dasselbe | wie I2. In Safari ohne Installation erklärt die App, dass es erst nach der Installation geht |
 | I4 | Eine zweite Testnachricht sofort danach | „Bitte in … Sekunden erneut versuchen" (höchstens eine je 10 Sekunden) |
 | I5 | Das Gerät unter „Geräte" abmelden, dann `docker compose exec stowly python -c "import sqlite3; print(sqlite3.connect('/data/stowly.sqlite3').execute('SELECT COUNT(*) FROM push_subscriptions').fetchone())"` | Das Abo des abgemeldeten Geräts ist weg |
 | I6 | `docker compose logs stowly` nach den Testnachrichten | „Push an web.push.apple.com angenommen (201)" o. ä.; nie die volle Adresse eines Abos, nie ein Schlüssel |
-| I7 | `STOWLY_TIMEZONE=Mars/Olympus`, `docker compose up -d`, Log ansehen; danach zurück | „Konfigurationsfehler: STOWLY_TIMEZONE …"; mit gültigem Namen startet der Server und nennt „Zeitzone des Servers: …" |
+| I7 | `- STOWLY_TIMEZONE=Mars/Olympus` unter `environment`, `docker compose up -d`, Log ansehen; danach zurück | „Konfigurationsfehler: STOWLY_TIMEZONE …", ohne den Wert; mit gültigem Namen startet der Server und nennt „Zeitzone des Servers: …" |
 | I8 | Die Uhrzeit der Tagesnachricht in der App auf eine Viertelstunde von jetzt stellen; eine Packung einlagern, deren MHD in drei Tagen ist | Zur Uhrzeit (spätestens eine Minute danach) kommt auf jedem Gerät mit Benachrichtigungen „Neu bald fällig: … Insgesamt … bald, … abgelaufen."; Tippen öffnet die Warnungen. Im Log „Tagesnachricht: 1 Packung neu, angenommen bei … von … Abos." |
 | I9 | Danach die Uhrzeit auf eine Viertelstunde später stellen | heute keine zweite Nachricht |
 | I10 | Am nächsten Tag zur Uhrzeit, ohne dass etwas Neues bald fällig wurde | keine Nachricht; im Log „Tagesnachricht: nichts Neues."; in der App ist der letzte Lauf von heute |
@@ -1351,7 +1345,7 @@ Mit der Liste, die ihr wirklich nutzt, oder mit einer Probe-Liste: Seit 0.4.0 ha
 | J8 | Einen gespiegelten Artikel in Bring! löschen | in Stowly erledigt, nach zwei Abgleichen (etwa vier bis sechs Minuten) |
 | J9 | Einen in Stowly erledigten Eintrag wieder öffnen | Er geht nach zwei Minuten wieder nach Bring! (zurück aus „zuletzt gekauft" oder als neuer Artikel: bitte notieren, welches) |
 | J10 | HA neu starten, während Einträge in Bring! stehen | In der App zeitweise „nicht erreichbar" oder „Liste nicht verfügbar"; danach „verbunden". Kein Eintrag in Stowly ist erledigt. |
-| J11 | Den Token absichtlich verfälschen (in der App unter „Zugangs-Token" → „Ersetzen"; aus der `.env`: `STOWLY_HA_TOKEN`, `docker compose up -d`); danach zurück | „Home Assistant lehnt den Token ab."; die Einkaufsliste in Stowly bleibt unverändert |
+| J11 | Den Token absichtlich verfälschen (in der App unter „Zugangs-Token" → „Ersetzen"); danach zurück | „Home Assistant lehnt den Token ab."; die Einkaufsliste in Stowly bleibt unverändert |
 | J12 | Nur bei HA über https mit eigener Zertifizierungsstelle: Abschnitt 17.4; einmal ohne `STOWLY_HA_CA` | ohne: „… Zertifikat nicht vertraut, siehe STOWLY_HA_CA."; mit: „verbunden" |
 | J13 | `docker compose logs stowly \| grep -i "home assistant"` | Wechsel des Zustands und erledigte Einträge, nie der Token und nie die Adresse von HA |
 
@@ -1359,7 +1353,7 @@ Mit der Liste, die ihr wirklich nutzt, oder mit einer Probe-Liste: Seit 0.4.0 ha
 
 | # | Schritt | Erwartet |
 |---|---|---|
-| K1 | Sensor-Token nach 18.1 (in der App oder aus der `.env`), `curl` wie dort | JSON mit `state`, `today`, `expired`, `total`, `next`, `shopping`, den Listen und `message` |
+| K1 | Sensor-Token nach 18.1 in der App erzeugen, `curl` wie dort | JSON mit `state`, `today`, `expired`, `total`, `next`, `shopping`, den Listen und `message` |
 | K2 | Dasselbe ohne Token und mit dem Token eines Geräts | beide Male 401 |
 | K3 | Den Sensor-Token an `/api/devices` schicken | 401 |
 | K4 | Das YAML aus der App oder die Schnipsel aus 18.2 in HA, HA neu starten | `sensor.stowly` mit der Zahl der bald ablaufenden Packungen und allen Attributen; die drei Vorlagen-Sensoren mit Werten |
@@ -1372,20 +1366,21 @@ Mit der Liste, die ihr wirklich nutzt, oder mit einer Probe-Liste: Seit 0.4.0 ha
 
 | # | Schritt | Erwartet |
 |---|---|---|
-| L1 | Abschnitt 9.2 einrichten (`.env`, `docker compose pull`, `up -d`, Aufgabe für den Updater) | In der App unter „Aktualisierung“: installierte Version, „Updater bereit“; in `update/updater` im Datenvolume ein frisches `seen_at` |
+| L1 | Container per Mausklick (19.1), Schalter „Nach neuen Versionen suchen“ an, Updater-Container nach 19.3 anlegen | In der App unter „Aktualisierung“: installierte Version, „Updater bereit“; in `update/updater` im Datenordner ein frisches `seen_at` |
 | L2 | „Nach Updates suchen“, zweimal schnell hintereinander | Das erste Mal der Stand von GitHub; das zweite Mal der Hinweis, in einer Minute erneut zu suchen |
 | L3 | Eine Vorabversion veröffentlichen (`vX.Y.Z-rc.1`, 9.4) | Das Image `:X.Y.Z-rc.1` liegt auf ghcr.io; die App bietet nichts an |
 | L4 | Eine neue Version veröffentlichen (9.4) | Nach dem nächsten Suchen „Neue Version“ mit den Änderungen; eine Push-Nachricht „Stowly X.Y.Z ist verfügbar.“, nur einmal |
 | L5 | „Update installieren“, Rückfrage bestätigen | „Angefordert“, dann „Wird installiert“, dann nach ein bis zwei Minuten „Aktualisiert auf X.Y.Z“; Bestand und Geräte unverändert; auf den Handys „Jetzt aktualisieren“ |
-| L6 | In `update/` und im Projektordner nachsehen | `before-<alt>-<zeit>.sqlite3`, `.env.bak`, in der `.env` die neue `STOWLY_VERSION`; die `.env` gehört weiter ihrem Besitzer |
+| L6 | In `update/` im Datenordner und in DSM beim Container `stowly` nachsehen | `before-<alt>-<zeit>.sqlite3`; der Container läuft mit dem Image der neuen Version, mit denselben Ports, Ordnern und derselben Umgebung |
 | L7 | Eine Anforderung für eine Version, die es nicht gibt (von Hand: `update/request` mit `version=9.9.9`) | Nach einer Minute „gescheitert“: Das Image ließ sich nicht laden; die alte Version läuft weiter |
-| L8 | Die Aufgabe des Updaters zehn Minuten lang anhalten | Die App sagt, dass sich der Updater nicht meldet, und bietet kein Installieren an |
+| L8 | Den Container `stowly-updater` zehn Minuten lang anhalten, danach wieder starten | Die App sagt, dass sich der Updater nicht meldet, und bietet kein Installieren an; nach dem Start wieder „Updater bereit“ |
+| L9 | Nur mit Docker Compose: den Befehl aus Einrichtung → Updates trotzdem ausführen, danach `docker rm -f stowly-updater` | Der Container `stowly-updater` läuft, aber die App zeigt nie „Updater bereit“ und bietet kein Installieren an |
 
 ### M. Einrichtung per Mausklick und HTTPS durch Stowly (0.3.0)
 
 | # | Schritt | Erwartet |
 |---|---|---|
-| M1 | In DSM: Image `<konto>/stowly` über die Registrierung suchen und laden (19.1) | Die Suche findet es; der Download läuft durch |
+| M1 | In DSM: Image `xbitwinsdkx/stowly` über die Registrierung suchen und laden (19.1) | Die Suche findet es; der Download läuft durch |
 | M2 | Container wie in 19.1 anlegen, ohne Umgebungsvariablen | Nach etwa 30 Sekunden „Wird ausgeführt“; im Ordner `docker/stowly` liegen `stowly.sqlite3`, `print/`, `tls/` |
 | M3 | `http://<NAS>:8010` öffnen | „Willkommen bei Stowly“ statt der Anmeldung |
 | M4 | Passwort vergeben (zweimal, mindestens 8 Zeichen) | Angemeldet, der Assistent öffnet sich; ein zweites Gerät, das jetzt die Seite öffnet, sieht die Anmeldung |
@@ -1397,7 +1392,7 @@ Mit der Liste, die ihr wirklich nutzt, oder mit einer Probe-Liste: Seit 0.4.0 ha
 | M10 | Benachrichtigungen: Kontakt eintragen, in der installierten App einschalten, Testnachricht | Die Testnachricht kommt an |
 | M11 | Eine neue Version veröffentlichen, dann „Update installieren“ | Der Updater-Container tauscht den Container aus; „Aktualisiert auf X.Y.Z“; Daten, Ports, Ordner und Neustart-Regel bleiben; in DSM keine Reste wie `stowly-vorher` |
 | M12 | Container in DSM neu starten | Stowly kommt mit denselben Zertifikaten zurück; kein neues Profil nötig |
-| M13 | Compose-Installation mit Reverse Proxy auf 0.3.0 aktualisieren | Anmeldung mit dem Passwort aus der `.env` geht weiter; der Assistent öffnet sich nicht von selbst; unter Einstellungen → „Einrichtung und Zugang“ steht „Sichere Verbindung“ als erledigt, sobald die App über HTTPS läuft |
+| M13 | Compose-Installation mit Reverse Proxy auf 0.3.0 aktualisieren | Anmeldung mit dem bisherigen Passwort geht weiter; der Assistent öffnet sich nicht von selbst; unter Einstellungen → „Einrichtung und Zugang“ steht „Sichere Verbindung“ als erledigt, sobald die App über HTTPS läuft |
 | M14 | Ab 0.5.1: „Update installieren“, dann noch während „wird installiert“ Einrichtung → Updates öffnen | Statt „Der Updater ist älter als Stowly: Befehl erneut ausführen.“ steht „Gerade läuft ein Update. Den Updater erst danach erneuern; der Befehl würde das Update abbrechen.“, ohne Befehl; nach „Aktualisiert auf X.Y.Z“ erscheinen Hinweis und Befehl |
 | M15 | Den Updater danach mit dem Befehl aus Einrichtung → Updates erneuern (19.3) | „Updater bereit“, der gelbe Hinweis ist weg; in DSM läuft `stowly-updater` mit dem Image der neuen Version |
 
@@ -1426,7 +1421,7 @@ Erst in einem Testcontainer (19.1), dann am eigenen Stowly. Home Assistant gegen
 | N17 | Home Assistant in der App einrichten (17.2): Adresse, Token, „Verbindung prüfen", Liste wählen, „Speichern" | „Verbindung zu Home Assistant steht; … gefunden."; die Listen mit der Zahl offener Einträge; nach dem Speichern ohne Neustart „verbunden"; im Log „Home Assistant: Abgleich mit todo.… läuft." und nirgends der Token |
 | N18 | Nur die Adresse ändern (etwa die IP statt eines Namens), ohne Token | „Für eine neue Adresse braucht es den Token noch einmal." |
 | N19 | Mit Einträgen in Bring! eine andere Liste wählen, „Speichern" | Rückfrage „Liste wechseln?"; danach ist in Stowly nichts erledigt, die offenen Einträge erscheinen in der neuen Liste, in der alten bleiben sie stehen |
-| N20 | Am eigenen Stowly mit HA aus der `.env` | Adresse, Liste und Token „gesetzt" nur zu sehen, mit dem Hinweis auf die Umgebung; „Verbindung prüfen" zeigt die Listen von HA |
+| N20 | Am eigenen Stowly, wenn HA bisher über Umgebungsvariablen eingerichtet war: nach dem Umstieg (Kasten am Ende von Abschnitt 3) Adresse, Token und Liste in der App eintragen | „Verbindung prüfen" zeigt die Listen von HA; nach „Speichern" „verbunden“, ohne Neustart |
 | N21 | „Sensor-Token erzeugen", das YAML in HA übernehmen, HA neu starten; dann „Neu erzeugen" | Der Sensor hat Werte (wie K4); nach „Neu erzeugen" bekommt HA mit dem alten Token 401, bis das neue YAML drin ist |
 | N22 | „Entfernen" beim Sensor-Token, dann `curl` wie in 18.1 | 503 mit „Der Sensor ist auf diesem Server nicht eingerichtet …" |
 

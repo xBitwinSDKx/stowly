@@ -48,7 +48,7 @@ const AGE_FILE = () => new File(["age-encryption.org/v1\n-> X25519 …\n--- …\
 
 describe("Texte", () => {
   it("sagen, woher der Ordner kommt, wie weit das Hochladen ist und was ein Fehler heißt", () => {
-    expect(folderText({ folder: "/backups", folder_source: "env" })).toBe("Kommt aus der Umgebung (STOWLY_BACKUP_DIR).");
+    expect(folderText({ folder: "/backups", folder_source: "mounted" })).toBe("Ein eigener Ordner, in DSM als /backups eingebunden: Die Sicherungen liegen außerhalb des Datenordners.");
     expect(folderText({ folder: "/data/backups", folder_source: "data" })).toMatch(/^Im Datenordner von Stowly\./);
     expect([uploadPercent(null), uploadPercent({ loaded: 1, total: 3 }), uploadPercent({ loaded: 5, total: 0 })]).toEqual([0, 33, 0]);
     // Der Satz des Servers gilt; ohne ihn der Satz zum Grund.
@@ -78,10 +78,11 @@ describe("Texte", () => {
   });
 
   it("beschreiben Schalter und Vorschau", () => {
-    const base = { enabled: true, enabled_source: "app" as const, recipients: [], time: "03:30" };
+    const base = { enabled: true, recipients: [], time: "03:30" };
     expect(scheduleHint(base, null)).toBe("An, täglich um 03:30, sobald es einen Schlüssel gibt.");
     expect(scheduleHint({ ...base, enabled: false }, null)).toMatch(/^Aus: Stowly sichert nicht von selbst\./);
-    expect(scheduleHint({ ...base, enabled_source: "env" }, null)).toMatch(/^Fest an, täglich um 03:30: Die Schlüssel kommen aus der Umgebung/);
+    const recipients = [{ key: MOCK_BACKUP_KEYS[0], short: "age1wd93…dxjq", added_at: null }];
+    expect(scheduleHint({ ...base, recipients }, null)).toBe("An: täglich um 03:30, verschlüsselt für die Schlüssel unten.");
     const rows = previewRows({
       restore_id: "0".repeat(32),
       expires_at: "2026-11-16T10:30:00.000Z",
@@ -255,16 +256,16 @@ describe("Schlüssel in den Einstellungen", () => {
     expect(update).not.toHaveBeenCalled();
   });
 
-  it("sperrt Schlüssel, Schalter und Uhrzeit aus der Umgebung und sagt es", async () => {
+  it("lässt Schlüssel, Schalter und Uhrzeit einer eingerichteten Sicherung in der App ändern", async () => {
     renderApp({}, ROUTES.settings);
     const backup = await backupSection();
-    expect(await within(backup).findByText("Kommt aus der Umgebung (STOWLY_BACKUP_RECIPIENTS) und ist nur dort änderbar.")).toBeInTheDocument();
-    expect(within(backup).queryByRole("button", { name: "Schlüssel erzeugen" })).not.toBeInTheDocument();
-    expect(within(backup).queryByRole("button", { name: /entfernen$/ })).not.toBeInTheDocument();
-    expect(within(backup).getByRole("switch", { name: "Automatische Sicherung" })).toBeUnavailable();
-    expect(within(backup).queryByLabelText("Uhrzeit der Sicherung")).not.toBeInTheDocument();
-    expect(backup).toHaveTextContent("Kommt aus der Umgebung (STOWLY_BACKUP_TIME) und ist nur dort änderbar.");
-    expect(backup).toHaveTextContent("Kommt aus der Umgebung (STOWLY_BACKUP_DIR).");
+    const keys = await within(backup).findByRole("list", { name: "Öffentliche Schlüssel" });
+    expect(within(keys).getAllByRole("button", { name: /^Schlüssel age1.* entfernen$/ })).toHaveLength(2);
+    expect(within(backup).getByRole("button", { name: "Schlüssel erzeugen" })).toBeInTheDocument();
+    expect(within(backup).getByRole("switch", { name: "Automatische Sicherung" })).toBeAvailable();
+    expect(within(backup).getByLabelText("Uhrzeit der Sicherung")).toHaveValue("03:30");
+    expect(backup).toHaveTextContent("Ein eigener Ordner, in DSM als /backups eingebunden: Die Sicherungen liegen außerhalb des Datenordners.");
+    expect(backup).not.toHaveTextContent("nur dort änderbar");
   });
 });
 

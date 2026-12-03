@@ -78,7 +78,7 @@ const HOSTNAME = /^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$/;
 
 /**
  * Kontakt für die Push-Dienste (`ServerConfigChanges.push_contact`): eine E-Mail-Adresse, mit oder
- * ohne `mailto:`, oder eine https-Adresse, nach den Regeln des Servers für STOWLY_PUSH_CONTACT.
+ * ohne `mailto:`, oder eine https-Adresse, nach den Regeln des Servers.
  * Liefert die Form, die der Server speichert: gekürzt, eine E-Mail-Adresse mit `mailto:` davor.
  */
 export function checkPushContact(value: unknown): string {

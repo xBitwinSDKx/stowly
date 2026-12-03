@@ -1,9 +1,9 @@
 """Updates über GitHub (docs/integrationen.md, Abschnitt 10; Protokoll 11.5).
 
 Der Server fragt GitHub nach dem neuesten Release und legt auf Wunsch eine Anforderung für den
-Updater auf dem Rechner ab. Docker bekommt er dabei nie in die Hand: Ausgeführt wird das Update vom
-Updater (``updater/stowly-update.sh`` oder der Updater-Container), der die Anforderung in
-``/data/update`` findet. Ob Updates an sind, entscheidet der wirksame Wert (``serverconfig.update_repo``).
+Updater ab. Docker bekommt er dabei nie in die Hand: Ausgeführt wird das Update vom Updater-Container,
+der die Anforderung in ``/data/update`` findet. Ob Updates an sind, entscheidet der Schalter in der App
+(``serverconfig.update_repo``).
 """
 
 from fastapi import APIRouter, Request, Response
@@ -36,12 +36,12 @@ def _checker(request: Request) -> updates.UpdateChecker:
 async def check_update(_device: CurrentDevice, request: Request, response: Response, con: Db) -> UpdateStatus:
     """Fragt GitHub sofort nach dem neuesten Release und liefert den neuen Zustand.
 
-    503 ``not_configured``, wenn Updates aus sind (weder STOWLY_UPDATE_REPO noch der Schalter in der
-    App); 429 ``rate_limited`` öfter als einmal je Minute (mit ``Retry-After``). Ein Fehler bei GitHub
-    ist kein Fehler dieses Aufrufs: Er steht in ``check_error``.
+    503 ``not_configured``, wenn Updates aus sind (der Schalter in der App ist aus); 429 ``rate_limited``
+    öfter als einmal je Minute (mit ``Retry-After``). Ein Fehler bei GitHub ist kein Fehler dieses
+    Aufrufs: Er steht in ``check_error``.
     """
     settings = get_settings(request)
-    if await run_in_threadpool(serverconfig.update_repo, settings, con) is None:
+    if await run_in_threadpool(serverconfig.update_repo, con) is None:
         raise ApiError(503, ErrorCode.NOT_CONFIGURED, updates.NOT_CONFIGURED)
     checker = _checker(request)
     try:

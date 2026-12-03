@@ -82,19 +82,16 @@ describe("Sicherung", () => {
     await expectCoreError(core.serverConfig.update({ backup_recipients: [OTHER.public, KEY.public] }), "invalid");
   });
 
-  it("lehnt einen geheimen Schlüssel ab, ohne ihn zu wiederholen; Werte aus der Umgebung sind gesperrt", async () => {
-    const { core, server } = await signedIn();
+  it("lehnt einen geheimen Schlüssel ab, ohne ihn zu wiederholen; Uhrzeit und Schalter gehen in der App", async () => {
+    const { core } = await signedIn();
     const rejected = await expectCoreError(core.serverConfig.update({ backup_recipients: [KEY.secret] }), "invalid");
     expect(rejected.message).not.toContain(KEY.secret);
-    expect((await core.serverConfig.load()).backup.recipients).toEqual([]);
+    expect((await core.serverConfig.load()).backup).toMatchObject({ recipients: [], enabled: true, enabled_source: "default", time: "03:30", time_source: "default" });
 
-    server.backupEnvRecipients = [OTHER.public];
-    server.backupEnvTime = "02:15";
-    const config = await core.serverConfig.load();
-    expect(config.backup).toMatchObject({ enabled: true, enabled_source: "env", recipients_source: "env", time: "02:15", time_source: "env" });
-    await expectCoreError(core.serverConfig.update({ backup_recipients: [KEY.public], current_password: FAKE_PASSWORD }), "conflict");
-    await expectCoreError(core.serverConfig.update({ backup_time: "04:00" }), "conflict");
-    await expectCoreError(core.serverConfig.update({ backup_enabled: false }), "conflict");
+    const config = await core.serverConfig.update({ backup_time: "02:15", backup_enabled: false });
+    expect(config.backup).toMatchObject({ enabled: false, enabled_source: "app", time: "02:15", time_source: "app" });
+    // null führt zur Vorgabe zurück.
+    expect((await core.serverConfig.update({ backup_time: null })).backup).toMatchObject({ time: "03:30", time_source: "default" });
   });
 });
 
@@ -254,21 +251,22 @@ describe("Home Assistant aus der App", () => {
     expect(removed).toMatchObject({ source: "default", configured: false });
   });
 
-  it("liefert die Listen von HA, bremst zu dichte Prüfungen und sperrt Werte aus der Umgebung", async () => {
+  it("liefert die Listen von HA und bremst zu dichte Prüfungen; eine andere Adresse braucht ihren eigenen Token", async () => {
     const { core, server, clock } = await signedIn();
-    server.haEnv = { url: "http://ha.local:8123", entity: "todo.einkaufsliste" };
+    await core.haConfig.update({ url: "http://ha.local:8123", token: "ein-langer-token", entity: "todo.einkaufsliste" });
     const check = await core.haConfig.check();
     expect(check.lists).toEqual(FAKE_HA_CHECK.lists);
     expect(check.entity_found).toBe(true);
     await expectCoreError(core.haConfig.check(), "rate_limited");
     clock.advance(5_000);
-    await expectCoreError(core.haConfig.check({ url: "http://anderes.local:8123" }), "conflict");
-    await expectCoreError(core.haConfig.update({ entity: "todo.baumarkt" }), "conflict");
-    expect(await core.haConfig.load()).toMatchObject({ source: "env", url: "http://ha.local:8123", token_set: true });
+    // Der gespeicherte Token geht nur an seine Adresse.
+    expect((await core.haConfig.check({ url: "http://anderes.local:8123" })).state).toBe("token_needed");
+    expect(server.haChecks.at(-1)).toEqual({ url: "http://anderes.local:8123", token: false });
+    expect(await core.haConfig.update({ entity: "todo.baumarkt" })).toMatchObject({ source: "app", entity: "todo.baumarkt", configured: true });
   });
 
-  it("erzeugt, zeigt und entfernt den Sensor-Token; aus der Umgebung 409", async () => {
-    const { core, server } = await signedIn();
+  it("erzeugt, zeigt und entfernt den Sensor-Token", async () => {
+    const { core } = await signedIn();
     await expectCoreError(core.haConfig.sensorToken(), "not_found");
     const token = await core.haConfig.createSensorToken();
     expect(token).toMatch(/^[0-9a-f]{64}$/);
@@ -277,10 +275,6 @@ describe("Home Assistant aus der App", () => {
     expect(await core.haConfig.createSensorToken()).not.toBe(token);
     await core.haConfig.deleteSensorToken();
     expect((await core.haConfig.load()).sensor.set).toBe(false);
-
-    server.haSensorEnv = "s".repeat(40);
-    await expectCoreError(core.haConfig.sensorToken(), "conflict");
-    await expectCoreError(core.haConfig.createSensorToken(), "conflict");
   });
 
   it("braucht den Server und eine Anmeldung", async () => {

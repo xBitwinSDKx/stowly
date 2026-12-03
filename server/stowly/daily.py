@@ -1,8 +1,8 @@
 """Die Tagesnachricht „nur Neues" (docs/integrationen.md, Abschnitt 4.8).
 
 Die Aufgabe ``push_daily`` des Zeitplans: einmal am Tag ab ``notify_time`` in ihrem Fenster (1.4),
-nur mit wirksamem Kontakt für die Push-Dienste (``STOWLY_PUSH_CONTACT`` oder aus der App, gelesen bei
-jeder Prüfung). Sie läuft auch ohne Abo und ohne Neues; der Lauf rückt das Fenster vor.
+nur mit einem Kontakt für die Push-Dienste aus der App (gelesen bei jeder Prüfung). Sie läuft auch ohne
+Abo und ohne Neues; der Lauf rückt das Fenster vor.
 
 **Das Fenster** reicht vom vorigen Lauf ``P`` bis zu diesem ``R``. Neu ist eine Packung im Bestand,
 
@@ -178,11 +178,11 @@ class PushDailyJob:
         return value if isinstance(value, str) and is_time_of_day(value) else DEFAULT_NOTIFY_TIME
 
     def due(self, run: scheduler.JobRun, now: datetime) -> bool:
-        """Fällig nur mit wirksamem Kontakt (Umgebung oder App), gelesen bei jeder Prüfung: Ein Kontakt aus
-        der App gilt so ohne Neustart."""
+        """Fällig nur mit einem Kontakt aus der App, gelesen bei jeder Prüfung: Ein neuer Kontakt gilt so
+        ohne Neustart."""
         con = db.connect(self.settings.database_path)
         try:
-            if serverconfig.push_contact(self.settings, con) is None:
+            if serverconfig.push_contact(con) is None:
                 return False
             notify = self.notify_time(con)
         finally:

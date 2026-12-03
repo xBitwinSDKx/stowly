@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import betrieb from "../../../../docs/betrieb.md?raw";
 
-import { ENV_TOKEN_PLACEHOLDER, haSnippet, usesOwnCa } from "./haSnippet";
+import { haSnippet, usesOwnCa } from "./haSnippet";
 
 /** Alle YAML-Blöcke der Datei, als Zeilen. */
 function yamlBlocks(markdown: string): string[][] {
@@ -64,16 +64,16 @@ describe("YAML für Home Assistant", () => {
     expect(doc.configuration).toBe(expected);
   });
 
-  it("nimmt die Adresse der App, den Token oder einen Platzhalter und verify_ssl bei eigener CA", () => {
+  it("nimmt die Adresse der App, den Token und verify_ssl bei eigener CA", () => {
     const own = haSnippet({ origin: "https://192.168.1.10:8443/", token: "a".repeat(64), ownCa: true });
     expect(own.secrets).toBe(`# secrets.yaml\nstowly_summary_auth: "Bearer ${"a".repeat(64)}"\n`);
     expect(own.configuration).toContain("  - resource: https://192.168.1.10:8443/api/ha/summary\n    # Stowly hat ein Zertifikat");
     expect(own.configuration.match(/^ {4}verify_ssl: false$/gm)).toHaveLength(2);
     expect(doc.configuration).not.toContain("verify_ssl");
 
-    const env = haSnippet({ origin: "http://stowly.local:8010", token: null, ownCa: false });
-    expect(env.secrets).toContain(`"Bearer ${ENV_TOKEN_PLACEHOLDER}"`);
-    expect(env.configuration).toContain("resource: http://stowly.local:8010/api/ha/stock");
+    const plain = haSnippet({ origin: "http://stowly.local:8010", token: "b".repeat(64), ownCa: false });
+    expect(plain.secrets).toContain(`"Bearer ${"b".repeat(64)}"`);
+    expect(plain.configuration).toContain("resource: http://stowly.local:8010/api/ha/stock");
   });
 
   it("erkennt die eigene CA von Stowly an seinem HTTPS-Listener, nicht hinter einem Proxy", () => {

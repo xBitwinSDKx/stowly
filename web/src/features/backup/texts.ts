@@ -3,7 +3,7 @@
  * was ein Fehler beim Zurückspielen heißt, was in einer Sicherung steckt. Die Texte folgen
  * docs/plan-einrichtung-b.md, Abschnitte 1 und 2.
  */
-import { formatTimestamp, isCoreError, RESTORE_MAX_BYTES, type BackupConfig, type BackupStatus, type ConfigSource, type RestorePreview, type UploadProgress } from "@/contract";
+import { formatTimestamp, isCoreError, RESTORE_MAX_BYTES, type BackupConfig, type BackupStatus, type RestorePreview, type UploadProgress } from "@/contract";
 import { waitText } from "@/features/auth";
 import { deviceTimeZone, errorText, formatBytes, otherTimeZone, plural } from "@/ui";
 
@@ -29,12 +29,9 @@ export function backupWarningText(backup: Pick<BackupStatus, "last_ok_at">): { t
       };
 }
 
-/** Was unter dem Schalter „Automatische Sicherung" steht: ob und wann sie läuft, und woher das kommt. */
-export function scheduleHint(config: Pick<BackupConfig, "enabled" | "enabled_source" | "recipients" | "time">, timezone: string | null): string {
+/** Was unter dem Schalter „Automatische Sicherung" steht: ob und wann sie läuft. */
+export function scheduleHint(config: Pick<BackupConfig, "enabled" | "recipients" | "time">, timezone: string | null): string {
   const when = backupTimeText(config.time, timezone ?? "");
-  if (config.enabled_source === "env") {
-    return `Fest an, ${when}: Die Schlüssel kommen aus der Umgebung (STOWLY_BACKUP_RECIPIENTS).`;
-  }
   if (!config.enabled) {
     return "Aus: Stowly sichert nicht von selbst. „Jetzt sichern“ geht trotzdem.";
   }
@@ -43,19 +40,9 @@ export function scheduleHint(config: Pick<BackupConfig, "enabled" | "enabled_sou
 
 /** Was die Zeile „Ordner" zeigt und darunter sagt. */
 export function folderText(config: Pick<BackupConfig, "folder" | "folder_source">): string {
-  switch (config.folder_source) {
-    case "env":
-      return "Kommt aus der Umgebung (STOWLY_BACKUP_DIR).";
-    case "mounted":
-      return "Ein eigener Ordner, in DSM als /backups eingebunden: Die Sicherungen liegen außerhalb des Datenordners.";
-    default:
-      return "Im Datenordner von Stowly. Geht der Datenträger kaputt, sind Daten und Sicherungen zugleich weg: Besser einen zweiten Ordner einbinden oder diesen Ordner wegkopieren.";
-  }
-}
-
-/** Ein Wert aus der Umgebung ist gesperrt; der Satz dazu nennt die Variable. */
-export function envText(source: ConfigSource, variable: string): string | null {
-  return source === "env" ? `Kommt aus der Umgebung (${variable}) und ist nur dort änderbar.` : null;
+  return config.folder_source === "mounted"
+    ? "Ein eigener Ordner, in DSM als /backups eingebunden: Die Sicherungen liegen außerhalb des Datenordners."
+    : "Im Datenordner von Stowly. Geht der Datenträger kaputt, sind Daten und Sicherungen zugleich weg: Besser einen zweiten Ordner einbinden oder diesen Ordner wegkopieren.";
 }
 
 /** Fortschritt in Prozent, 0 bis 100. */

@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from stowly import config as stowly_config
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "dockerhub_description.py"
 USERNAME = "beispiel"
@@ -88,15 +90,20 @@ def test_the_overview_offers_a_compose_file_with_the_published_image() -> None:
     assert re.search(r"^\s*- stowly-data:/data\s*$", compose, flags=re.MULTILINE)
 
 
-def test_every_variable_in_the_overview_is_one_the_server_reads() -> None:
+def test_the_overview_names_exactly_the_variables_the_server_reads() -> None:
+    """Die Übersicht nennt genau die Namen, die der Server aus der Umgebung liest (``config.ENVIRONMENT``),
+    keinen gestrichenen und keinen erfundenen, und erklärt jeden in einer Zeile ihrer Tabelle. Was die
+    Compose-Datei setzt, ist einer davon."""
     _short, full = hub.read_source()
-    config = (ROOT / "server" / "stowly" / "config.py").read_text(encoding="utf-8")
-    names = set(re.findall(r"STOWLY_[A-Z0-9_]+", full))
-    assert names, "die Übersicht nennt die Variablen der Compose-Datei"
-    assert {name for name in names if f'"{name}"' not in config} == set()
-    # Was die Compose-Datei setzt, erklärt die Übersicht auch.
-    for name in re.findall(r"^\s*- (STOWLY_[A-Z0-9_]+)=", compose_block(full), flags=re.MULTILINE):
-        assert f"| `{name}` |" in full
+    names = set(re.findall(r"STOWLY_[A-Za-z0-9_]+", full))
+    assert names == set(stowly_config.ENVIRONMENT), (
+        f"nur in der Übersicht: {sorted(names - set(stowly_config.ENVIRONMENT))}; "
+        f"nur im Server: {sorted(set(stowly_config.ENVIRONMENT) - names)}"
+    )
+    for name in stowly_config.ENVIRONMENT:
+        assert f"| `{name}` |" in full, f"keine Zeile der Tabelle für {name}"
+    setting = re.findall(r"^\s*- (STOWLY_[A-Za-z0-9_]+)=", compose_block(full), flags=re.MULTILINE)
+    assert setting and set(setting) <= set(stowly_config.ENVIRONMENT)
 
 
 # --- Aufbau und Grenzen -------------------------------------------------------------------------

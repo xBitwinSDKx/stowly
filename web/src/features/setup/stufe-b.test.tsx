@@ -75,10 +75,14 @@ describe("Schritt „Sicherung“", () => {
     expect(screen.getByText("Schlüssel prüfen")).toBeInTheDocument();
   });
 
-  it("ist mit einer Sicherung aus der Umgebung schon erledigt und zeigt sie nur an", async () => {
+  it("ist mit einer eingerichteten Sicherung schon erledigt und lässt die Schlüssel ändern", async () => {
     await openStep({}, "backup");
-    expect(await screen.findByText("Kommt aus der Umgebung (STOWLY_BACKUP_RECIPIENTS) und ist nur dort änderbar.")).toBeInTheDocument();
+    const keys = await screen.findByRole("list", { name: "Öffentliche Schlüssel" });
+    expect(within(keys).getAllByRole("button", { name: /^Schlüssel age1.* entfernen$/ })).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Öffentlichen Schlüssel hinzufügen" })).toBeInTheDocument();
+    // Schon Schlüssel da: Der Schritt beginnt nicht mit einem neuen.
     expect(screen.queryByRole("group", { name: "Geheimer Schlüssel" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/nur dort änderbar/)).not.toBeInTheDocument();
     expect(await screen.findByRole("link", { name: "Weiter" })).toBeInTheDocument();
   });
 });

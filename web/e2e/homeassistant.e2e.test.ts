@@ -6,7 +6,8 @@
  * - Speichern: Der Abgleich übernimmt es ohne Neustart (Zustand erst "pending", dann "ok"); der Token
  *   steht in keiner Antwort; eine neue Adresse ohne Token löscht ihn.
  * - Der in der App erzeugte Sensor-Token wirkt auf `/api/ha/summary`; entfernt, antwortet der Sensor 503.
- * - Kommt die Verbindung aus der Umgebung, sind Änderungen 409.
+ * - Verbindung und Sensor-Token gelten nach einem Neustart weiter, ohne Zutun; geändert werden sie nur in
+ *   der App, und dort ist nichts davon gesperrt.
  */
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -133,24 +134,33 @@ describe("Home Assistant aus der App", () => {
     expect((await device.core.haConfig.load()).sensor.set).toBe(false);
   });
 
-  it("sperrt eine Verbindung aus der Umgebung: Ändern gibt 409, Prüfen geht", { timeout: 90_000 }, async () => {
+  it("behält Verbindung und Sensor-Token über einen Neustart; Prüfen, Ändern und Entfernen gehen weiter", { timeout: 120_000 }, async () => {
     const ha = await homeAssistant();
-    const sensor = "s".repeat(40);
-    const { url } = await server({ env: { STOWLY_HA_URL: ha.url, STOWLY_HA_TOKEN: ha.token, STOWLY_HA_TODO_ENTITY: "todo.einkaufsliste", STOWLY_HA_SUMMARY_TOKEN: sensor } });
-    const device = await signedIn(url, "Keller");
+    const handle = await server();
+    const device = await signedIn(handle.url, "Keller");
+    await device.core.haConfig.update({ url: ha.url, token: ha.token, entity: "todo.einkaufsliste" });
+    const sensor = await device.core.haConfig.createSensorToken();
+    const summary = () => fetch(`${handle.url}/api/ha/summary`, { headers: { authorization: `Bearer ${sensor}` } });
+
+    // Adresse und Liste stehen in der Datenbank, die Tokens in ihrem Speicher im Datenordner: Nach dem
+    // Neustart gleicht Stowly gleich wieder ab, und der Sensor antwortet.
+    await handle.stop();
+    await handle.start();
     const config = await device.core.haConfig.load();
-    expect(config).toMatchObject({ source: "env", url: ha.url, entity: "todo.einkaufsliste", token_set: true, configured: true, sensor: { source: "env", set: true } });
+    expect(config).toMatchObject({ source: "app", url: ha.url, entity: "todo.einkaufsliste", token_set: true, configured: true, problem: null, sensor: { source: "app", set: true } });
     expect(JSON.stringify(config)).not.toContain(ha.token);
-
-    await expectCoreError(device.core.haConfig.update({ entity: "todo.baumarkt" }), "conflict");
-    await expectCoreError(device.core.haConfig.update({ url: null, entity: null, token: null }), "conflict");
-    await expectCoreError(device.core.haConfig.check({ url: ha.url }), "conflict");
-    await expectCoreError(device.core.haConfig.createSensorToken(), "conflict");
-    await expectCoreError(device.core.haConfig.sensorToken(), "conflict");
-    await expectCoreError(device.core.haConfig.deleteSensorToken(), "conflict");
-
-    expect(await device.core.haConfig.check()).toMatchObject({ state: "ok", entity_found: true });
     expect(await settled(device)).toBe("ok");
-    expect((await fetch(`${url}/api/ha/summary`, { headers: { authorization: `Bearer ${sensor}` } })).status).toBe(200);
+    expect((await summary()).status).toBe(200);
+
+    // Prüfen mit der gespeicherten Adresse nimmt ihren Token mit.
+    expect(await device.core.haConfig.check({ url: ha.url })).toMatchObject({ state: "ok", entity_found: true });
+    // Eine andere Liste: Der Abgleich beginnt mit ihr neu, ohne Neustart.
+    expect(await device.core.haConfig.update({ entity: "todo.baumarkt" })).toMatchObject({ source: "app", entity: "todo.baumarkt", token_set: true, configured: true });
+    expect(await settled(device)).toBe("ok");
+    expect(ha.calls("/api/states/todo.baumarkt").length).toBeGreaterThan(0);
+    // Den Sensor-Token zeigt die App, und sie entfernt ihn.
+    expect(await device.core.haConfig.sensorToken()).toBe(sensor);
+    await device.core.haConfig.deleteSensorToken();
+    expect((await summary()).status).toBe(503);
   });
 });

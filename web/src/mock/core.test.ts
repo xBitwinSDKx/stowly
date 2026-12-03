@@ -37,6 +37,7 @@ import {
   MOCK_BACKUP_SECRET,
   MOCK_HA_URL,
   MOCK_PASSWORD,
+  MOCK_UPDATER_COMMAND,
   PRINTER_IDS,
   sampleBarcode,
   samplePackageId,
@@ -1373,7 +1374,9 @@ describe("Home Assistant", () => {
       sensor: true,
     });
     expect(await ha(["ha-unauthorized"])).toMatchObject({ configured: true, state: "unauthorized", last_error: "Home Assistant lehnt den Token ab." });
-    expect(await ha(["ha-problem"])).toEqual({ ...OFF, problem: "STOWLY_HA_TOKEN fehlt.", entity: "todo.einkaufsliste" });
+    // Halb eingerichtet, mit den Sätzen des Servers.
+    expect(await ha(["ha-problem"])).toEqual({ ...OFF, problem: "Für Home Assistant fehlt noch die To-do-Liste." });
+    expect(await ha(["ha-token-missing"])).toEqual({ ...OFF, problem: HA_TOKEN_MISSING, entity: "todo.einkaufsliste" });
   });
 
   it("setzt jeden Zustand mit dem Satz des Servers und kehrt zur Ausgangslage zurück", async () => {
@@ -1397,8 +1400,8 @@ describe("Home Assistant", () => {
     expect((await core.integrations.load()).ha).toEqual(OFF);
 
     // setIntegrations ersetzt das Ganze; setHaState gilt danach wieder; null führt zur Ausgangslage.
-    core.control.setIntegrations({ ha: { ...OFF, problem: "STOWLY_HA_URL fehlt." } });
-    expect((await core.integrations.load()).ha.problem).toBe("STOWLY_HA_URL fehlt.");
+    core.control.setIntegrations({ ha: { ...OFF, problem: "Für Home Assistant fehlt noch die Adresse." } });
+    expect((await core.integrations.load()).ha.problem).toBe("Für Home Assistant fehlt noch die Adresse.");
     core.control.setHaState("unavailable");
     expect((await core.integrations.load()).ha).toMatchObject({ state: "unavailable", problem: null });
     core.control.setIntegrations(null);
@@ -1539,6 +1542,12 @@ describe("Updates über GitHub", () => {
     core.control.setIntegrations(null);
     expect((await core.integrations.load()).update).toEqual(before);
   });
+
+  it("nennt den Befehl für den Updater-Container wie der Server: erst das Image erfragen, dann neu anlegen", () => {
+    expect(MOCK_UPDATER_COMMAND).toMatch(
+      /^img=\$\(\/usr\/local\/bin\/docker inspect --format '\{\{\.Image\}\}' ([0-9a-f]{64})\) && \{ \/usr\/local\/bin\/docker rm -f stowly-updater; \/usr\/local\/bin\/docker run -d --name stowly-updater --restart unless-stopped --user 0:0 --network none --read-only --tmpfs \/tmp --no-healthcheck -v \/var\/run\/docker\.sock:\/var\/run\/docker\.sock --volumes-from \1 "\$img" python -m stowly\.updater; \}$/,
+    );
+  });
 });
 
 describe("Einrichtung (docs/sync-protokoll.md, 11.6 bis 11.8)", () => {
@@ -1546,7 +1555,7 @@ describe("Einrichtung (docs/sync-protokoll.md, 11.6 bis 11.8)", () => {
     const finished = await mock().setup.load();
     expect(finished.finished_at).not.toBeNull();
     expect(finished.password_source).toBe("app");
-    // Die Schritte von Stufe B kamen nach dem Abschluss dazu: unmarkiert; die Sicherung aus der Umgebung ist trotzdem erledigt.
+    // Die Schritte von Stufe B kamen nach dem Abschluss dazu: unmarkiert; die Sicherung aus der App ist trotzdem erledigt.
     expect(finished.steps.map((step) => [step.id, step.state, step.ready])).toEqual([
       ["https", "done", true],
       ["printer", "done", true],
@@ -1570,13 +1579,12 @@ describe("Einrichtung (docs/sync-protokoll.md, 11.6 bis 11.8)", () => {
     ]);
     expect(value(open.push.state)).toBe("not_configured");
     expect((await open.serverConfig.load()).update).toEqual({ enabled: false, repo: "beispiel/stowly", source: "default", available: true });
-    expect((await open.integrations.load()).update).toMatchObject({ configured: false, updater_ready: false, updater_command: expect.stringContaining("python -m stowly.updater") });
+    expect((await open.integrations.load()).update).toMatchObject({ configured: false, updater_ready: false, updater_command: MOCK_UPDATER_COMMAND });
 
-    const env = mock({ scenarios: ["setup-env"] });
-    expect((await env.setup.load()).password_source).toBe("env");
-    expect(await env.serverConfig.load()).toMatchObject({
-      push: { contact: "mailto:haushalt@example.org", source: "env" },
-      update: { enabled: true, repo: "beispiel/stowly", source: "env", available: false },
+    // Eingerichtet kommt alles aus der App.
+    expect(await mock().serverConfig.load()).toMatchObject({
+      push: { contact: "mailto:haushalt@example.org", source: "app" },
+      update: { enabled: true, repo: "beispiel/stowly", source: "app", available: true },
     });
 
     expect((await mock({ scenarios: ["no-https"] }).setup.load()).https).toMatchObject({ enabled: false, listening: false, port: null, ca: null, origins: [] });
@@ -1601,7 +1609,7 @@ describe("Einrichtung (docs/sync-protokoll.md, 11.6 bis 11.8)", () => {
     await core.session.login("ein langes Passwort", "Flur");
   });
 
-  it("ändert das Passwort; ein falsches bisheriges meldet nicht ab, eines aus der Umgebung lässt sich nicht ändern", async () => {
+  it("ändert das Passwort; ein falsches bisheriges meldet nicht ab", async () => {
     const core = mock();
     await expectCoreError(core.session.changePassword("falsch", "ein neues Passwort"), "invalid_password");
     expect(value(core.session.state).status).toBe("signed_in");
@@ -1611,7 +1619,6 @@ describe("Einrichtung (docs/sync-protokoll.md, 11.6 bis 11.8)", () => {
     await expectCoreError(core.session.login(MOCK_PASSWORD, "Handy"), "invalid_password");
     await core.session.login("ein neues Passwort", "Handy");
 
-    await expectCoreError(mock({ scenarios: ["setup-env"] }).session.changePassword(MOCK_PASSWORD, "ein neues Passwort"), "conflict");
     await expectCoreError(mock({ scenarios: ["offline"] }).session.changePassword(MOCK_PASSWORD, "ein neues Passwort"), "offline");
   });
 
@@ -1638,7 +1645,7 @@ describe("Einrichtung (docs/sync-protokoll.md, 11.6 bis 11.8)", () => {
     expect(await off.setup.reachesSecurely("https://192.168.1.10:8443")).toBe(false);
   });
 
-  it("setzt den Kontakt für Push: Push folgt ihm; die Umgebung geht vor", async () => {
+  it("setzt den Kontakt für Push: Push folgt ihm; ein gesetzter Kontakt und Updates lassen sich in der App ändern", async () => {
     const core = mock({ scenarios: ["setup-open"] });
     expect(value(core.push.state)).toBe("not_configured");
     await expectCoreError(core.serverConfig.update({ push_contact: "kein Kontakt" }), "invalid");
@@ -1649,9 +1656,9 @@ describe("Einrichtung (docs/sync-protokoll.md, 11.6 bis 11.8)", () => {
     await core.serverConfig.update({ push_contact: null });
     expect(value(core.push.state)).toBe("not_configured");
 
-    const env = mock({ scenarios: ["setup-env"] });
-    await expectCoreError(env.serverConfig.update({ push_contact: "haushalt@example.org" }), "conflict");
-    await expectCoreError(env.serverConfig.update({ update_enabled: false }), "conflict");
+    const finished = mock();
+    expect((await finished.serverConfig.update({ push_contact: "familie@example.org" })).push).toEqual({ contact: "mailto:familie@example.org", source: "app" });
+    expect((await finished.serverConfig.update({ update_enabled: false })).update).toEqual({ enabled: false, repo: "beispiel/stowly", source: "app", available: true });
   });
 
   it("schaltet Updates mit dem Schalter der App", async () => {
@@ -1741,17 +1748,18 @@ describe("Einrichtung (docs/sync-protokoll.md, 11.6 bis 11.8)", () => {
 // ------------------------------------------------------------------------------------------
 
 describe("Sicherung aus der App", () => {
-  it("kommt ohne Ausgangslage aus der Umgebung und ist dort gesperrt", async () => {
+  it("ist ohne Ausgangslage in der App eingerichtet und lässt sich dort ändern", async () => {
     const core = mock();
     const config = (await core.serverConfig.load()).backup;
-    expect(config).toMatchObject({ enabled: true, enabled_source: "env", recipients_source: "env", time: "03:30", time_source: "env", folder: "/backups", folder_source: "env" });
+    expect(config).toMatchObject({ enabled: true, enabled_source: "default", recipients_source: "app", time: "03:30", time_source: "default", folder: "/backups", folder_source: "mounted" });
     expect(config.recipients.map((recipient) => recipient.key)).toEqual([...MOCK_BACKUP_KEYS]);
-    await expectCoreError(core.serverConfig.update({ backup_recipients: [] }), "conflict");
-    await expectCoreError(core.serverConfig.update({ backup_time: "02:00" }), "conflict");
     const status = (await core.integrations.load()).backup;
     expect(status).toMatchObject({ configured: true, folder: "/backups", recipients: ["age1wd93…dxjq", "age1extf…tge3"] });
     expect(status.files).toHaveLength(3);
     expect(status.files[0]?.name).toBe(status.last_file);
+    // Einen Schlüssel entfernen braucht kein Passwort; Uhrzeit und Schalter gehen ebenso.
+    const changed = (await core.serverConfig.update({ backup_recipients: [MOCK_BACKUP_KEYS[0]], backup_time: "02:00", backup_enabled: false })).backup;
+    expect(changed).toMatchObject({ recipients: [{ key: MOCK_BACKUP_KEYS[0] }], time: "02:00", time_source: "app", enabled: false, enabled_source: "app" });
   });
 
   it("richtet mit backup-none in der App ein: Schlüssel, Uhrzeit, Schalter; ein geheimer Schlüssel wird abgelehnt", async () => {
@@ -1870,15 +1878,24 @@ describe("Home Assistant aus der App", () => {
     await expectCoreError(core.haConfig.update({ entity: "Einkaufsliste" }), "invalid");
   });
 
-  it("nennt die Listen sortiert, bremst zu dichte Prüfungen und sperrt eine Verbindung aus der Umgebung", async () => {
-    const core = mock({ scenarios: ["ha-env"] });
-    expect(await core.haConfig.load()).toMatchObject({ source: "env", url: MOCK_HA_URL, configured: true, sensor: { source: "env", set: true } });
+  it("nennt die Listen sortiert und bremst zu dichte Prüfungen; mit ha-problem fehlt nur die Liste", async () => {
+    const core = mock({ scenarios: ["ha-problem"] });
+    expect(await core.haConfig.load()).toMatchObject({
+      source: "app",
+      url: MOCK_HA_URL,
+      entity: null,
+      token_set: true,
+      configured: false,
+      problem: "Für Home Assistant fehlt noch die To-do-Liste.",
+      sensor: { source: "default", set: false },
+    });
     const check = await core.haConfig.check();
-    expect(check).toMatchObject({ state: "ok", entity_found: true });
+    expect(check).toMatchObject({ state: "ok", entity_found: null });
     expect(check.lists.map((list) => list.name)).toEqual(["Baumarkt", "Einkaufsliste"]);
     await expectCoreError(core.haConfig.check(), "rate_limited");
-    await expectCoreError(core.haConfig.update({ entity: "todo.baumarkt" }), "conflict");
-    await expectCoreError(core.haConfig.sensorToken(), "conflict");
+    // Mit der Liste ist es eingerichtet.
+    expect(await core.haConfig.update({ entity: "todo.baumarkt" })).toMatchObject({ configured: true, problem: null });
+    expect((await core.integrations.load()).ha).toMatchObject({ configured: true, entity: "todo.baumarkt", problem: null });
   });
 
   it("meldet mit ha-token-missing den fehlenden Token und erzeugt den Sensor-Token", async () => {
@@ -1891,6 +1908,8 @@ describe("Home Assistant aus der App", () => {
     expect(await core.haConfig.sensorToken()).toBe(token);
     await core.haConfig.deleteSensorToken();
     expect((await core.haConfig.load()).sensor.set).toBe(false);
+    // Eine neue Adresse: Dann fehlt der Token einfach noch.
+    expect(await core.haConfig.update({ url: "http://anderes.local:8123" })).toMatchObject({ configured: false, problem: "Für Home Assistant fehlt noch der Token." });
   });
 });
 

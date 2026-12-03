@@ -103,16 +103,16 @@ describe("Einrichtung", () => {
     expect(network.calls.length).toBe(before);
   });
 
-  it("sperrt den Schlüssel aus der Umgebung; geprüft wird der von dort", async () => {
+  it("ersetzt einen gespeicherten Schlüssel; ohne Felder prüft der Server den gespeicherten", async () => {
     const { core, server } = await signedIn();
-    server.aiEnvKey = KEY;
-    expect(await core.ai.load()).toMatchObject({ source: "env", key_set: true, key_set_at: null, configured: true });
-    await expectCoreError(core.ai.update({ key: KEY }), "conflict");
-    await expectCoreError(core.ai.update({ key: null }), "conflict");
-    await expectCoreError(core.ai.check({ key: KEY }), "conflict");
+    await core.ai.update({ key: KEY });
+    const other = KEY.replace("test", "neu1");
+    expect(await core.ai.update({ key: other })).toMatchObject({ source: "app", key_set: true, configured: true });
+    expect(server.aiKey).toBe(other);
     expect(await core.ai.check()).toMatchObject({ state: "ok", model: "claude-opus-5-5" });
-    // Das Modell bleibt wählbar.
-    expect(await core.ai.update({ model: "claude-sonnet-5-5" })).toMatchObject({ source: "env", model: "claude-sonnet-5-5" });
+    expect(server.aiChecks.at(-1)).toEqual({ key: false, model: "claude-opus-5-5" });
+    // Das Modell bleibt wählbar, der Schlüssel bleibt dabei.
+    expect(await core.ai.update({ model: "claude-sonnet-5-5" })).toMatchObject({ source: "app", model: "claude-sonnet-5-5", key_set: true });
   });
 
   it("meldet einen Schlüssel, der nach dem Zurückspielen fehlt", async () => {
@@ -304,7 +304,7 @@ describe("Aufträge", () => {
   it("hält eine Antwort, die nicht vom Stowly-Server stammt, für „nicht erreichbar“", async () => {
     const { core, network } = await setUp();
     network.respondWith = (call) =>
-      call.path === "/api/server-config/ai" ? new Response(JSON.stringify({ source: "env", key: KEY }), { status: 200, headers: { "content-type": "application/json" } }) : null;
+      call.path === "/api/server-config/ai" ? new Response(JSON.stringify({ source: "app", key: KEY }), { status: 200, headers: { "content-type": "application/json" } }) : null;
     await expectCoreError(core.ai.load(), "offline");
     network.respondWith = (call) => (call.path === "/api/cook/ideas" ? new Response(JSON.stringify({ id: "x", state: "running" }), { status: 202 }) : null);
     await expectCoreError(core.ai.start({}), "offline");

@@ -9,10 +9,14 @@
  * - 401, eine Ablehnung und 429 von Anthropic stehen im fertigen Auftrag, nicht als Fehler; gezählt wird
  *   nur, was Anthropic berechnet hat.
  * - Der Tageszähler übersteht einen Neustart des Servers.
+ * - Ein gespeicherter Schlüssel lässt sich ersetzen und entfernen, ohne Neustart; neben ihm prüft der
+ *   Server auch einen eingegebenen.
  * - Der Schlüssel steht nie in einer Antwort und nie in der Ausgabe des Servers, auch mit DEBUG.
  *
  * Jeder Start kommt von einem eigenen Gerät: Ein Gerät darf nur alle 30 Sekunden fragen.
  */
+import { randomBytes } from "node:crypto";
+
 import { afterEach, describe, expect, it } from "vitest";
 
 import { isOpenItem, type CookJob, type Product } from "@/contract";
@@ -248,17 +252,29 @@ describe("Vorschläge von Claude", () => {
     expect(handle.output()).not.toContain(fake.key);
   });
 
-  it("sperrt einen Schlüssel aus der Umgebung und nimmt ihn trotzdem", { timeout: 90_000 }, async () => {
+  it("ersetzt und entfernt einen gespeicherten Schlüssel ohne Neustart und prüft neben ihm einen eingegebenen", { timeout: 90_000 }, async () => {
     const fake = await anthropic();
-    const handle = await server(fake, { env: { STOWLY_ANTHROPIC_API_KEY: fake.key } });
+    const handle = await server(fake);
     const kitchen = await signedIn(handle.url, "Küche");
-    expect(await kitchen.core.ai.load()).toMatchObject({ source: "env", key_set: true, key_set_at: null, configured: true });
-    await expectCoreError(kitchen.core.ai.update({ key: null }), "conflict");
-    await expectCoreError(kitchen.core.ai.check({ key: fake.key }), "conflict");
-    expect(await kitchen.core.ai.check()).toMatchObject({ state: "ok" });
-    const zone = value(kitchen.core.data.zones)[0]?.id ?? "";
-    await stock(kitchen, zone, "Nudeln E-KI", { days: 1 });
-    expect((await ask(kitchen)).done.state).toBe("done");
+    // Ein Schlüssel in gültiger Form, den die Nachbildung nicht kennt, etwa ein widerrufener.
+    const revoked = `sk-ant-api03-e2e-${randomBytes(24).toString("hex")}`;
+    expect(await kitchen.core.ai.update({ key: fake.key })).toMatchObject({ source: "app", key_set: true, configured: true });
+
+    // Geprüft wird der eingegebene; gespeichert bleibt der bisherige.
+    expect(await kitchen.core.ai.check({ key: revoked })).toMatchObject({ state: "key_rejected" });
+    expect(await kitchen.core.ai.load()).toMatchObject({ source: "app", key_set: true, configured: true });
+
+    // Ersetzt: Die Prüfung ohne Felder nimmt gleich den neuen.
+    expect(await kitchen.core.ai.update({ key: revoked })).toMatchObject({ source: "app", key_set: true, configured: true });
+    await sleep(CHECK_GAP_MS);
+    expect(await kitchen.core.ai.check()).toMatchObject({ state: "key_rejected" });
+
+    // Entfernt: keine Vorschläge und nichts zu prüfen, bis wieder einer eingetragen ist.
+    expect(await kitchen.core.ai.update({ key: null })).toMatchObject({ source: "default", key_set: false, key_set_at: null, configured: false });
+    expect((await expectCoreError(kitchen.core.ai.start({}), "not_configured")).details).toMatchObject({ status: 503, reason: "missing" });
+    await expectCoreError(kitchen.core.ai.check(), "not_configured");
+    expect(fake.calls("/v1/messages")).toHaveLength(0);
     expect(handle.output()).not.toContain(fake.key);
+    expect(handle.output()).not.toContain(revoked);
   });
 });

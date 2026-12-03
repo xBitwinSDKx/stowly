@@ -9,7 +9,8 @@
  * - „Ohne Wirkung, nichts zu tun: “ Reste eines älteren Images, etwa STOWLY_HOST=0.0.0.0; Stowly läuft.
  * - „Unbekannt, ohne Wirkung: “ Namen, die Stowly nicht kennt, etwa ein Tippfehler; Stowly läuft.
  * - „Konfigurationsfehler: “ je Variable, mit der Stowly still anders liefe als eingestellt, eine Zeile
- *   mit der Abhilfe; der Start endet mit Exit-Code 2.
+ *   mit der Abhilfe; der Start endet mit Exit-Code 2. Dazu gehört jede Variable, deren Wert in die App
+ *   gehört (Passwort, Kontakt, Schlüssel, Home Assistant, Updates): Die Abhilfe nennt den Ort dort.
  *
  * Leere Werte zählen als nicht gesetzt. Jeder Test startet seinen eigenen Server.
  */
@@ -33,6 +34,22 @@ const UNKNOWN = "Unbekannt, ohne Wirkung: ";
 const CONFIG_ERROR = "Konfigurationsfehler: ";
 /** Das Repository der Releases; es steht fest im Server (config.UPDATE_REPO). */
 const RELEASES = "xBitwinSDKx/stowly";
+
+/**
+ * Variablen, deren Wert in die App gehört, je mit dem Ort, den die Abhilfe nennt: ein Bereich der Einstellungen
+ * (die Überschriften in web/src/features/settings) oder, für das Passwort, der Befehl im Terminal des Containers.
+ */
+const IN_THE_APP: Readonly<Record<string, string>> = {
+  STOWLY_PASSWORD: "python -m stowly --set-password",
+  STOWLY_PUSH_CONTACT: "„Einrichtung und Zugang“",
+  STOWLY_BACKUP_RECIPIENTS: "„Sicherung“",
+  STOWLY_HA_URL: "„Home Assistant und Bring!“",
+  STOWLY_HA_TOKEN: "„Home Assistant und Bring!“",
+  STOWLY_HA_TODO_ENTITY: "„Home Assistant und Bring!“",
+  STOWLY_HA_SUMMARY_TOKEN: "„Sensor-Token erzeugen“",
+  STOWLY_ANTHROPIC_API_KEY: "„KI-Vorschläge“",
+  STOWLY_UPDATE_REPO: "„Nach neuen Versionen suchen“",
+};
 
 let server: ServerHandle | null = null;
 let standIn: Server | null = null;
@@ -87,8 +104,10 @@ async function offStandIn(): Promise<string> {
 }
 
 it("startet mit Resten eines älteren Images, nennt sie ohne Wert in einer Zeile und bleibt bei seinem Ort", async () => {
-  // Wie an einem Container von 0.6.1: Werte, die das alte Image setzte, dazu leere Zeilen der alten Vorlage.
-  const handle = await startServer({ env: { STOWLY_HOST: "0.0.0.0", STOWLY_UPDATE_REPO_DEFAULT: "beispiel/stowly", STOWLY_PORT: "", STOWLY_DATA_DIR: "" } });
+  // Wie an einem Container von 0.6.1: Werte, die das alte Image setzte, dazu leere Zeilen. Die alte Vorlage
+  // hatte eine für jeden Namen, dessen Wert in die App gehört.
+  const empty = ["STOWLY_PORT", "STOWLY_DATA_DIR", "STOWLY_PASSWORD", "STOWLY_PUSH_CONTACT"];
+  const handle = await startServer({ env: { STOWLY_HOST: "0.0.0.0", STOWLY_UPDATE_REPO_DEFAULT: "beispiel/stowly", ...Object.fromEntries(empty.map((name) => [name, ""])) } });
   server = handle;
   expect((await fetch(`${handle.url}/api/health`)).status).toBe(200);
 
@@ -99,8 +118,9 @@ it("startet mit Resten eines älteren Images, nennt sie ohne Wert in einer Zeile
   expect(linesStarting(stderr, UNKNOWN)).toEqual([]);
   expect(linesStarting(stderr, CONFIG_ERROR)).toEqual([]);
   // Leer heißt nicht gesetzt: kein Wort über diese Namen, obwohl ein Wert in ihnen den Start verweigerte.
-  expect(stderr).not.toContain("STOWLY_PORT");
-  expect(stderr).not.toContain("STOWLY_DATA_DIR");
+  for (const name of empty) {
+    expect(stderr).not.toContain(name);
+  }
 
   // Ohne Wirkung: Updates kämen aus dem Repository der Releases ...
   const raw = await RawClient.login(handle.url);
@@ -134,6 +154,25 @@ it("verweigert den Start mit gestrichenen Variablen: Exit-Code 2, je eine Zeile 
   // Verweigert heißt: nichts angelegt, weder im Datenordner noch dort, wohin die Variable zeigte.
   expect(ended.dataFiles).toEqual([]);
   expect(existsSync(elsewhere)).toBe(false);
+});
+
+it("verweigert den Start mit Werten, die in die App gehören: je Name eine Zeile mit dem Ort dort, nie der Wert", async () => {
+  // Jeder Wert verweigert den Start, einen harmlosen gibt es hier nicht. Je Name einer, der nur in diesem
+  // Lauf vorkommt: Stünde er irgendwo in der Ausgabe, fiele es auf.
+  const env = Object.fromEntries(Object.keys(IN_THE_APP).map((name) => [name, randomBytes(12).toString("hex")]));
+  const ended = await startUntilExit({ env });
+  expect(ended.status, ended.output).toBe(2);
+
+  const errors = linesStarting(ended.stderr, CONFIG_ERROR);
+  expect(errors, ended.stderr).toHaveLength(Object.keys(IN_THE_APP).length);
+  for (const [name, place] of Object.entries(IN_THE_APP)) {
+    const line = errors.find((entry) => entry.startsWith(`${CONFIG_ERROR}${name} `));
+    expect(line, `${name}\n${ended.stderr}`).toContain(place);
+  }
+  for (const value of Object.values(env)) {
+    expect(ended.output).not.toContain(value);
+  }
+  expect(ended.dataFiles).toEqual([]);
 });
 
 it("nennt einen Tippfehler als unbekannt; er bleibt ohne Wirkung, und Stowly schlägt weiter nach", async () => {

@@ -1,9 +1,8 @@
 """Zeit in der Zeitzone des Servers (docs/integrationen.md, Abschnitt 2).
 
-Zeitstempel bleiben UTC (docs/sync-protokoll.md, Abschnitt 4). „Heute" und alle Uhrzeiten
-(``STOWLY_BACKUP_TIME``, ``notify_time``) gelten dagegen in ``STOWLY_TIMEZONE``, nie in der
-Zeitzone eines Geräts und nie in der Variable ``TZ`` des Containers. Die Zeitzonendaten liefert
-das Paket ``tzdata``.
+Zeitstempel bleiben UTC (docs/sync-protokoll.md, Abschnitt 4). „Heute" und alle Uhrzeiten (die
+Uhrzeit der Sicherung, ``notify_time``) gelten dagegen in ``STOWLY_TIMEZONE``, nie in der Zeitzone
+eines Geräts und nie in der des Containers. Die Zeitzonendaten liefert das Paket ``tzdata``.
 
 Sommer- und Winterzeit brauchen keinen Sonderfall, wenn man fragt, ob eine Uhrzeit *erreicht* ist:
 Fällt sie in die Lücke beim Umstellen auf Sommerzeit, ist sie mit dem Sprung erreicht; gibt es sie

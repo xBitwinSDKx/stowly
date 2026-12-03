@@ -1,7 +1,7 @@
 """Einstellungen des Servers aus der App (docs/integrationen.md, Abschnitt 12; Protokoll 11.7).
 
-Die Umgebung geht vor: Was dort steht, ist in der App nur zu sehen. Pfade, Modelle und
-Beschreibungen sind Vertrag (``docs/openapi.json``); umsetzen heißt, die Rümpfe zu füllen.
+Jeder Wert hier gehört der App. Pfade, Modelle und Beschreibungen sind Vertrag (``docs/openapi.json``);
+umsetzen heißt, die Rümpfe zu füllen.
 """
 
 import sqlite3
@@ -12,7 +12,6 @@ from fastapi import APIRouter, Request, Response
 from stowly import auth, serverconfig
 from stowly.api.auth import rate_limited
 from stowly.api.deps import CurrentDevice, Db, get_settings
-from stowly.config import Settings
 from stowly.contract import timeutil
 from stowly.contract.api import ErrorCode, ServerConfig, ServerConfigChanges
 from stowly.errors import ApiError
@@ -22,14 +21,12 @@ router = APIRouter(prefix="/server-config", tags=["server-config"])
 WRONG_PASSWORD = "Das Passwort stimmt nicht."
 
 
-def password_confirmation(
-    settings: Settings, con: sqlite3.Connection, guard: auth.LoginGuard
-) -> Callable[[str], None]:
-    """Prüft ``current_password`` wie die Anmeldung: dieselbe Bremse (401 ``invalid_password``, dann 429),
-    das Passwort aus der Umgebung geht vor. Nie im Log."""
+def password_confirmation(con: sqlite3.Connection, guard: auth.LoginGuard) -> Callable[[str], None]:
+    """Prüft ``current_password`` wie die Anmeldung: dieselbe Bremse (401 ``invalid_password``, dann 429).
+    Nie im Log."""
 
     def confirm(password: str) -> None:
-        check = auth.password_check(settings, con, password)
+        check = auth.password_check(con, password)
         if check is None:
             raise ApiError(503, ErrorCode.NOT_CONFIGURED, auth.NO_PASSWORD)
         matched, retry_after = guard.attempt(check)
@@ -55,15 +52,15 @@ def update_server_config(
 ) -> ServerConfig:
     """Ändert die vorhandenen Felder und liefert die wirksamen Werte; wirkt ohne Neustart.
 
-    409 ``conflict``, wenn ein Feld aus der Umgebung kommt oder das Image kein Repository für den
-    Schalter kennt; 422 ``invalid_request`` mit ``details.errors[].loc`` ``["body", "push_contact"]``
-    bei einem ungültigen Kontakt.
+    422 ``invalid_request`` mit ``details.errors[].loc`` ``["body", "push_contact"]`` bei einem
+    ungültigen Kontakt, an ``["body", "backup_recipients", i]`` bei einem untauglichen Schlüssel und an
+    ``["body", "current_password"]``, wenn ein neuer Schlüssel ohne Haushalts-Passwort kommt; 401
+    ``invalid_password`` bei einem falschen, danach 429 ``rate_limited`` wie bei der Anmeldung. 409
+    ``conflict``, wenn ein anderes Gerät inzwischen einen Schlüssel entfernt hat, den die Liste noch enthält.
     """
     settings = get_settings(request)
-    confirm = password_confirmation(settings, con, request.app.state.login_guard)
-    changed = serverconfig.change(
-        settings, con, body, device_id=device["id"], now=timeutil.now(), confirm=confirm
-    )
+    confirm = password_confirmation(con, request.app.state.login_guard)
+    changed = serverconfig.change(con, body, device_id=device["id"], now=timeutil.now(), confirm=confirm)
     if serverconfig.UPDATE_ENABLED in changed:
         # Die Abfrage bei GitHub liest den Schalter neu: eingeschaltet die erste nach einer Minute.
         checker = getattr(request.app.state, "updates", None)

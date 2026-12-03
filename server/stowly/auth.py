@@ -1,10 +1,11 @@
 """Anmeldung, Haushalts-Passwort und Geräte-Token (docs/sync-protokoll.md, „Anmeldung und Geräte-Token").
 
-* **Ein Haushalts-Passwort**, beliebig viele Geräte. Das Passwort kommt aus ``STOWLY_PASSWORD`` oder wird
-  beim ersten Aufruf in der App gesetzt (``POST /api/setup/password``). Die Umgebung geht vor; der Server
-  übernimmt sie beim Start als Hash (``adopt_env_password``), damit das Passwort auch gilt, wenn die
-  Variable später fehlt. Der Rückfall „stowly" des Entwicklungsmodus wird nie gespeichert.
-* **Gespeichert** wird nur ein scrypt-Hash im PHC-Format in ``meta.password_hash``, nie das Passwort.
+* **Ein Haushalts-Passwort**, beliebig viele Geräte. Das erste setzt die App (``POST /api/setup/password``),
+  ändern lässt es sich in der App (``POST /api/auth/password``) und im Terminal mit ``python -m stowly
+  --set-password`` (``set_password``), etwa wenn es vergessen ist. Der Entwicklungsmodus legt beim ersten
+  Start „stowly" an (``ensure_password``).
+* **Gespeichert** wird nur ein scrypt-Hash im PHC-Format in ``meta.password_hash``, nie das Passwort. Jede
+  Prüfung liest den Hash neu: Ein im Terminal gesetztes Passwort gilt ohne Neustart.
 * **Jedes Gerät** bekommt ein eigenes Token: 32 Zufallsbytes, URL-sicheres Base64 ohne Füllzeichen.
   Gespeichert wird nur der SHA-256 (hex); das Token selbst sieht der Server genau einmal.
 * Tokens und das Passwort erscheinen weder im Log noch im Ereignisprotokoll.
@@ -26,7 +27,6 @@ from collections import deque
 from collections.abc import Callable
 
 from stowly import db, events
-from stowly.config import Settings
 from stowly.contract import ids, timeutil
 from stowly.contract.api import PasswordSource
 
@@ -74,8 +74,8 @@ def _text_bytes(password: str) -> bytes:
 
 
 def password_matches(candidate: str, expected: str) -> bool:
-    """Vergleich mit dem Passwort aus der Umgebung, in konstanter Zeit. Über die Hashes, damit auch die
-    Länge nichts verrät."""
+    """Vergleich zweier Geheimnisse in konstanter Zeit (etwa des Sensor-Tokens, ``api/ha.py``). Über die
+    Hashes, damit auch die Länge nichts verrät."""
     return hmac.compare_digest(
         hashlib.sha256(_text_bytes(candidate)).digest(),
         hashlib.sha256(_text_bytes(expected)).digest(),
@@ -144,7 +144,7 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(digest, expected)
 
 
-# --- Woher das Passwort kommt ------------------------------------------------------------------
+# --- Das gespeicherte Passwort -----------------------------------------------------------------
 
 
 def stored_hash(con: sqlite3.Connection) -> str | None:
@@ -152,26 +152,17 @@ def stored_hash(con: sqlite3.Connection) -> str | None:
     return db.get_meta(con, PASSWORD_HASH)
 
 
-def has_password(settings: Settings, con: sqlite3.Connection) -> bool:
-    """Gibt es ein Haushalts-Passwort, aus der Umgebung oder als Hash? Sonst setzt es, wer zuerst kommt."""
-    return settings.password is not None or stored_hash(con) is not None
+def has_password(con: sqlite3.Connection) -> bool:
+    """Gibt es schon ein Haushalts-Passwort? Sonst setzt es, wer zuerst kommt."""
+    return stored_hash(con) is not None
 
 
-def password_source(settings: Settings, con: sqlite3.Connection) -> PasswordSource:
-    """``env``, wenn das Passwort aus der Umgebung kommt (auch der Rückfall des Entwicklungsmodus), sonst
-    ``app``. Auch ohne jedes Passwort ``app``: Das nächste setzt die App."""
-    return PasswordSource.ENV if settings.password is not None else PasswordSource.APP
-
-
-def password_check(settings: Settings, con: sqlite3.Connection, candidate: str) -> Callable[[], bool] | None:
+def password_check(con: sqlite3.Connection, candidate: str) -> Callable[[], bool] | None:
     """Die Prüfung eines Passworts für die Bremse; ``None``, wenn es noch keines gibt.
 
-    Die Umgebung geht vor; sonst zählt der Hash aus der Datenbank. Die Bremse ruft die Prüfung unter
-    ihrem Lock auf: So läuft höchstens ein scrypt zugleich.
+    Es zählt der Hash, wie er jetzt in der Datenbank steht. Die Bremse ruft die Prüfung unter ihrem Lock
+    auf: So läuft höchstens ein scrypt zugleich.
     """
-    if settings.password is not None:
-        expected = settings.password
-        return lambda: password_matches(candidate, expected)
     stored = stored_hash(con)
     if stored is None:
         return None
@@ -261,7 +252,7 @@ def revoke_device(con: sqlite3.Connection, device_id: str, *, by: str) -> bool:
         return True
 
 
-# --- Das Passwort setzen, ändern, übernehmen ---------------------------------------------------
+# --- Das Passwort setzen und ändern ------------------------------------------------------------
 
 
 class PasswordExists(Exception):
@@ -293,8 +284,7 @@ def _password_event(con: sqlite3.Connection, type_: str, data: dict, device_id: 
 def set_first_password(con: sqlite3.Connection, password: str, device_name: str) -> tuple[str, sqlite3.Row]:
     """Setzt das erste Haushalts-Passwort und legt im selben Zug das Gerät an; liefert ``(token, gerät)``.
 
-    ``PasswordExists``, wenn schon ein Hash gespeichert ist. Ob die Umgebung ein Passwort setzt, prüft
-    der Aufrufer.
+    ``PasswordExists``, wenn schon ein Hash gespeichert ist.
     """
     stored = hash_password(password)
     with _FIRST_PASSWORD:
@@ -327,17 +317,13 @@ def replace_password(con: sqlite3.Connection, *, old: str, new_password: str, de
     log.info("Das Haushalts-Passwort ist geändert.")
 
 
-def adopt_env_password(settings: Settings, con: sqlite3.Connection) -> bool:
-    """Beim Start: übernimmt ``STOWLY_PASSWORD`` als Hash, wenn er fehlt oder nicht passt; liefert, ob sich
-    etwas geändert hat. So gilt das Passwort weiter, wenn die Variable später fehlt, und es entsteht nie
-    wieder ein offenes Fenster für ein „erstes Passwort". Der Rückfall des Entwicklungsmodus bleibt außen vor.
+def set_password(con: sqlite3.Connection, password: str) -> None:
+    """Setzt das Haushalts-Passwort ohne das bisherige, für ``python -m stowly --set-password``.
+
+    Ersetzt einen vorhandenen Hash oder legt den ersten an. Geräte bleiben angemeldet, ihre Tokens gelten
+    weiter; die nächste Anmeldung prüft gegen den neuen Hash, auch an einem laufenden Server. Im
+    Ereignisprotokoll steht ``server.password_changed`` ohne Gerät.
     """
-    password = settings.env_password
-    if password is None:
-        return False
-    stored = stored_hash(con)
-    if stored is not None and verify_password(password, stored):
-        return False
     new = hash_password(password)
     with db.transaction(con):
         con.execute(
@@ -345,9 +331,20 @@ def adopt_env_password(settings: Settings, con: sqlite3.Connection) -> bool:
             "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
             (PASSWORD_HASH, new),
         )
-        _password_event(con, "server.password_set", {"source": PasswordSource.ENV}, None)
-    log.info("Das Passwort aus STOWLY_PASSWORD ist übernommen; es gilt auch ohne die Variable weiter.")
-    return True
+        _password_event(con, "server.password_changed", {}, None)
+
+
+def ensure_password(con: sqlite3.Connection, password: str) -> bool:
+    """Legt ``password`` als Hash an, wenn es noch keinen gibt; liefert, ob das geschah. Nur für den
+    Entwicklungsmodus (``config.DEV_PASSWORD``): Ein vorhandenes Passwort bleibt, wie es ist."""
+    if stored_hash(con) is not None:
+        return False
+    new = hash_password(password)
+    with db.transaction(con):
+        cursor = con.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO NOTHING", (PASSWORD_HASH, new)
+        )
+    return cursor.rowcount == 1
 
 
 class LoginGuard:

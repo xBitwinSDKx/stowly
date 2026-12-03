@@ -1,8 +1,8 @@
 """Automatische, verschlüsselte Sicherung in einen Ordner auf dem Server (docs/integrationen.md, Abschnitt 3).
 
 Welche Schlüssel, welche Uhrzeit, welcher Ordner und ob sie an ist, steht in ``serverconfig.backup_setup``
-(Umgebung vor App vor Vorgabe); der Zeitplan liest es bei jedem Takt, eine Änderung in der App wirkt
-also ohne Neustart. Ein Lauf, im eigenen Thread des Zeitplans oder auf Knopfdruck
+(die App, sonst die Vorgabe); der Zeitplan liest es bei jedem Takt, eine Änderung in der App wirkt also
+ohne Neustart. Ein Lauf, im eigenen Thread des Zeitplans oder auf Knopfdruck
 (``POST /api/backup/run``), beide unter demselben Lock:
 
 1. **Kopie** der Datenbank in den Arbeitsspeicher (``sqlite3.Connection.backup`` in ``:memory:``),

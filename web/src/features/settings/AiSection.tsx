@@ -52,13 +52,11 @@ interface AiFormProps {
 
 /**
  * Schlüssel, Prüfung, Modell und Tageszähler. Der Schlüssel steht in einem Passwortfeld, nie vorbefüllt;
- * gespeichert ist er nur „gesetzt", nie zu sehen. Kommt er aus der Umgebung, ist er hier gesperrt;
- * „Prüfen" und das Modell gehen trotzdem.
+ * gespeichert ist er nur „gesetzt", nie zu sehen.
  */
 function AiForm({ config, onSaved }: AiFormProps) {
   const core = useCore();
   const toast = useToast();
-  const env = config.source === "env";
   const [key, setKey] = useState("");
   const [replacing, setReplacing] = useState(false);
   const [keyError, setKeyError] = useState<string | null>(null);
@@ -68,7 +66,7 @@ function AiForm({ config, onSaved }: AiFormProps) {
   const [checking, setChecking] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [modelSaving, setModelSaving] = useState(false);
-  const keyField = !env && (!config.key_set || replacing);
+  const keyField = !config.key_set || replacing;
   const typed = keyField && key.trim() !== "";
 
   async function save(event: FormEvent) {
@@ -146,11 +144,7 @@ function AiForm({ config, onSaved }: AiFormProps) {
         >
           <span className={styles.value}>{config.configured ? "eingerichtet" : "aus"}</span>
         </ListRow>
-        {env ? (
-          <ListRow label="API-Schlüssel" hint="Kommt aus der Umgebung (STOWLY_ANTHROPIC_API_KEY) und ist nur dort änderbar." inline>
-            <span className={styles.value}>gesetzt</span>
-          </ListRow>
-        ) : keyField ? null : (
+        {keyField ? null : (
           <ListRow
             label="API-Schlüssel"
             hint={`${config.key_set_at ? `Gespeichert am ${formatTimestamp(config.key_set_at)}.` : "Gespeichert."} Er liegt nur auf dem Server und in keiner Sicherung.`}

@@ -48,12 +48,10 @@ export interface HaConnectionFormProps {
  * Die Verbindung zu Home Assistant (docs/plan-einrichtung-b.md, 3): Adresse, Token aus dem Profil
  * von HA (ein Passwortfeld, nie vorbefüllt; ein gespeicherter lässt sich ersetzen) und die
  * To-do-Liste. „Verbindung prüfen" holt die Listen von HA zur Auswahl; von Hand geht es auch.
- * Kommt die Verbindung aus der Umgebung, ist sie nur zu sehen und zu prüfen.
  */
 export function HaConnectionForm({ config, ha, onSaved, onChanged }: HaConnectionFormProps) {
   const core = useCore();
   const toast = useToast();
-  const env = config.source === "env";
   const [url, setUrl] = useState(config.url ?? "");
   const [token, setToken] = useState("");
   const [replacing, setReplacing] = useState(false);
@@ -81,7 +79,7 @@ export function HaConnectionForm({ config, ha, onSaved, onChanged }: HaConnectio
     setChecking(true);
     setError(null);
     try {
-      const input: HaCheckInput = env ? {} : { url, ...(token.trim() !== "" ? { token } : {}) };
+      const input: HaCheckInput = { url, ...(token.trim() !== "" ? { token } : {}) };
       const result = await core.haConfig.check(input);
       setCheck(result);
       if (result.lists.length > 0 && entity === "") {
@@ -146,45 +144,6 @@ export function HaConnectionForm({ config, ha, onSaved, onChanged }: HaConnectio
       {check.message}
     </Notice>
   ) : null;
-
-  if (env) {
-    return (
-      <div className={styles.push}>
-        <List>
-          <ListRow label="Adresse" inline>
-            <code className={styles.value}>{config.url ?? "–"}</code>
-          </ListRow>
-          <ListRow label="Liste" inline>
-            <code className={styles.value}>{config.entity ?? "–"}</code>
-          </ListRow>
-          <ListRow label="Token" hint={config.ca ? "Mit eigener Zertifizierungsstelle (STOWLY_HA_CA)." : undefined} inline>
-            <span className={styles.value}>{config.token_set ? "gesetzt" : "fehlt"}</span>
-          </ListRow>
-        </List>
-        <p className={styles.muted}>Kommt aus der Umgebung (STOWLY_HA_URL, STOWLY_HA_TOKEN, STOWLY_HA_TODO_ENTITY) und ist nur dort änderbar.</p>
-        <div className={styles.pushActions}>
-          <Button icon={<PlugIcon />} busy={checking} onClick={() => void runCheck()}>
-            Verbindung prüfen
-          </Button>
-        </div>
-        {error ? (
-          <Notice tone="danger" role="alert">
-            {error}
-          </Notice>
-        ) : null}
-        {checkResult}
-        {check && check.lists.length > 0 ? (
-          <ul className={styles.notes} aria-label="Listen in Home Assistant">
-            {check.lists.map((list) => (
-              <li key={list.entity_id}>
-                {listLabel(list)} · <code>{list.entity_id}</code>
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
-    );
-  }
 
   const options = [
     { value: "", label: "Bitte wählen …" },

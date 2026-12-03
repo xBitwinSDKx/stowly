@@ -14,6 +14,7 @@ export {
   MOCK_HA_URL,
   MOCK_PASSWORD,
   MOCK_SCENARIOS,
+  MOCK_UPDATER_COMMAND,
   type MockControl,
   type MockCore,
   type MockOptions,

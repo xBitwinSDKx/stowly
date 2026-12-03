@@ -1,7 +1,7 @@
 """Das erste Haushalts-Passwort und sein Hash (docs/sync-protokoll.md, Abschnitte 5 und 11.6).
 
-Ohne ``STOWLY_PASSWORD`` und ohne Hash setzt das Passwort, wer Stowly zuerst öffnet, aber nur mit einem
-``Host`` aus dem Heimnetz. Gespeichert wird nur ein scrypt-Hash.
+Ohne Hash setzt das Passwort, wer Stowly zuerst öffnet, aber nur mit einem ``Host`` aus dem Heimnetz.
+Gespeichert wird nur ein scrypt-Hash.
 """
 
 import contextlib
@@ -17,11 +17,11 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from support import Device, events_of
+from support import TEST_PASSWORD, Device, events_of, without_password
 
 from stowly import auth, db
 from stowly.app import create_app
-from stowly.config import Settings
+from stowly.config import DEV_PASSWORD, Settings
 from stowly.contract import ids, timeutil
 from stowly.contract.api import LoginResponse
 
@@ -33,8 +33,8 @@ NO_PASSWORD = (
 
 @pytest.fixture
 def bare(settings: Settings) -> Settings:
-    """Ein Server ohne STOWLY_PASSWORD und ohne Hash: offen für das erste Passwort."""
-    return dataclasses.replace(settings, password=None)
+    """Ein Server ohne Hash: offen für das erste Passwort."""
+    return without_password(settings)
 
 
 @pytest.fixture
@@ -101,24 +101,26 @@ def test_the_first_password_signs_in_like_a_login_and_only_once(fresh, bare):
     assert fresh.post("/api/auth/login", json={"password": "falsch!!", "device_name": "X"}).status_code == 401
 
 
-def test_with_stowly_password_there_is_no_first_password(client, settings):
+def test_with_a_stored_hash_there_is_no_first_password(client, settings):
     response = first(client)
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "conflict"
-    # Der Hash aus der Umgebung bleibt, wie er ist.
-    assert auth.verify_password(settings.password or "", stored(settings) or "")
+    # Der Hash bleibt, wie er ist.
+    assert auth.verify_password(TEST_PASSWORD, stored(settings) or "")
 
 
-def test_the_fallback_of_the_development_mode_counts_but_is_never_stored(bare):
-    dev = dataclasses.replace(bare, password="stowly", password_fallback=True, dev=True)
+def test_the_development_mode_closes_the_window_with_its_stored_password(bare):
+    dev = dataclasses.replace(bare, dev=True)
     with TestClient(create_app(dev)) as client:
         assert client.get("/api/health").json()["configured"] is True
         assert first(client).status_code == 409
         assert (
-            client.post("/api/auth/login", json={"password": "stowly", "device_name": "Handy"}).status_code
+            client.post(
+                "/api/auth/login", json={"password": DEV_PASSWORD, "device_name": "Handy"}
+            ).status_code
             == 200
         )
-    assert stored(dev) is None
+    assert auth.verify_password(DEV_PASSWORD, stored(dev) or "")
 
 
 @pytest.mark.parametrize(
@@ -372,7 +374,7 @@ def test_an_unusable_hash_never_matches_and_never_fails(value):
     assert auth.verify_password(PASSWORD, value) is False
 
 
-def test_a_hash_without_environment_keeps_the_server_configured(bare):
+def test_the_hash_keeps_the_server_configured_after_a_restart(bare):
     with TestClient(create_app(bare)) as client:
         first(client)
     with TestClient(create_app(bare)) as client:
@@ -383,7 +385,7 @@ def test_a_hash_without_environment_keeps_the_server_configured(bare):
 
 
 def test_an_old_backup_without_a_hash_opens_the_server_again(bare):
-    """So steht es im Risiko des Plans: Ohne Hash und ohne Variable setzt wieder, wer zuerst kommt."""
+    """So steht es im Risiko des Plans: Ohne Hash setzt wieder, wer zuerst kommt."""
     with TestClient(create_app(bare)) as client:
         first(client)
     con = db.connect(bare.database_path)

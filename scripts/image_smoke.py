@@ -1,6 +1,6 @@
 """Prüfstand für das gebaute Docker-Image von Stowly (docs/plan-0.7.md, Abschnitt 5).
 
-    python3 scripts/image_smoke.py --image stowly:kandidat --stages 1,2,3,4,5,6,7 --compose docs/dockerhub.md
+    python3 scripts/image_smoke.py --image stowly:kandidat --stages 1,2,3,4,5,6,7 --compose docker-compose.yml
 
 Das Skript startet den Kandidaten wirklich und sieht von außen nach, über die veröffentlichten Ports. In
 jeder Stufe vergleicht es die Image-ID des laufenden Containers mit der des Kandidaten, und nichts lädt das
@@ -69,7 +69,7 @@ from typing import Any, TextIO
 from urllib.parse import quote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_COMPOSE = ROOT / "docs" / "dockerhub.md"
+DEFAULT_COMPOSE = ROOT / "docker-compose.yml"
 TITLE = "Image-Test"
 
 # --- Namen ---------------------------------------------------------------------------------------
@@ -213,11 +213,11 @@ LEFTOVER_PASSES = (
 REFUSED_STARTS: tuple[tuple[str, ...], ...] = (
     ("STOWLY_PORT",),
     ("STOWLY_PORT", "STOWLY_DATA_DIR"),
+    # Was es nur noch in der App gibt: Mit diesem Namen ruhte sonst still die Sicherung.
+    ("STOWLY_BACKUP_RECIPIENTS",),
 )
-# Stufe 7: ein Image, vom Kandidaten abgeleitet, dessen Server nur an 127.0.0.1 lauscht, und ein Rest der
-# Abbruch-Liste am Container wie aus DSM, an dem der Start des Kandidaten scheitert.
+# Stufe 7: ein Image, vom Kandidaten abgeleitet, dessen Server nur an 127.0.0.1 lauscht.
 DERIVED_CMD = ("python", "-m", "stowly", "--host", "127.0.0.1")
-COUNTER_ENV = "STOWLY_DEV=1"
 # So nennt der Updater eine Version, die er nicht lesen kann (server/stowly/updater/run.py).
 UNKNOWN_VERSION = "unbekannt"
 
@@ -226,6 +226,9 @@ UNKNOWN_VERSION = "unbekannt"
 USER_AGENT = "stowly-image-test"
 DEVICE = "Image-Test"
 CONTACT = "mailto:image-test@example.org"
+# Stufe 7: ein Rest der Abbruch-Liste am Container wie aus DSM, an dem der Start des Kandidaten scheitert. Den
+# Kontakt für Web-Push las 0.6.1 noch aus der Umgebung; es startet damit, der Kandidat nicht.
+COUNTER_ENV = f"STOWLY_PUSH_CONTACT={CONTACT}"
 # Speichern prüft nur die Form; unter dieser Adresse antwortet im Container niemand.
 HA_URL = "http://127.0.0.1:8123"
 HA_ENTITY = "todo.image_test"
@@ -270,9 +273,9 @@ DEMO_WAIT_S = 60.0
 # So viel Log liest der Lauf, wenn er nach den Zeilen zur Umgebung sucht.
 START_LOG_LINES = 400
 # Alle Stufen zusammen, und danach je Stufe das Aufräumen mit eigener Frist. Zusammen mit dem Bau des Images
-# muss das in die Frist des Jobs passen (timeout-minutes in .github/workflows/tests.yml): Sonst bräche GitHub
-# den Lauf ab, bevor der Hinweis am Ende geschrieben ist. Ein Test hält das fest. Üblich sind gut zehn Minuten;
-# am längsten warten die Gegenproben, je bis der Updater aufgibt (bis zu 180 Sekunden).
+# muss das in die Frist des Jobs passen (timeout-minutes in .github/workflows/tests.yml und release.yml):
+# Sonst bräche GitHub den Lauf ab, bevor der Hinweis am Ende geschrieben ist. Ein Test hält das fest. Üblich
+# sind gut zehn Minuten; am längsten warten die Gegenproben, je bis der Updater aufgibt (bis zu 180 Sekunden).
 TOTAL_S = 25 * 60.0
 CLEANUP_S = 120.0
 
@@ -3322,10 +3325,10 @@ def way_back(run: Run, s: StageReport, released: Released, installed: Installed,
 def stage_compose_target(run: Run, s: StageReport) -> None:
     """Stufe 6: der Befehl der App für den Updater neben einem Container aus Docker Compose.
 
-    Dort aktualisiert das Skript auf dem Rechner (updater/stowly-update.sh), nicht der Updater-Container. Legt
-    jemand ihn trotzdem mit dem Befehl der App an, läuft er, meldet sich aber nicht: Es entsteht keine Datei
-    update/updater, und die App zeigt keinen „Updater bereit". Sonst böte sie ein Update an, das der Updater
-    dann verweigerte.
+    Dort aktualisiert der Betreiber von Hand (docker compose pull, dann docker compose up -d), nicht der
+    Updater-Container. Legt jemand ihn trotzdem mit dem Befehl der App an, läuft er, meldet sich aber nicht: Es
+    entsteht keine Datei update/updater, und die App zeigt keinen „Updater bereit". Sonst böte sie ein Update
+    an, das der Updater dann verweigerte.
     """
     try:
         text = read_compose(run.compose)
@@ -3445,8 +3448,9 @@ def stage_counter(run: Run, s: StageReport) -> None:
       erreicht ihn niemand, und die Probe des Images findet ihn nicht gesund. Die Probe bis 0.6.1 fände ihn
       gesund, und das Update endete mit ``done``; dass es so wäre, zeigt der Lauf vorher an einem eigenen
       Container (``demonstrate``).
-    - **STOWLY_DEV**: ein Container wie aus DSM, an dem ein Name der Abbruch-Liste steht. Er klebt am Klon,
-      der Kandidat startet damit nicht, und update/log oder das Log des neuen Containers nennt den Grund.
+    - **STOWLY_PUSH_CONTACT** (``COUNTER_ENV``): ein Container wie aus DSM, an dem ein Name der Abbruch-Liste
+      steht. Er klebt am Klon, der Kandidat startet damit nicht, und update/log oder das Log des neuen
+      Containers nennt den Grund.
 
     Eine eigene Stufe und nicht ein Teil von Stufe 5: Jede Gegenprobe wartet, bis der Updater aufgibt (bis
     zu 180 Sekunden), und braucht einen eigenen Container wie aus DSM samt Updater. So bleibt Stufe 5 der
@@ -3473,7 +3477,8 @@ def stage_counter(run: Run, s: StageReport) -> None:
         demonstrate(run, s, label, derived)
         counter_update(run, s, label, released, DERIVED_VERSION)
 
-    label = "STOWLY_DEV: "
+    name = COUNTER_ENV.split("=", 1)[0]
+    label = f"{name}: "
     reference = f"{site.repository}:{NEW_VERSION}"
     pushed = into_registry(run, run.image, reference)
     local_only = pushed.ok and untag(run, reference)
@@ -3483,8 +3488,9 @@ def stage_counter(run: Run, s: StageReport) -> None:
         expected="docker tag und push enden mit 0, und der Name fällt lokal wieder weg",
         got=run.text(pushed.text, 3) if not pushed.ok else f"lokal ließ sich {reference} nicht entfernen",
     ):
-        reason = f"{CONFIG_ERROR}{COUNTER_ENV.split('=', 1)[0]}"
-        counter_update(run, s, label, released, NEW_VERSION, extra_env=[COUNTER_ENV], reason=reason)
+        counter_update(
+            run, s, label, released, NEW_VERSION, extra_env=[COUNTER_ENV], reason=f"{CONFIG_ERROR}{name}"
+        )
 
 
 def derive(run: Run, s: StageReport, label: str) -> str | None:
@@ -3821,8 +3827,8 @@ def main(argv: list[str] | None = None) -> int:
         "--compose",
         type=Path,
         default=DEFAULT_COMPOSE,
-        help="die Compose-Datei für Stufe 2; bei einer Datei .md ihr erster yaml-Block, der mit "
-        '"services:" beginnt (Vorgabe: docs/dockerhub.md)',
+        help="die Compose-Datei für die Stufen 2 und 6; bei einer Datei .md ihr erster yaml-Block, der mit "
+        '"services:" beginnt (Vorgabe: docker-compose.yml)',
     )
     parser.add_argument(
         "--local",

@@ -62,17 +62,17 @@
  * Einrichtung (docs/sync-protokoll.md, 11.6 bis 11.8): Ohne Ausgangslage ist sie abgeschlossen,
  * Kontakt und Updates kommen aus der App. "unconfigured" beginnt ohne Haushalts-Passwort
  * (`session.createPassword`), mit leerem Bestand; "setup-open" mit offener Einrichtung (kein
- * Kontakt für Push, Updates aus, der Updater meldet sich nicht); "setup-env" mit Passwort, Kontakt
- * und Updates aus der Umgebung; "no-https" ohne eigenes HTTPS. Ob dieses Gerät der CA vertraut
+ * Kontakt für Push, Updates aus, der Updater meldet sich nicht); "no-https" ohne eigenes HTTPS.
+ * Alles davon lässt sich in der App ändern. Ob dieses Gerät der CA vertraut
  * (`setup.reachesSecurely`), sagt `stowlyMock.setSecureTrusted` (Vorgabe nein). Einen Pi koppelt
  * `stowlyMock.completePairing`, `expirePairing` lässt den Code ablaufen; mit Wartezeit (im
  * Browser) meldet sich der Pi nach einer Weile von selbst und koppelt. Den Ablauf der Zertifikate
  * gekoppelter Pi meldet `setup.load` in `paired_printers`; mit "pi-cert-expiring" läuft das des Pi
  * im Keller in gut 20 Tagen ab.
  *
- * Stufe B (docs/plan-einrichtung-b.md): Ohne Ausgangslage kommt die Sicherung aus der Umgebung
- * (Schlüssel, Uhrzeit, Ordner /backups), wie bisher; "backup-app" richtet sie in der App ein (ein
- * Schlüssel, eigener Ordner /backups), "backup-none" (und die offene Einrichtung) gar nicht.
+ * Stufe B (docs/plan-einrichtung-b.md): Ohne Ausgangslage ist die Sicherung in der App eingerichtet
+ * (zwei Schlüssel, Uhrzeit nach Vorgabe, eigener Ordner /backups); "backup-app" mit nur einem
+ * Schlüssel, "backup-none" (und die offene Einrichtung) gar nicht.
  * „Jetzt sichern" legt eine Datei in den nachgespielten Ordner (höchstens eine je Minute nach der Uhr
  * der Attrappe), `backup.file` liefert ein paar Bytes. Zurückspielen nimmt Dateien von age, gzip
  * und SQLite (an den ersten Bytes erkannt) und prüft den geheimen Schlüssel wirklich: Es passt der
@@ -80,7 +80,7 @@
  * "restore-preview" gilt jede Datei als Sicherung und jeder gültige geheime Schlüssel passt, und
  * eine Sicherung wurde schon vor zwei Tagen zurückgespielt („Rückgängig" geht noch). Der Neustart
  * dauert ein paar Augenblicke; beim ersten Start („unconfigured") meldet das Anwenden danach an und
- * bringt die Beispieldaten. Home Assistant: "ha-env" kommt ganz aus der Umgebung (nur zu sehen),
+ * bringt die Beispieldaten. Home Assistant: "ha-problem" ist nur halb eingerichtet (ohne Liste),
  * "ha-token-missing" ist in der App eingerichtet, aber ohne Token (nach einem Zurückspielen); die
  * übrigen "ha-…" sind in der App eingerichtet. „Verbindung prüfen" findet zwei Listen; nach dem
  * Speichern ist der Abgleich erst "pending", dann "ok".
@@ -259,7 +259,7 @@ import { computeStats } from "./stats";
  * - "insecure":    Aufruf über http://<LAN-IP>: kein Scannen, kein Offline-Betrieb
  * - "ios":         iPhone im Browser, nicht installiert: Anleitung statt Aufforderung
  * - "installable": der Browser bietet die Installation an
- * - "no-lookup":   der Server schlägt keine Barcodes nach (STOWLY_OFF_ENABLED=0)
+ * - "no-lookup":   der Server schlägt keine Barcodes nach (Open Food Facts am Server ausgeschaltet)
  * - "large":       großer Bestand: gut 2000 Packungen in gut 300 Produkten
  * - "at-pi":       dieses Gerät ist im WLAN des Pi: Der direkte Drucker ist erreichbar.
  *                  Zusammen mit "offline" ist das die Lage im Keller.
@@ -269,24 +269,22 @@ import { computeStats } from "./stats";
  * - "push-rate-limited": Push ist an, und eben ging eine Testnachricht hinaus: Die nächste
  *                  scheitert mit "rate_limited" (`details.retry_after_s` 7), danach geht es wieder.
  * - "backup-warning": die letzte gelungene Sicherung liegt drei Tage zurück, seither scheitert sie
- * - "backup-problem": die Schlüssel kommen aus der App, der Ordner aus der Umgebung (STOWLY_BACKUP_DIR), und er ist nicht beschreibbar
+ * - "backup-problem": ein Schlüssel aus der App; der eigene Ordner /backups ist nicht beschreibbar
  * - "ha-ok":       Home Assistant eingerichtet, der letzte Abgleich gelang eben (mit Sensor)
  * - "ha-pending":  eingerichtet, seit dem Start des Servers noch kein Abgleich
  * - "ha-unreachable", "ha-unauthorized": eingerichtet, der letzte Abgleich scheiterte so
- * - "ha-problem":  Home Assistant ist nur halb eingerichtet (STOWLY_HA_TOKEN fehlt)
+ * - "ha-problem":  Home Assistant ist nur halb eingerichtet (Adresse und Token, aber keine Liste)
  * - "stats-empty": die Statistik ist leer (es zählt nur, was nach dem Start entnommen wird)
  * - "release-new": auf GitHub gibt es eine neue Version des Servers mit Änderungen; der Updater
  *                  auf dem Rechner ist bereit (nicht zu verwechseln mit "update": neue App im Browser)
  * - "release-no-updater": ebenso, aber der Updater auf dem Rechner meldet sich nicht
- * - "release-off": Updates über GitHub sind aus (weder STOWLY_UPDATE_REPO noch der Schalter der App)
+ * - "release-off": Updates über GitHub sind aus (der Schalter der App ist aus)
  * - "unconfigured": der Server hat noch kein Haushalts-Passwort; leerer Bestand (erster Aufruf)
  * - "setup-open":  die Einrichtung ist offen: kein Kontakt für Push, Updates aus, Updater nicht bereit
- * - "setup-env":   Passwort, Kontakt für Push und Updates kommen aus der Umgebung
- * - "no-https":    Stowly hat keinen eigenen HTTPS-Listener (STOWLY_HTTPS_PORT fehlt)
+ * - "no-https":    Stowly hat keinen eigenen HTTPS-Listener
  * - "pi-cert-expiring": Der Pi im Keller ist gekoppelt, sein Zertifikat läuft in gut 20 Tagen ab
  * - "backup-none": keine Sicherung eingerichtet: kein Schlüssel, Ablage im Datenordner (/data/backups)
  * - "backup-app":  Sicherung in der App eingerichtet: ein Schlüssel, eigener Ordner /backups
- * - "ha-env":      Home Assistant kommt ganz aus der Umgebung (in der App nur zu sehen), mit Sensor
  * - "ha-token-missing": Home Assistant in der App eingerichtet, aber der Token fehlt (nach einem Zurückspielen)
  * - "restore-preview": jede Datei gilt als Sicherung, jeder gültige geheime Schlüssel passt; vor zwei
  *                  Tagen wurde schon einmal zurückgespielt („Rückgängig" geht noch)
@@ -300,7 +298,6 @@ import { computeStats } from "./stats";
  * - "lookup-refresh": „Online abfragen" findet jeden Barcode, mit Angaben, die vom Produkt abweichen,
  *                  und einem Bild; derselbe Barcode in der Minute danach kommt gebremst (`throttled`)
  * - "ai-ready":    Vorschläge von Claude sind eingerichtet (Schlüssel aus der App); heute schon 3 von 20 Anfragen
- * - "ai-env":      der Schlüssel kommt aus der Umgebung (STOWLY_ANTHROPIC_API_KEY) und ist in der App gesperrt
  * - "ai-key-missing": der Schlüssel war eingetragen, fehlt aber nach einem Zurückspielen (steht in keiner Sicherung)
  * - "ai-refused":  eingerichtet; Claude lehnt jede Anfrage ab (der Auftrag scheitert mit `refused`)
  * - "ai-busy":     eingerichtet; Anthropic bremst (der Auftrag scheitert mit `busy`, später noch einmal)
@@ -342,12 +339,10 @@ export type MockScenario =
   | "release-off"
   | "unconfigured"
   | "setup-open"
-  | "setup-env"
   | "no-https"
   | "pi-cert-expiring"
   | "backup-none"
   | "backup-app"
-  | "ha-env"
   | "ha-token-missing"
   | "restore-preview"
   | "labels-custom"
@@ -356,7 +351,6 @@ export type MockScenario =
   | "pi-outdated"
   | "lookup-refresh"
   | "ai-ready"
-  | "ai-env"
   | "ai-key-missing"
   | "ai-refused"
   | "ai-busy"
@@ -398,12 +392,10 @@ export const MOCK_SCENARIOS: readonly MockScenario[] = [
   "release-off",
   "unconfigured",
   "setup-open",
-  "setup-env",
   "no-https",
   "pi-cert-expiring",
   "backup-none",
   "backup-app",
-  "ha-env",
   "ha-token-missing",
   "restore-preview",
   "labels-custom",
@@ -412,7 +404,6 @@ export const MOCK_SCENARIOS: readonly MockScenario[] = [
   "pi-outdated",
   "lookup-refresh",
   "ai-ready",
-  "ai-env",
   "ai-key-missing",
   "ai-refused",
   "ai-busy",
@@ -430,7 +421,7 @@ export const MOCK_PASSWORD = "stowly";
 
 /**
  * Die öffentlichen Schlüssel der Sicherung in den Beispielen (aus docs/vectors.json, `age_keys`):
- * zwei aus der Umgebung, der erste auch in der App ("backup-app").
+ * ohne Ausgangslage beide in der App, mit "backup-app" und "backup-problem" nur der erste.
  */
 export const MOCK_BACKUP_KEYS = [
   "age1wd93f5pmu4q002srqcx02vjwhex9ka0drhg73kaawz9nnp4rcetqpndxjq",
@@ -509,11 +500,10 @@ const HA_SCENARIOS: readonly [MockScenario, HaSetup][] = [
   ["ha-unreachable", "unreachable"],
   ["ha-unauthorized", "unauthorized"],
   ["ha-problem", "problem"],
-  ["ha-env", "ok"],
   ["ha-token-missing", "problem"],
 ];
 
-/** Die To-do-Liste in Home Assistant, mit der Bring! verbunden ist (STOWLY_HA_TODO_ENTITY). */
+/** Die To-do-Liste in Home Assistant, mit der Bring! verbunden ist. */
 const HA_ENTITY = "todo.einkaufsliste";
 
 /** Der Fehler des letzten Abgleichs je Zustand, wie ihn der Server nennt (docs/integrationen.md, 5.6). */
@@ -531,7 +521,7 @@ const BRING_DELAY_MS = HA_MIRROR_DELAY_S * 1000;
 /** Die Version des Servers der Attrappe (`sync.status.server_version`, `UpdateStatus.current`). */
 const MOCK_SERVER_VERSION = "0.1.0";
 
-/** Das Repository der Releases in den Beispielen (STOWLY_UPDATE_REPO). */
+/** Das Repository der Releases in den Beispielen; der Server hat seines fest eingebaut (`UpdateConfig.repo`). */
 const UPDATE_REPO = "beispiel/stowly";
 
 /** Wie Updates eingerichtet sind: aktuell, eine neue Version (mit oder ohne Updater), oder gar nicht. */
@@ -564,9 +554,20 @@ const NEW_RELEASE = {
 const UPDATE_NOT_CONFIGURED = "Updates sind auf diesem Server aus. Einschalten unter Einstellungen → Aktualisierung.";
 const UPDATER_SILENT = "Der Updater auf dem Rechner meldet sich nicht (docs/betrieb.md, Abschnitt 9).";
 
-/** Der Befehl, der den Updater-Container anlegt, wie ihn der Server zusammensetzt (docs/integrationen.md, 10.7). */
+/** Die ID des Containers, in dem der Server der Attrappe läuft. */
+const MOCK_CONTAINER_ID = "9c1e5b7d2a4f6e8c0b3d5f7a9c1e3b5d7f9a1c3e5b7d9f1a3c5e7b9d1f3a5c7e";
+
+/**
+ * Der Befehl, der den Updater-Container anlegt, wie ihn der Server zusammensetzt
+ * (docs/integrationen.md, 10.7): erst das Image des laufenden Containers erfragen, dann den
+ * Updater daraus neu anlegen.
+ */
 export const MOCK_UPDATER_COMMAND =
-  "/usr/local/bin/docker rm -f stowly-updater; /usr/local/bin/docker run -d --name stowly-updater --restart unless-stopped --user 0:0 --network none --read-only --tmpfs /tmp --no-healthcheck -v /var/run/docker.sock:/var/run/docker.sock --volumes-from 9c1e5b7d2a4f6e8c0b3d5f7a9c1e3b5d7f9a1c3e5b7d9f1a3c5e7b9d1f3a5c7e docker.io/beispiel/stowly:0.1.0 python -m stowly.updater";
+  `img=$(/usr/local/bin/docker inspect --format '{{.Image}}' ${MOCK_CONTAINER_ID}) && ` +
+  "{ /usr/local/bin/docker rm -f stowly-updater; " +
+  "/usr/local/bin/docker run -d --name stowly-updater --restart unless-stopped --user 0:0 --network none --read-only " +
+  "--tmpfs /tmp --no-healthcheck -v /var/run/docker.sock:/var/run/docker.sock " +
+  `--volumes-from ${MOCK_CONTAINER_ID} "$img" python -m stowly.updater; }`;
 
 /**
  * Der Zustand der Updates in einer Ausgangslage (docs/integrationen.md, 10.4). Die Zeitpunkte
@@ -686,7 +687,7 @@ function templatesOf(design: LabelDesign, isDefault: boolean): LabelTemplatesInf
 const PUSH_TEST_RESULTS: Record<PushTestStatus, PushTestResult> = {
   sent: { status: "sent", http_status: 201, message: "Der Push-Dienst hat die Nachricht angenommen." },
   gone: { status: "gone", http_status: 410, message: "Der Push-Dienst kennt das Abo nicht mehr; der Server hat es gelöscht." },
-  rejected: { status: "rejected", http_status: 403, message: "Der Push-Dienst lehnt ab (403). Stimmt STOWLY_PUSH_CONTACT?" },
+  rejected: { status: "rejected", http_status: 403, message: "Der Push-Dienst lehnt ab (403). Stimmt der Kontakt für die Push-Dienste?" },
   failed: { status: "failed", http_status: 503, message: "Der Push-Dienst ist gerade nicht erreichbar (503). Später noch einmal versuchen." },
 };
 
@@ -915,12 +916,10 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   let lastUpdateCheck: number | null = null;
 
   // Einrichtung und Einstellungen des Servers (siehe Kopf der Datei).
-  const fromEnv = scenarios.has("setup-env");
   let householdPassword = MOCK_PASSWORD;
   let pushContact: string | null = pushState.get() === "not_configured" ? null : "mailto:haushalt@example.org";
-  let pushContactSource: ConfigSource = fromEnv ? "env" : pushContact === null ? "default" : "app";
-  /** Wie die Updates eingeschaltet sind: aus der Umgebung, mit dem Schalter der App, oder nie geschaltet. */
-  let updateSource: ConfigSource = fromEnv ? "env" : updates.configured ? "app" : "default";
+  /** Wie die Updates eingeschaltet sind: mit dem Schalter der App, oder nie geschaltet. */
+  let updateSource: ConfigSource = updates.configured ? "app" : "default";
   const setupSince = new Date(clock().getTime() - 3 * 86_400_000).toISOString();
   // Die Schritte von Stufe B kamen nach dem Abschluss dazu: In einem eingerichteten Haushalt sind sie unmarkiert.
   const setupSteps = new Map<SetupStepId, { state: SetupStepState; changed_at: string | null }>(
@@ -964,14 +963,15 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   /** Wann ein Barcode zuletzt neu gefragt wurde (Uhr der Attrappe), und was dabei herauskam. */
   const refreshed = new Map<string, { at: number; result: LookupResult }>();
 
-  // Stufe B: Sicherung (siehe Kopf der Datei). Was aus der Umgebung kommt, steht fest.
-  const backupSetup: "env" | "app" | "none" = scenarios.has("backup-none") || setupOpen ? "none" : scenarios.has("backup-app") || scenarios.has("backup-problem") ? "app" : "env";
-  /** Mit "backup-problem" steht der Ordner in der Umgebung (STOWLY_BACKUP_DIR) und ist nicht beschreibbar. */
-  const backupDirFromEnv = backupSetup === "env" || scenarios.has("backup-problem");
-  const backupFromEnv = backupSetup === "env";
+  // Stufe B: Sicherung (siehe Kopf der Datei), in der App eingerichtet oder gar nicht.
+  const backupNone = scenarios.has("backup-none") || setupOpen;
+  const backupOneKey = scenarios.has("backup-app") || scenarios.has("backup-problem");
   let backupSwitch: boolean | null = null;
   let backupTimeApp: string | null = null;
-  let backupRecipientsApp: { key: string; added_at: string }[] = backupSetup === "app" ? [{ key: MOCK_BACKUP_KEYS[0], added_at: setupSince }] : [];
+  let backupRecipientsApp: { key: string; added_at: string }[] = MOCK_BACKUP_KEYS.slice(0, backupNone ? 0 : backupOneKey ? 1 : 2).map((key) => ({
+    key,
+    added_at: setupSince,
+  }));
   const backupFolderProblem = scenarios.has("backup-problem") ? "Der Ordner für Sicherungen ist nicht beschreibbar (Benutzer 10001)." : null;
   /** Mit „Jetzt sichern" angelegte Sicherungen (neueste zuerst); die täglichen rechnet `integrationStatus` dazu. */
   let backupRuns: BackupFile[] = [];
@@ -989,18 +989,22 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   const restoreUploads = new Map<string, RestoreUpload>();
   const restoreCandidates = new Map<string, RestorePreview>();
 
-  // Stufe B: Home Assistant aus der App. Ohne Ausgangslage nicht eingerichtet; die Zustände "ha-…" sind in der App eingerichtet.
-  const haFromEnv = scenarios.has("ha-env") || scenarios.has("ha-problem");
+  // Stufe B: Home Assistant aus der App. Ohne Ausgangslage nicht eingerichtet; die Zustände "ha-…" sind in der App
+  // eingerichtet, "ha-problem" ohne Liste und "ha-token-missing" ohne Token, beide ohne Sensor.
+  const haHalf = scenarios.has("ha-problem") || scenarios.has("ha-token-missing");
   let haApp: { url: string | null; entity: string | null; token: boolean; token_set_at: string | null } =
-    haFromEnv || initialHa === "off"
+    initialHa === "off"
       ? { url: null, entity: null, token: false, token_set_at: null }
-      : { url: MOCK_HA_URL, entity: HA_ENTITY, token: !scenarios.has("ha-token-missing"), token_set_at: scenarios.has("ha-token-missing") ? null : setupSince };
-  let haSensorApp: { token: string; set_at: string } | null = initialHa !== "off" && !haFromEnv && !scenarios.has("ha-token-missing") ? { token: randomHex(32), set_at: setupSince } : null;
+      : scenarios.has("ha-token-missing")
+        ? { url: MOCK_HA_URL, entity: HA_ENTITY, token: false, token_set_at: null }
+        : { url: MOCK_HA_URL, entity: scenarios.has("ha-problem") ? null : HA_ENTITY, token: true, token_set_at: setupSince };
+  let haSensorApp: { token: string; set_at: string } | null = initialHa !== "off" && !haHalf ? { token: randomHex(32), set_at: setupSince } : null;
+  /** Der Token war eingetragen, fehlt aber nach einem Zurückspielen; ein neuer Token oder eine neue Adresse räumt das ab. */
+  let haTokenLost = scenarios.has("ha-token-missing");
   /** Zeitpunkt der letzten Prüfung bei HA in Millisekunden (Uhr der Attrappe) oder null. */
   let lastHaCheck: number | null = null;
 
   // Seit 0.6.0: Vorschläge von Claude (siehe Kopf der Datei). Ohne Ausgangslage kein Schlüssel.
-  const aiFromEnv = scenarios.has("ai-env");
   const aiConfigured = ["ai-ready", "ai-refused", "ai-busy", "ai-limit", "ai-slow"].some((name) => scenarios.has(name as MockScenario));
   /** Wann der Schlüssel in der App eingetragen wurde; null = keiner aus der App. */
   let aiKeySetAt: string | null = aiConfigured ? setupSince : null;
@@ -1654,12 +1658,12 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       return off;
     }
     if (setup === "problem") {
-      // Adresse und Liste stehen fest, der Token fehlt: in der .env (5.1) oder nach einem Zurückspielen in der App.
-      return { ...off, problem: haFromEnv ? "STOWLY_HA_TOKEN fehlt." : HA_TOKEN_MISSING, entity: haApp.entity ?? HA_ENTITY, sensor: haSensorApp !== null };
+      // Nur halb eingerichtet: Der Abgleich ist aus, `problem` sagt, was fehlt.
+      const config = haConfigNow();
+      return { ...off, problem: config.problem, entity: config.entity, sensor: config.sensor.set };
     }
     const at = (msAgo: number) => new Date(nowMs - msAgo).toISOString();
-    const entity = haFromEnv ? HA_ENTITY : (haApp.entity ?? HA_ENTITY);
-    const configured: HaStatus = { ...off, configured: true, entity, state: setup, linked: linkedItems(nowMs), sensor: haFromEnv || haSensorApp !== null };
+    const configured: HaStatus = { ...off, configured: true, entity: haApp.entity ?? HA_ENTITY, state: setup, linked: linkedItems(nowMs), sensor: haSensorApp !== null };
     if (setup === "pending") {
       return configured;
     }
@@ -1702,7 +1706,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     // letzte vor drei Tagen), davor die auf Knopfdruck.
     const config = backupConfig();
     const effective = config.enabled && config.recipients.length > 0 && config.folder_problem === null;
-    const daily = backupSetup === "none" || config.folder_problem !== null ? [] : (scenarios.has("backup-warning") ? [3, 4, 5] : [0, 1, 2]).map((days) => pastRun(days));
+    const daily = backupNone || config.folder_problem !== null ? [] : (scenarios.has("backup-warning") ? [3, 4, 5] : [0, 1, 2]).map((days) => pastRun(days));
     const files: BackupFile[] = [...backupRuns, ...daily.map((ms, index) => ({ name: fileOf(ms), size: 51_874 - index * 1_211, created_at: iso(ms) }))].slice(
       0,
       LIMITS.backup_files_listed,
@@ -1808,7 +1812,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       .map(([printerId, pi]) => ({ printer_id: printerId, ...pi }))
       .sort((a, b) => a.not_after.localeCompare(b.not_after));
     return {
-      password_source: fromEnv ? "env" : "app",
+      password_source: "app",
       steps: [...setupSteps].map(([id, step]) => ({ id, state: step.state, ready: ready[id], changed_at: step.changed_at })),
       finished_at: setupFinishedAt,
       paired_printers: paired,
@@ -1831,42 +1835,41 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   /** Die Einstellungen des Servers (Protokoll 11.7) mit ihrer Quelle. */
   function currentServerConfig(): ServerConfig {
     return {
-      push: { contact: pushContact, source: pushContactSource },
-      update: { enabled: updates.configured, repo: UPDATE_REPO, source: updateSource, available: !fromEnv },
+      push: { contact: pushContact, source: pushContact === null ? "default" : "app" },
+      update: { enabled: updates.configured, repo: UPDATE_REPO, source: updateSource, available: true },
       backup: backupConfig(),
     };
   }
 
-  /** `ServerConfig.backup` der Attrappe (docs/plan-einrichtung-b.md, 1): Umgebung vor App vor Vorgabe. */
+  /** `ServerConfig.backup` der Attrappe (docs/plan-einrichtung-b.md, 1): App vor Vorgabe. */
   function backupConfig(): BackupConfig {
     const short = (key: string) => `${key.slice(0, 8)}…${key.slice(-4)}`;
     return {
-      enabled: backupFromEnv || (backupSwitch ?? true),
-      enabled_source: backupFromEnv ? "env" : backupSwitch === null ? "default" : "app",
-      recipients: backupFromEnv
-        ? MOCK_BACKUP_KEYS.map((key) => ({ key, short: short(key), added_at: null }))
-        : backupRecipientsApp.map(({ key, added_at }) => ({ key, short: short(key), added_at })),
-      recipients_source: backupFromEnv ? "env" : backupRecipientsApp.length > 0 ? "app" : "default",
-      time: backupFromEnv ? "03:30" : (backupTimeApp ?? "03:30"),
-      time_source: backupFromEnv ? "env" : backupTimeApp === null ? "default" : "app",
-      folder: backupSetup === "none" ? "/data/backups" : "/backups",
-      folder_source: backupDirFromEnv ? "env" : backupSetup === "app" ? "mounted" : "data",
+      enabled: backupSwitch ?? true,
+      enabled_source: backupSwitch === null ? "default" : "app",
+      recipients: backupRecipientsApp.map(({ key, added_at }) => ({ key, short: short(key), added_at })),
+      recipients_source: backupRecipientsApp.length > 0 ? "app" : "default",
+      time: backupTimeApp ?? "03:30",
+      time_source: backupTimeApp === null ? "default" : "app",
+      // Ohne eigenen Ordner liegen die Sicherungen im Datenordner.
+      folder: backupNone ? "/data/backups" : "/backups",
+      folder_source: backupNone ? "data" : "mounted",
       folder_problem: backupFolderProblem,
       folder_hint: null,
     };
   }
 
-  /** `HaConfig` der Attrappe: Umgebung ("ha-env", "ha-problem") oder App; nie ein Token. */
+  /** `HaConfig` der Attrappe, aus der App; nie ein Token. Was fehlt, sagt sie wie der Server. */
   function haConfigNow(): HaConfig {
-    const sensor = haFromEnv
-      ? { source: "env" as const, set: true, set_at: null }
-      : { source: haSensorApp ? ("app" as const) : ("default" as const), set: haSensorApp !== null, set_at: haSensorApp?.set_at ?? null };
-    if (haFromEnv) {
-      const tokenSet = !scenarios.has("ha-problem");
-      return { source: "env", url: MOCK_HA_URL, entity: HA_ENTITY, token_set: tokenSet, token_set_at: null, ca: false, configured: tokenSet, problem: tokenSet ? null : "STOWLY_HA_TOKEN fehlt.", sensor };
-    }
     const any = haApp.url !== null || haApp.entity !== null || haApp.token;
     const configured = haApp.url !== null && haApp.entity !== null && haApp.token;
+    // Ein Token, der nach einem Zurückspielen fehlt, hat seinen eigenen Satz.
+    const lost = haTokenLost && haApp.url !== null && !haApp.token;
+    const missing = [haApp.url === null && "die Adresse", !haApp.token && !lost && "der Token", haApp.entity === null && "die To-do-Liste"].filter((part) => part !== false);
+    const notes = [
+      missing.length === 0 ? "" : missing.length === 1 ? `Für Home Assistant fehlt noch ${missing[0]}.` : `Für Home Assistant fehlen noch ${missing.slice(0, -1).join(", ")} und ${missing[missing.length - 1]}.`,
+      lost ? HA_TOKEN_MISSING : "",
+    ];
     return {
       source: any ? "app" : "default",
       url: haApp.url,
@@ -1875,8 +1878,8 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       token_set_at: haApp.token_set_at,
       ca: false,
       configured,
-      problem: any && !configured ? (haApp.url === null ? "Für Home Assistant fehlen noch die Adresse und der Token." : haApp.token ? "Es ist noch keine Liste gewählt." : HA_TOKEN_MISSING) : null,
-      sensor,
+      problem: any && !configured ? notes.filter((note) => note !== "").join(" ") : null,
+      sensor: { source: haSensorApp ? "app" : "default", set: haSensorApp !== null, set_at: haSensorApp?.set_at ?? null },
     };
   }
 
@@ -1975,15 +1978,14 @@ export function createMockCore(options: MockOptions = {}): MockCore {
 
   const aiModelNow = (): AiModel => aiModel ?? "claude-opus-5-5";
 
-  /** `AiConfig` der Attrappe: Umgebung ("ai-env") oder App; nie der Schlüssel. */
+  /** `AiConfig` der Attrappe, aus der App; nie der Schlüssel. */
   function aiConfigNow(): AiConfig {
-    const fromApp = aiKeySetAt !== null;
-    const configured = aiFromEnv || fromApp;
+    const configured = aiKeySetAt !== null;
     return {
       // Wie der Server: Ein Schlüssel, der nach dem Zurückspielen fehlt, kam aus der App.
-      source: aiFromEnv ? "env" : fromApp || aiKeyLost ? "app" : "default",
+      source: configured || aiKeyLost ? "app" : "default",
       key_set: configured,
-      key_set_at: aiFromEnv ? null : aiKeySetAt,
+      key_set_at: aiKeySetAt,
       model: aiModelNow(),
       model_source: aiModel === null ? "default" : "app",
       configured,
@@ -2065,9 +2067,6 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         checkNewPassword(next);
         await wait(0.5);
         requireOnline();
-        if (fromEnv) {
-          throw new CoreError("conflict", "Das Passwort kommt aus der Umgebung (STOWLY_PASSWORD) und lässt sich nur dort ändern.");
-        }
         if (current !== householdPassword) {
           throw new CoreError("invalid_password", "Das bisherige Passwort stimmt nicht.");
         }
@@ -3134,9 +3133,6 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         await wait(0.5);
         requireOnline();
         requireSignedIn();
-        if (haFromEnv) {
-          throw new CoreError("conflict", "Die Verbindung zu Home Assistant steht in der Umgebung (STOWLY_HA_URL, STOWLY_HA_TOKEN, STOWLY_HA_TODO_ENTITY) und lässt sich nur dort ändern.");
-        }
         const url = typeof changes.url === "string" ? changes.url.trim().replace(/\/$/, "") : changes.url;
         if (typeof url === "string" && (url.length > LIMITS.ha_url || !/^https?:\/\/[^\s/?#@]+$/i.test(url))) {
           throw new CoreError("invalid", "Die Adresse beginnt mit http:// oder https://, etwa http://192.168.1.20:8123, ohne Pfad und ohne Benutzer.");
@@ -3152,6 +3148,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         const next = { ...haApp };
         if (url !== undefined && url !== next.url) {
           next.url = url;
+          haTokenLost = false;
           if (token === undefined) {
             // Ein Token gilt nur für die Adresse, für die er eingetragen wurde.
             next.token = false;
@@ -3164,6 +3161,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         if (token !== undefined) {
           next.token = token !== null;
           next.token_set_at = token === null ? null : stamp();
+          haTokenLost = false;
         }
         const listChanged = next.entity !== haApp.entity;
         haApp = next;
@@ -3188,10 +3186,6 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         await wait(1.5);
         requireOnline();
         requireSignedIn();
-        const fields = input !== undefined && (input.url !== undefined || input.token !== undefined);
-        if (haFromEnv && fields) {
-          throw new CoreError("conflict", "Die Verbindung kommt aus der Umgebung; geprüft wird die von dort.");
-        }
         const nowMs = clock().getTime();
         if (lastHaCheck !== null && nowMs - lastHaCheck < 3_000) {
           throw new CoreError("rate_limited", "Bitte kurz warten, dann noch einmal prüfen.", { retry_after_s: Math.max(1, Math.ceil((lastHaCheck + 3_000 - nowMs) / 1000)) });
@@ -3221,9 +3215,6 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         await wait(0.5);
         requireOnline();
         requireSignedIn();
-        if (haFromEnv) {
-          throw new CoreError("conflict", "Der Sensor-Token kommt aus der Umgebung (STOWLY_HA_SUMMARY_TOKEN).");
-        }
         if (!haSensorApp) {
           throw new CoreError("not_found", "Es gibt noch keinen Sensor-Token aus der App; bitte einen erzeugen.");
         }
@@ -3233,9 +3224,6 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         await wait(0.5);
         requireOnline();
         requireSignedIn();
-        if (haFromEnv) {
-          throw new CoreError("conflict", "Der Sensor-Token kommt aus der Umgebung (STOWLY_HA_SUMMARY_TOKEN).");
-        }
         haSensorApp = { token: randomHex(32), set_at: stamp() };
         return haSensorApp.token;
       },
@@ -3243,9 +3231,6 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         await wait(0.5);
         requireOnline();
         requireSignedIn();
-        if (haFromEnv) {
-          throw new CoreError("conflict", "Der Sensor-Token kommt aus der Umgebung (STOWLY_HA_SUMMARY_TOKEN).");
-        }
         haSensorApp = null;
       },
     },
@@ -3570,19 +3555,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         const contact = typeof changes.push_contact === "string" ? checkPushContact(changes.push_contact) : changes.push_contact;
         await wait(0.5);
         requireOnline();
-        if (contact !== undefined && pushContactSource === "env") {
-          throw new CoreError("conflict", "Der Kontakt kommt aus der Umgebung (STOWLY_PUSH_CONTACT).");
-        }
-        if (changes.update_enabled !== undefined && updateSource === "env") {
-          throw new CoreError("conflict", "Updates sind über STOWLY_UPDATE_REPO fest eingeschaltet.");
-        }
         // Die Sicherung (Stufe B): erst alles prüfen, dann ändern.
-        if ((changes.backup_enabled !== undefined || changes.backup_recipients !== undefined) && backupFromEnv) {
-          throw new CoreError("conflict", "Die Schlüssel der Sicherung kommen aus der Umgebung (STOWLY_BACKUP_RECIPIENTS).");
-        }
-        if (changes.backup_time !== undefined && backupFromEnv) {
-          throw new CoreError("conflict", "Die Uhrzeit der Sicherung kommt aus der Umgebung (STOWLY_BACKUP_TIME).");
-        }
         if (typeof changes.backup_time === "string" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(changes.backup_time)) {
           throw new CoreError("invalid", "Die Uhrzeit braucht die Form HH:MM, etwa 03:30.");
         }
@@ -3627,7 +3600,6 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         }
         if (contact !== undefined) {
           pushContact = contact;
-          pushContactSource = contact === null ? "default" : "app";
           // Wie `push.serverChanged()` im Kern: Der Zustand folgt dem Kontakt.
           const current = pushState.get();
           if (contact === null && (current === "off" || current === "on" || current === "denied")) {
@@ -3710,9 +3682,6 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         await wait(0.5);
         requireOnline();
         requireSignedIn();
-        if (key !== undefined && aiFromEnv) {
-          throw new CoreError("conflict", "Der API-Schlüssel kommt aus der Umgebung (STOWLY_ANTHROPIC_API_KEY) und lässt sich nur dort ändern.");
-        }
         if (key !== undefined) {
           aiKeySetAt = key === null ? null : stamp();
           aiKeyLost = false;
@@ -3727,9 +3696,6 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         await wait(1.5);
         requireOnline();
         requireSignedIn();
-        if (key !== undefined && aiFromEnv) {
-          throw new CoreError("conflict", "Der Schlüssel kommt aus der Umgebung; geprüft wird der von dort.");
-        }
         const nowMs = clock().getTime();
         if (lastAiCheck !== null && nowMs - lastAiCheck < 3_000) {
           throw new CoreError("rate_limited", "Bitte kurz warten, dann noch einmal prüfen.", { retry_after_s: Math.max(1, Math.ceil((lastAiCheck + 3_000 - nowMs) / 1000)) });
@@ -3875,10 +3841,8 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         // Ohne Kontakt ist Push „nicht eingerichtet"; mit einem anderen Zustand gibt es einen.
         if (next === "not_configured") {
           pushContact = null;
-          pushContactSource = "default";
         } else if (pushContact === null) {
           pushContact = "mailto:haushalt@example.org";
-          pushContactSource = "app";
         }
       },
       setPushPermission(permission: MockPushPermission) {
@@ -3892,7 +3856,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
           integrationChanges = {};
           haSetup = initialHa;
           updates = initialUpdates();
-          updateSource = fromEnv ? "env" : updates.configured ? "app" : "default";
+          updateSource = updates.configured ? "app" : "default";
           lastUpdateCheck = null;
           return;
         }

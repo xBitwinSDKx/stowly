@@ -6,10 +6,8 @@
 .venv
 .env
 .env.*
-!.env.example
 .claude
 .github
-updater
 scripts
 Dockerfile
 docker-compose.yml

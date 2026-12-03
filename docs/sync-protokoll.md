@@ -147,12 +147,13 @@ Seit Protokoll 2. Ein Eintrag hat ein Produkt oder freien Text, genau eines von 
 
 Es gibt ein Haushalts-Passwort und beliebig viele Geräte. Jedes Gerät bekommt bei der Anmeldung ein eigenes Token, das sich einzeln sperren lässt.
 
-- **Das Passwort** kommt aus der Umgebungsvariable `STOWLY_PASSWORD` oder wird beim ersten Aufruf in der App gesetzt (11.6). Die Variable geht vor: Ist sie gesetzt, übernimmt der Server sie beim Start als Hash in die Datenbank (`meta.password_hash`). Wird sie später entfernt, gilt das Passwort weiter; es entsteht nie wieder ein offenes Fenster für ein „erstes Passwort".
-  - Gibt es noch keines (weder Variable noch Hash), meldet `GET /api/health` `configured: false`. Die Anmeldung antwortet dann mit 503 `not_configured`, und die App zeigt die Einrichtung.
+- **Das Passwort** wird beim ersten Aufruf in der App gesetzt (11.6) und steht nur als Hash in der Datenbank (`meta.password_hash`). Ist es einmal gesetzt, entsteht nie wieder ein offenes Fenster für ein „erstes Passwort". Eine Umgebungsvariable dafür gibt es nicht: Ein Passwort, das Stowly 0.3.0 bis 0.6.1 beim Start aus der Umgebung übernahm, steht schon als Hash in der Datenbank und gilt weiter.
+  - Gibt es noch keines (kein Hash), meldet `GET /api/health` `configured: false`. Die Anmeldung antwortet dann mit 503 `not_configured`, und die App zeigt die Einrichtung.
   - Ohne Anmeldung setzt nur `POST /api/setup/password` ein Passwort, und das nur, solange es keines gibt (11.6).
   - **Oder eine Sicherung beim ersten Start** (11.9): Solange es kein Passwort gibt, lässt sich ohne Anmeldung eine Sicherung zurückspielen; sie bringt ihr Passwort mit (oder ein neues, wenn sie keines hat). Erstes Passwort und dieses Zurückspielen schließen sich aus: Liegt eine Sicherung bereit, antwortet `POST /api/setup/password` mit 409; ist inzwischen ein Passwort gesetzt, antwortet `POST /api/restore/apply` ohne Token mit 409. Beides prüft der Server unter dem Lock der Bremse, genau einer gewinnt.
-  - Ändern geht angemeldet mit `POST /api/auth/password` und dem bisherigen Passwort, außer es kommt aus der Umgebung (409). Ein geändertes Passwort lässt bestehende Geräte angemeldet.
-  - Gespeichert wird nur ein scrypt-Hash, nie das Passwort selbst. Der Rückfall `stowly` des Entwicklungsmodus (`--dev`) gilt wie `STOWLY_PASSWORD` (`configured`, 409 beim Setzen und Ändern, `password_source: env`), wird aber nie gespeichert.
+  - Ändern geht angemeldet mit `POST /api/auth/password` und dem bisherigen Passwort. Ein geändertes Passwort lässt bestehende Geräte angemeldet.
+  - **Vergessen:** `python -m stowly --set-password` im Terminal des Containers setzt ein neues, ohne das bisherige und ohne Neustart ([`integrationen.md`](integrationen.md), 12). Geräte bleiben angemeldet, ihre Tokens gelten weiter; im Ereignisprotokoll steht `server.password_changed` ohne Gerät (12).
+  - Gespeichert wird nur ein scrypt-Hash, nie das Passwort selbst. Jede Prüfung liest den Hash neu. Der Entwicklungsmodus (`--dev`) legt beim ersten Start ohne Passwort `stowly` als Hash an; ein vorhandenes bleibt, wie es ist.
   - Ändern zwei Geräte das Passwort zugleich, gewinnt das erste; das zweite bekommt 409 `conflict` und versucht es mit dem neuen Passwort noch einmal.
 - **Token:** 32 zufällige Bytes, URL-sicheres Base64 ohne Füllzeichen. Der Server speichert nur den SHA-256-Hash (hex). Das Token läuft nicht ab.
 - **Senden:** bei jedem Aufruf außer den ausdrücklich offenen als `Authorization: Bearer <token>`. Fehlt es, ist es unbekannt oder gesperrt: 401 `unauthorized`. Die App wechselt dann nach `signed_out` mit Grund `revoked`, behält ihre Daten und ihre Outbox und sendet nach erneuter Anmeldung weiter.
@@ -163,7 +164,7 @@ Es gibt ein Haushalts-Passwort und beliebig viele Geräte. Jedes Gerät bekommt 
 | `POST /api/auth/login` | offen | `LoginRequest { password, device_name }` | 200 `LoginResponse { token, device }` |
 | `POST /api/auth/logout` | Token | – | 204; das eigene Token ist gesperrt |
 | `POST /api/setup/password` | offen, nur solange es kein Passwort gibt | `SetupPasswordInput { password, device_name }` | 200 `LoginResponse { token, device }`; 409 `conflict`, 400, 429 (11.6) |
-| `POST /api/auth/password` | Token | `PasswordChangeInput { current_password, new_password }` | 204; 401 `invalid_password` (das Gerät bleibt angemeldet), 409 `conflict` aus der Umgebung, 429 |
+| `POST /api/auth/password` | Token | `PasswordChangeInput { current_password, new_password }` | 204; 401 `invalid_password` (das Gerät bleibt angemeldet), 409 `conflict`, wenn ein anderes Gerät es zugleich geändert hat, 429 |
 | `GET /api/devices` | Token | – | 200 `DeviceList { devices }`, auch gesperrte, das eigene mit `current: true` |
 | `PATCH /api/devices/{device_id}` | Token | `DeviceUpdate { name }` | 200 `Device` |
 | `DELETE /api/devices/{device_id}` | Token | – | 204; sperrt das Token dieses Geräts. Wiederholbar. Unbekannt: 404. |
@@ -531,12 +532,12 @@ Nach einem Abgleich lädt die App die Bilder der Produkte im Bestand, die sie no
 Name, Marke, Packungsgröße und Bild unbekannter Barcodes schlägt der Server bei Open Food Facts nach. Alle Abfragen macht ein einziger Hintergrund-Ablauf, höchstens 10 je Minute: Open Food Facts erlaubt nur 15 Abfragen je Minute und Adresse. Er hat zwei Quellen: Produkte, die als Platzhalter auf ihre Daten warten, und Barcodes, nach denen die App beim Scannen fragt, solange der Server erreichbar ist (10.1). Das Produkt selbst entsteht immer sofort, offline wie online, auch ohne Antwort.
 
 - **Wann:** Ein Produkt mit mindestens einem nicht ladeninternen Barcode bekommt beim Anlegen `lookup = pending`, ebenso nach `product.add_barcode` und nach einem Zusammenführen, wenn es danach etwas nachzuschlagen gibt und noch nichts gefunden ist. Steht das Ergebnis schon in `off_lookups` (etwa weil die App den Barcode beim Scannen nachgeschlagen hat, 10.1), übernimmt das Produkt es noch im selben Abgleich: Die Antwort liefert es schon als `found` oder `not_found`, und im Ereignisprotokoll steht `product.lookup` hinter dem Eintrag des Befehls. Sonst arbeitet der Server die Wartenden im Hintergrund ab, höchstens 10 Abfragen je Minute. Die App zeigt ein eben angelegtes Produkt mit nachschlagbarem Barcode schon vor dem Abgleich als `pending`, außer der Server hat gemeldet, dass er nicht nachschlägt (`lookup_enabled: false`, Abschnitt 6.4): Dann beginnt es wie beim Server als `none`. Maßgeblich ist danach, was der Server liefert.
-- **Abruf:** `GET {STOWLY_OFF_URL}/api/v3/product/{barcode}?product_type=all&lc=de&fields=product_name_de,product_name,brands,quantity,image_front_small_url` mit `User-Agent: Stowly/<Version>`, ergänzt um `(<Kontakt>)`, wenn `STOWLY_OFF_CONTACT` gesetzt ist. Im Code steht nie eine persönliche Adresse.
+- **Abruf:** `GET https://world.openfoodfacts.org/api/v3/product/{barcode}?product_type=all&lc=de&fields=product_name_de,product_name,brands,quantity,image_front_small_url` mit `User-Agent: Stowly/<Version>`. Die Adresse steht fest im Code (`config.OFF_URL`); nur Tests nennen mit `--dev --off-url http://127.0.0.1:<port>` einen nachgebildeten Dienst. Im Code steht nie eine persönliche Adresse.
 - **Ergebnis:** Gefunden: `lookup = found`. 404 mit `product_not_found`: `lookup = not_found`, endgültig. Netzfehler, 429 und 5xx: Das Produkt bleibt `pending`; neue Versuche nach 1 Minute, 5 Minuten, 30 Minuten, 3 Stunden, danach täglich.
 - **Übernahme:** Die Daten füllen **nur leere Felder** des Produkts (`name` aus `product_name_de`, sonst `product_name`; `brand` aus dem ersten Eintrag von `brands`; `quantity`; `image`). Die Uhren der Felder bleiben unberührt: Jede Eingabe eines Anwenders gewinnt, davor wie danach.
 - **Bild:** Der Server lädt `image_front_small_url` einmal herunter (nur JPEG, PNG, WebP, höchstens 300 KB) und speichert es in der Datenbank. Die Bild-ID ist der Anfang des SHA-256 des Inhalts (32 Hex-Zeichen) plus Endung, z. B. `9f2c…e1.jpg`.
 - **Dauerhaft:** Jedes Ergebnis steht in `off_lookups` und wird von selbst nie erneut abgefragt (neu fragen kann nur der Anwender, 10.2), auch das zu einem Barcode, der (noch) keinem Produkt gehört. Bei einem solchen Barcode ruht, was noch aussteht (ein neuer Versuch nach einem Fehler, ein fehlendes Bild), bis ein Produkt ihn bekommt; einen neuen Versuch löst auch eine erneute Anfrage der App nach der Wartezeit aus. Die Tabelle ist von `products` getrennt, damit die Daten trennbar bleiben (ODbL). Die App nennt die Quelle: „Open Food Facts (ODbL)".
-- `STOWLY_OFF_ENABLED=0` schaltet das Nachschlagen ab; Produkte bekommen dann `lookup = none`. Beim Start gleicht der Server `lookup` an die Einstellung an: Wartende werden `none`, und nach dem Wiedereinschalten warten Produkte mit nachschlagbarem Barcode erneut. Jede Sync-Antwort nennt den Stand (`lookup_enabled`).
+- `STOWLY_OFF_ENABLED=0` (ebenso ein leerer Wert) schaltet das Nachschlagen ab; Produkte bekommen dann `lookup = none`. Beim Start gleicht der Server `lookup` an die Einstellung an: Wartende werden `none`, und nach dem Wiedereinschalten warten Produkte mit nachschlagbarem Barcode erneut. Jede Sync-Antwort nennt den Stand (`lookup_enabled`).
 - **Was die App verspricht:** Dass Name und Bild nachkommen, sagt sie nur, wenn es stimmt: bei einem Barcode, der nachgeschlagen wird (nicht ladenintern), und nur, solange der Server nicht `lookup_enabled: false` gemeldet hat. Die Regel steht als `willLookUp` in `web/src/contract/barcode.ts`; sie entscheidet auch über die lokale Vorwegnahme.
 - **Packungsgröße:** Ein Schätzzeichen am Ende der Mengenangabe von Open Food Facts (`e` oder `℮`, mit oder ohne Leerzeichen davor, etwa „400 g e") übernimmt der Server nicht; aus „400 g e" wird „400 g".
 - Tests rufen den echten Dienst nie auf.
@@ -605,7 +606,7 @@ Ein offline angelegtes Produkt behält seinen getippten Namen, und ein früher u
 - **Bremse:** Je Barcode höchstens einmal je Minute (`LOOKUP_REFRESH_GAP_S`), und höchstens 5 Neuabrufe warten zugleich. Sonst, und wenn Open Food Facts gerade bremst, kommt das gespeicherte Ergebnis mit `throttled: true`; die App sagt dann „Open Food Facts bremst gerade; in einer Minute noch einmal." Barcodes, nach denen die App beim Scannen fragt (10.1), gehen vor.
 - **Ergebnis:** Ein Fund ersetzt das gespeicherte Ergebnis, auch für künftige Scans; das Bild lädt und speichert der Server wie in Abschnitt 10, `image_id` steht in der Antwort. Ein Fehlschlag (Netz, 5xx) ändert nichts am Gespeicherten. `not_found` überschreibt keinen Fund, wird aber gemeldet.
 - **Kein Produkt ändert sich,** auch nicht sein Stand `lookup`: Was übernommen wird, entscheidet der Anwender in der Gegenüberstellung (Name, Marke, Packungsgröße, Bild) und speichert es mit `product.update` wie jede Eingabe; das Bild mit `PUT /api/products/{id}/image` (11.12).
-- **Antwort** 200 `LookupResult` wie in 10.1, mit `fetched_at` (wann Open Food Facts das Ergebnis geliefert hat) und `throttled`. Ladeninterne Codes: `skipped`, Nachschlagen aus: `disabled`. Die Adresse von Open Food Facts steht fest (`STOWLY_OFF_URL`); fremde Adressen fragt der Server nie.
+- **Antwort** 200 `LookupResult` wie in 10.1, mit `fetched_at` (wann Open Food Facts das Ergebnis geliefert hat) und `throttled`. Ladeninterne Codes: `skipped`, Nachschlagen aus: `disabled`. Die Adresse von Open Food Facts steht fest im Code (`config.OFF_URL`, Abschnitt 10); fremde Adressen fragt der Server nie.
 
 ## 11. Weitere Endpunkte
 
@@ -620,7 +621,7 @@ Alle Pfade, Parameter und Schemata stehen maschinenlesbar in [`openapi.json`](op
 | `GET /api/events?before=&limit=&entity=&entity_id=` | Token | 200 `EventPage { events, next_before }`, neueste zuerst, `limit` 1–500 (Vorgabe 100) |
 | `GET /api/lookup/{barcode}?wait=` | Token | 200 `LookupResult { barcode, state, name, brand, quantity, image_id }`, `Cache-Control: no-store`; 400 bei ungültigem Barcode oder `wait` (Abschnitt 10.1) |
 | `GET /api/stats?start=&end=` | Token | 200 `Stats`, `Cache-Control: no-store`; 400 bei ungültigem Zeitraum (11.1) |
-| `GET /api/ha/summary` | Token des Sensors (aus der App oder `STOWLY_HA_SUMMARY_TOKEN`), kein Geräte-Token | 200 `HaSummary`, `Cache-Control: no-store`; 401 ohne gültigen Sensor-Token; 503 `not_configured` ohne Sensor-Token (11.2) |
+| `GET /api/ha/summary` | Token des Sensors (in der App erzeugt), kein Geräte-Token | 200 `HaSummary`, `Cache-Control: no-store`; 401 ohne gültigen Sensor-Token; 503 `not_configured` ohne Sensor-Token (11.2) |
 | `GET /api/ha/stock` | Token des Sensors, kein Geräte-Token | 200 `HaStock`, sonst wie `GET /api/ha/summary` (11.2) |
 | `GET /api/push/key` | Token | 200 `PushKey { public_key }`, `Cache-Control: no-store`; 503 `not_configured` (11.3) |
 | `PUT /api/push/subscription` | Token | `PushSubscriptionInput { endpoint, keys { p256dh, auth }, origin }`; 204; 422 bei ungültigem oder unbekanntem Push-Dienst; 503 `not_configured` |
@@ -633,16 +634,16 @@ Alle Pfade, Parameter und Schemata stehen maschinenlesbar in [`openapi.json`](op
 | `PATCH /api/setup` | Token | `SetupChanges`; 200 `SetupStatus`; 422 bei einer Adresse außerhalb des Heimnetzes (11.6) |
 | `GET /api/setup/ca.crt?download=` | offen | 200 Zertifikat der CA als DER, `Cache-Control: no-store`; 404 ohne nutzbare CA (11.6) |
 | `GET /api/server-config` | Token | 200 `ServerConfig`, `Cache-Control: no-store` (11.7) |
-| `PATCH /api/server-config` | Token | `ServerConfigChanges`; 200 `ServerConfig`; 401 `invalid_password` und 429 beim Hinzufügen eines Schlüssels der Sicherung; 409 `conflict` bei einem Wert aus der Umgebung; 422 (11.7) |
+| `PATCH /api/server-config` | Token | `ServerConfigChanges`; 200 `ServerConfig`; 401 `invalid_password` und 429 beim Hinzufügen eines Schlüssels der Sicherung; 409 `conflict`, wenn sich die Schlüssel der Sicherung inzwischen auf einem anderen Gerät geändert haben; 422 (11.7) |
 | `GET /api/server-config/ha` | Token | 200 `HaConfig`, `Cache-Control: no-store` (11.10) |
-| `PATCH /api/server-config/ha` | Token | `HaConfigChanges { url, entity, token }`; 200 `HaConfig`; 409 `conflict` aus der Umgebung; 422; 500, wenn sich der Token nicht speichern lässt (11.10) |
-| `POST /api/server-config/ha/check` | Token | `HaCheckInput { url, token }`; 200 `HaCheck`, `Cache-Control: no-store`; 409, 422, 429 `rate_limited` (11.10) |
-| `POST /api/server-config/ha/sensor-token` | Token | 201 `HaSensorToken { token }`; 409 aus der Umgebung (11.10) |
-| `GET /api/server-config/ha/sensor-token` | Token | 200 `HaSensorToken`; 404 ohne; 409 aus der Umgebung (11.10) |
-| `DELETE /api/server-config/ha/sensor-token` | Token | 204, auch ohne; 409 aus der Umgebung (11.10) |
+| `PATCH /api/server-config/ha` | Token | `HaConfigChanges { url, entity, token }`; 200 `HaConfig`; 422; 500, wenn sich der Token nicht speichern lässt (11.10) |
+| `POST /api/server-config/ha/check` | Token | `HaCheckInput { url, token }`; 200 `HaCheck`, `Cache-Control: no-store`; 422, 429 `rate_limited` (11.10) |
+| `POST /api/server-config/ha/sensor-token` | Token | 201 `HaSensorToken { token }` (11.10) |
+| `GET /api/server-config/ha/sensor-token` | Token | 200 `HaSensorToken`; 404 ohne (11.10) |
+| `DELETE /api/server-config/ha/sensor-token` | Token | 204, auch ohne (11.10) |
 | `GET /api/server-config/ai` | Token | 200 `AiConfig`, `Cache-Control: no-store` (11.13) |
-| `PATCH /api/server-config/ai` | Token | `AiConfigChanges { key, model }`; 200 `AiConfig`; 409 `conflict` aus der Umgebung; 422; 500, wenn sich der Schlüssel nicht speichern lässt (11.13) |
-| `POST /api/server-config/ai/check` | Token | `AiCheckInput { key, model }`; 200 `AiCheck`, `Cache-Control: no-store`; 409, 422, 429 `rate_limited`, 503 `not_configured` (11.13) |
+| `PATCH /api/server-config/ai` | Token | `AiConfigChanges { key, model }`; 200 `AiConfig`; 422; 500, wenn sich der Schlüssel nicht speichern lässt (11.13) |
+| `POST /api/server-config/ai/check` | Token | `AiCheckInput { key, model }`; 200 `AiCheck`, `Cache-Control: no-store`; 422, 429 `rate_limited`, 503 `not_configured` (11.13) |
 | `POST /api/cook/ideas` | Token | `CookIdeasInput { wish, focus }`; 202 `CookJob`, `Cache-Control: no-store`; 409 `conflict` bei leerem Bestand, 422, 429 `rate_limited`, 503 `not_configured` (11.13) |
 | `GET /api/cook/ideas/{job_id}` | Token | 200 `CookJob`, `Cache-Control: no-store`; 404 (11.13) |
 | `PUT /api/restore/upload` | Token, beim ersten Start offen | Rumpf: die Datei (`application/octet-stream`), höchstens 512 MiB; 201 `RestoreUpload { upload_id, kind, size }`; 400, 401, 409, 413, 422, 429 (11.9) |
@@ -676,13 +677,13 @@ Alle Pfade, Parameter und Schemata stehen maschinenlesbar in [`openapi.json`](op
 
 ### 11.2 Sensor für Home Assistant
 
-`GET /api/ha/summary`, nur lesend, mit eigenem Token: `Authorization: Bearer <Sensor-Token>`. Der Sensor-Token ist `STOWLY_HA_SUMMARY_TOKEN` oder, ohne die Variable, der Token aus der App (11.10); gelesen wird er bei jeder Anfrage. Der Vergleich läuft in konstanter Zeit (über die SHA-256 beider Werte, wie beim Passwort). Ein Geräte-Token gilt hier nicht (401), und der Sensor-Token gilt nirgends sonst (dort ist er ein unbekanntes Geräte-Token: 401). Gibt es keinen Sensor-Token, antwortet der Endpunkt jedem mit 503 `not_configured`. Inhalt, Regeln und die Schnipsel für HA: [`integrationen.md`](integrationen.md), Abschnitt 6.
+`GET /api/ha/summary`, nur lesend, mit eigenem Token: `Authorization: Bearer <Sensor-Token>`. Der Sensor-Token entsteht in der App (11.10); gelesen wird er bei jeder Anfrage. Der Vergleich läuft in konstanter Zeit (über die SHA-256 beider Werte, wie beim Passwort). Ein Geräte-Token gilt hier nicht (401), und der Sensor-Token gilt nirgends sonst (dort ist er ein unbekanntes Geräte-Token: 401). Gibt es keinen Sensor-Token, antwortet der Endpunkt jedem mit 503 `not_configured`. Inhalt, Regeln und die Schnipsel für HA: [`integrationen.md`](integrationen.md), Abschnitt 6.
 
 `GET /api/ha/stock` liefert mit demselben Token und denselben Regeln die Liste aller Waren im Bestand, je Zone (`HaStock`, [`integrationen.md`](integrationen.md), Abschnitt 6.3).
 
 ### 11.3 Push
 
-Alle vier Aufrufe mit Geräte-Token; das Abo gehört zum Gerät, höchstens eines je Gerät. Ohne `STOWLY_PUSH_CONTACT` antworten alle mit 503 `not_configured`; geprüft wird zuerst das Token (401), und ein Rumpf von `PUT`, der schon der Form nach nicht passt, ergibt 422 vor 503. Erlaubte Push-Dienste, Prüfung der Eingabe, Verschlüsselung, Nachricht und Antworten der Push-Dienste: [`integrationen.md`](integrationen.md), Abschnitt 4.
+Alle vier Aufrufe mit Geräte-Token; das Abo gehört zum Gerät, höchstens eines je Gerät. Ohne Kontakt für die Push-Dienste (in der App, 11.7) antworten alle mit 503 `not_configured`; geprüft wird zuerst das Token (401), und ein Rumpf von `PUT`, der schon der Form nach nicht passt, ergibt 422 vor 503. Erlaubte Push-Dienste, Prüfung der Eingabe, Verschlüsselung, Nachricht und Antworten der Push-Dienste: [`integrationen.md`](integrationen.md), Abschnitt 4.
 
 - `GET /api/push/key`: der öffentliche VAPID-Schlüssel (`applicationServerKey`).
 - `PUT /api/push/subscription`: legt das Abo dieses Geräts an oder ersetzt es. Gehört derselbe `endpoint` einem anderen Gerät, wechselt er zu diesem (das andere verliert sein Abo). Ungültige Form, unbekannter Push-Dienst oder ungültiger Ursprung: 422 `invalid_request` mit `details.errors[].loc`, etwa `["body", "endpoint"]`.
@@ -696,14 +697,14 @@ Alle vier Aufrufe mit Geräte-Token; das Abo gehört zum Gerät, höchstens eine
 
 ### 11.5 Updates
 
-`POST /api/update/check` und `POST /api/update/install` mit Geräte-Token. Der erste fragt GitHub sofort nach dem neuesten Release, der zweite legt eine Anforderung für den Updater auf dem Rechner ab. Beide liefern danach `UpdateStatus`. Abfrage, Dateien, Zustände und die Prüfungen beim Anfordern: [`integrationen.md`](integrationen.md), Abschnitt 10.
+`POST /api/update/check` und `POST /api/update/install` mit Geräte-Token. Der erste fragt GitHub sofort nach dem neuesten Release, der zweite legt eine Anforderung für den Updater-Container ab. Beide liefern danach `UpdateStatus`. Abfrage, Dateien, Zustände und die Prüfungen beim Anfordern: [`integrationen.md`](integrationen.md), Abschnitt 10.
 
 ### 11.6 Einrichtung
 
 Der Assistent der App führt nach dem ersten Passwort durch die Schritte `https`, `printer`, `backup`, `updates`, `notifications` und `home_assistant` (`backup` und `home_assistant` seit 0.4.0), jeder überspringbar. Der Stand liegt auf dem Server, damit er den Wechsel von http zu https und andere Geräte übersteht. HTTPS, CA und Zertifikat: [`integrationen.md`](integrationen.md), Abschnitt 11.
 
 **Erstes Passwort:** `POST /api/setup/password` ohne Anmeldung.
-- Nur solange es kein Passwort gibt, weder aus `STOWLY_PASSWORD` noch in der Datenbank. Sonst 409 `conflict`; die App wechselt dann zur Anmeldung.
+- Nur solange es kein Passwort in der Datenbank gibt. Sonst 409 `conflict`; die App wechselt dann zur Anmeldung.
 - Gleichzeitige Aufrufe: genau einer gewinnt, die anderen bekommen 409.
 - Die Kopfzeile `Host` muss ins Heimnetz zeigen: eine private IP-Adresse, Loopback, ein einteiliger Name oder eine lokale Endung (Liste in [`integrationen.md`](integrationen.md), 11.3). Sonst 400 `invalid_request`. Das hält Seiten im Internet ab, die per DNS-Rebinding als erste ein Passwort setzen wollen.
 - Die Bremse der Anmeldung gilt auch hier (Abschnitt 5).
@@ -712,10 +713,10 @@ Der Assistent der App führt nach dem ersten Passwort durch die Schritte `https`
 
 **Stand:** `GET /api/setup` liefert `SetupStatus`.
 - `steps`: je Schritt `state` (`open`, `done`, `skipped`, wie die App ihn markiert hat), `ready` (aus Sicht des Servers erledigt) und `changed_at`.
-  - `ready` heißt bei `https`: Eine angemeldete Anfrage kam über den HTTPS-Listener. Bei `printer`: Es gibt einen nicht gelöschten Drucker. Bei `backup`: Die Sicherung wirkt (an, mit Schlüssel, der Ordner taugt), und eine ist gelungen. Bei `updates`: Updates sind an. Bei `notifications`: Ein Kontakt für die Push-Dienste ist wirksam. Bei `home_assistant`: Adresse, Token und Liste sind wirksam, aus der Umgebung oder der App.
+  - `ready` heißt bei `https`: Eine angemeldete Anfrage kam über den HTTPS-Listener. Bei `printer`: Es gibt einen nicht gelöschten Drucker. Bei `backup`: Die Sicherung wirkt (an, mit Schlüssel, der Ordner taugt), und eine ist gelungen. Bei `updates`: Updates sind an. Bei `notifications`: Ein Kontakt für die Push-Dienste ist wirksam. Bei `home_assistant`: Adresse, Token und Liste aus der App sind wirksam.
   - Die App zeigt einen Schritt als erledigt, wenn er `ready` oder als `done` markiert ist. Läuft die Seite hinter einem Reverse Proxy schon über HTTPS, markiert die App `https` selbst als `done`.
 - `finished_at`: wann die Einrichtung abgeschlossen wurde; `null` = offen. Haushalte, die beim Umstieg auf Schema 4 schon Geräte hatten, gelten als eingerichtet. Ist die Einrichtung abgeschlossen, öffnet die App den Assistenten bei der Übersicht; dort stehen Schritte, die später dazukamen (`backup`, `home_assistant`), zum Nachholen. Nach dem Zurückspielen beim ersten Start ist `finished_at` wieder `null` (11.9).
-- `password_source`: `env` oder `app` (auch, solange es noch keines gibt).
+- `password_source`: immer `app`, auch solange es noch keines gibt; das Passwort kommt nur aus der App (Abschnitt 5).
 - `https` (`HttpsStatus`): Listener, Port, Adressen, Ursprünge, CA und Zertifikat ([`integrationen.md`](integrationen.md), 11).
 - **Lernen:** Jeder Aufruf lernt die Adresse aus `Host`. Eine neue Adresse stellt das Zertifikat neu aus.
   - Über den HTTPS-Listener lernt er außerdem den externen HTTPS-Port, solange keiner von Hand gesetzt ist; über HTTP den externen HTTP-Port. Steht in `Host` kein Port, gilt 443 bzw. 80.
@@ -737,20 +738,19 @@ Der Assistent der App führt nach dem ersten Passwort durch die Schritte `https`
 
 ### 11.7 Einstellungen des Servers
 
-`GET /api/server-config` und `PATCH /api/server-config` mit Geräte-Token: Einstellungen, die früher nur in der Umgebung standen und jetzt auch in der App gehen. Die Umgebung geht vor; was dort steht, ist in der App nur zu sehen. Regeln: [`integrationen.md`](integrationen.md), Abschnitt 12.
+`GET /api/server-config` und `PATCH /api/server-config` mit Geräte-Token: die Einstellungen des Servers, die in der App stehen; jedes Feld ist dort änderbar. Regeln: [`integrationen.md`](integrationen.md), Abschnitt 12.
 
 - **`ServerConfig`:**
   - `push { contact, source }`: der wirksame Kontakt für die Push-Dienste;
-  - `update { enabled, repo, source, available }`: der Schalter „Nach Updates suchen";
-  - seit 0.4.0 `backup` (`BackupConfig`): `enabled` mit `enabled_source`, `recipients` (je `key` vollständig, `short` gekürzt, `added_at`; `null` aus der Umgebung) mit `recipients_source`, `time` mit `time_source`, `folder` mit `folder_source` (`env`, `mounted` oder `data`), `folder_problem` und `folder_hint` ([`integrationen.md`](integrationen.md), 3.1 und 3.5).
-  - `source` ist `env`, `app` oder `default`. Nie ein Geheimnis; öffentliche Schlüssel sind keines.
+  - `update { enabled, repo, source, available }`: der Schalter „Nach neuen Versionen suchen“; `repo` ist das Repository der Releases (`config.UPDATE_REPO`), `available` immer `true`;
+  - seit 0.4.0 `backup` (`BackupConfig`): `enabled` mit `enabled_source`, `recipients` (je `key` vollständig, `short` gekürzt, `added_at`) mit `recipients_source`, `time` mit `time_source`, `folder` mit `folder_source` (`mounted` oder `data`), `folder_problem` und `folder_hint` ([`integrationen.md`](integrationen.md), 3.1 und 3.5).
+  - `source` ist `app` oder `default`. Nie ein Geheimnis; öffentliche Schlüssel sind keines.
 - **`ServerConfigChanges`:** Nur vorhandene Felder zählen.
   - `push_contact`: `mailto:<Adresse>` oder eine https-Adresse; eine Adresse ohne `mailto:` bekommt es davor. `null` entfernt den Kontakt, Push ist dann aus.
   - `update_enabled`: an oder aus.
   - `backup_enabled`: an oder aus. `backup_time`: `HH:MM`; `null` = wieder die Vorgabe `03:30`.
-  - `backup_recipients`: die öffentlichen Schlüssel aus der App, höchstens 10; ersetzt die bisherigen. Kommt dabei ein Schlüssel hinzu, braucht es `current_password`, das Haushalts-Passwort (aus `STOWLY_PASSWORD`, wenn gesetzt): Wer einen Schlüssel hinzufügt, kann jede künftige Sicherung öffnen, samt Passwort-Hash, VAPID-Schlüssel und Push-Abos; ein Geräte-Token allein genügt dafür nicht. Entfernen braucht es nicht. Das Passwort steht nie im Log.
+  - `backup_recipients`: die öffentlichen Schlüssel aus der App, höchstens 10; ersetzt die bisherigen. Kommt dabei ein Schlüssel hinzu, braucht es `current_password`, das Haushalts-Passwort: Wer einen Schlüssel hinzufügt, kann jede künftige Sicherung öffnen, samt Passwort-Hash, VAPID-Schlüssel und Push-Abos; ein Geräte-Token allein genügt dafür nicht. Entfernen braucht es nicht. Das Passwort steht nie im Log.
 - **Fehler:**
-  - 409 `conflict`, wenn das Feld aus der Umgebung kommt (Schlüssel und Schalter bei `STOWLY_BACKUP_RECIPIENTS`, die Uhrzeit bei `STOWLY_BACKUP_TIME`) oder das Image kein Repository für den Schalter kennt (`available: false`).
   - 422 mit `details.errors[].loc`: `["body", "push_contact"]` bei einem ungültigen Kontakt; `["body", "backup_recipients", i]` bei einem Eintrag, der kein öffentlicher age-Schlüssel ist, und bei einem geheimen, ohne ihn zu wiederholen; `["body", "current_password"]` mit „Zum Hinzufügen eines Schlüssels braucht es das Haushalts-Passwort.", wenn das Passwort zum Hinzufügen fehlt.
   - 401 `invalid_password` („Das Passwort stimmt nicht.") bei einem falschen `current_password`, über die Bremse der Anmeldung (Abschnitt 5): nach 5 Fehlversuchen in 5 Minuten 60 Sekunden lang 429, gemeinsam mit der Anmeldung. Das Gerät bleibt angemeldet.
   - 409 `conflict` „Die Schlüssel der Sicherung haben sich inzwischen auf einem anderen Gerät geändert. Bitte neu laden und noch einmal versuchen.", wenn ein anderes Gerät gerade einen Schlüssel entfernt hat, den die Liste ohne Passwort zurückbrächte.
@@ -809,7 +809,7 @@ Ein Raspberry Pi wird mit einem Befehl zum Druckdienst. Ablauf, Paket und Skript
 
 **Zurückspielen** geht in drei Schritten, danach startet Stowly neu (`stowly/restore.py`; Anleitung [`betrieb.md`](betrieb.md), 8.3). Alles liegt in `/data/restore` (`0700`, Dateien `0600`), in keiner Sicherung.
 
-- **Wer darf:** Mit Geräte-Token gilt alles für den laufenden Stowly; ein unbekanntes Token gibt 401. Ohne Token nur beim ersten Start: solange es kein Passwort gibt (weder `STOWLY_PASSWORD` noch einen Hash), sonst 401, und mit der Regel für `Host` wie beim ersten Passwort (11.6), sonst 400.
+- **Wer darf:** Mit Geräte-Token gilt alles für den laufenden Stowly; ein unbekanntes Token gibt 401. Ohne Token nur beim ersten Start: solange es kein Passwort gibt (kein Hash), sonst 401, und mit der Regel für `Host` wie beim ersten Passwort (11.6), sonst 400.
 
 1. **Hochladen:** `PUT /api/restore/upload`. Der Rumpf ist die Datei selbst (`application/octet-stream`, kein Formular), höchstens `RESTORE_MAX_BYTES` (512 MiB), sonst 413 `payload_too_large`; der Server zählt auch ohne `Content-Length` mit.
    - Die Art erkennt er an den ersten Bytes: `age` (binär oder ASCII-Armor), `gzip` oder `sqlite`. Anderes gibt 422 (`not_stowly`).
@@ -842,7 +842,6 @@ Ein Raspberry Pi wird mit einem Befehl zum Druckdienst. Ablauf, Paket und Skript
 - **Merker `ha_links_entity`:** Er gehört zu `ha_links` und kommt deshalb mit der Sicherung, obwohl der Rest von `server_config` bleibt. Hat die Sicherung keinen (vor 0.4.0), leert der Server `ha_links` und löst die Bindungen der Einkaufsliste (`bring_key = null`); nichts wird abgehakt, der nächste Abgleich spiegelt die offenen Einträge neu ([`integrationen.md`](integrationen.md), 5.4). Das gilt auch beim ersten Start.
 - **Reservierte Kennungen:** Packungen, die es nur in der laufenden Datenbank gibt (sie entstanden nach der Sicherung), und dort reservierte Kennungen, die die Sicherung nicht als Packung kennt, kommen nach `id_reservations` (Abschnitt 8). So bekommt kein gedrucktes Etikett eine Kennung ein zweites Mal.
 - Kopplungen eines Pi, deren Gerät es nicht mehr gibt, verlieren den Verweis darauf.
-- `STOWLY_PASSWORD` geht weiter vor.
 
 Beim ersten Start übernimmt der Server nichts; alles kommt aus der Sicherung. Aus der Sicherung fallen außerdem Bilder weg, die kein JPEG, PNG oder WebP sind oder deren Bytes nicht zum Typ passen (das Log zählt sie), und Kopplungen eines Pi, die dort noch offen waren, gelten als abgebrochen; für den Pi braucht es einen neuen Code. Seit 0.5.0 fallen auch die Etikett-Vorlagen der Sicherung weg (`label_templates`, abgeleitete Daten: Der Start erzeugt sie neu), und die Gestaltung (`label_design`) bleibt nur, wenn sie höchstens 64 KiB groß, als UTF-8 lesbar und nach dem Vertrag gültig ist, ihr Papier im Katalog steht und `updated_at` ein Zeitstempel ist; sonst steht im Log, dass sie verworfen wurde. All das geschieht schon in der geprüften Kopie, für beide Arten des Zurückspielens. Eine Vorlage aus einer gefälschten Sicherung kommt so nie über den Sync auf die Geräte, und eine kaputte Gestaltung verhindert nie den Start.
 
@@ -875,13 +874,13 @@ Beim ersten Start übernimmt der Server nichts; alles kommt aus der Sicherung. A
 
 `GET` und `PATCH /api/server-config/ha`, `POST /api/server-config/ha/check` und `POST`, `GET`, `DELETE /api/server-config/ha/sensor-token`, alle mit Geräte-Token und `Cache-Control: no-store`. Regeln: [`integrationen.md`](integrationen.md), Abschnitte 5 und 6.
 
-- **`HaConfig`:** `source` der Verbindung (`env`: Adresse, Token und Liste kommen aus der Umgebung und sind gesperrt; `app`; `default`: nichts eingerichtet), `url`, `entity`, `token_set`, `token_set_at`, `ca` (`STOWLY_HA_CA` ist gesetzt), `configured`, `problem` und `sensor { source, set, set_at }`. Nie ein Token.
+- **`HaConfig`:** `source` der Verbindung (`app`: aus der App; `default`: nichts eingerichtet), `url`, `entity`, `token_set`, `token_set_at`, `ca` (`STOWLY_HA_CA` ist gesetzt), `configured`, `problem` und `sensor { source, set, set_at }`. Nie ein Token.
 - **`PATCH` mit `HaConfigChanges { url, entity, token }`:** Nur vorhandene Felder zählen, `null` entfernt.
   - Eine neue Adresse ohne `token` im selben Aufruf löscht den gespeicherten Token; dieselbe Adresse behält ihn. Ein Token ohne Adresse gibt 422.
   - Der Token geht in den eigenen Speicher (`/data/secrets`), Adresse und Liste nach `server_config`. `server.config_changed` nennt nur die Schlüssel (Abschnitt 12). Der Abgleich übernimmt die Änderung ohne Neustart.
-  - 409 `conflict`, wenn die Verbindung aus der Umgebung kommt. 422 mit `details.errors[].loc` (`["body", "url"]`, `["body", "token"]`) bei einer ungültigen oder nicht erlaubten Adresse, einem Token, der nicht in eine Kopfzeile passt, oder einem Token ohne Adresse; die Liste muss `^todo\.[a-z0-9_]+$` treffen. 500, wenn sich der Token nicht speichern lässt; dann ändert sich nichts.
-- **`POST /check` mit `HaCheckInput { url, token }`:** prüft und speichert nichts; ohne Felder die wirksame Einrichtung. Antwort `HaCheck`. Der gespeicherte Token geht nur an seine eigene Adresse. 409, wenn die Verbindung aus der Umgebung kommt und trotzdem Felder angegeben sind; 422 an `["body", "url"]` ohne jede Adresse; 429 mit `Retry-After`, wenn schon eine Prüfung läuft oder die letzte vor weniger als 3 Sekunden begann. Ablauf, Grenzen und Zustände: [`integrationen.md`](integrationen.md), 5.7.
-- **Sensor-Token:** `POST` erzeugt einen neuen (64 Hex-Zeichen; 201 `HaSensorToken { token }`) und ersetzt den bisherigen; `GET` zeigt den gespeicherten (404 ohne, auch wenn er nach einem Zurückspielen fehlt); `DELETE` entfernt ihn (204, auch ohne), danach antwortet der Sensor mit 503. Alle drei geben 409, wenn `STOWLY_HA_SUMMARY_TOKEN` gesetzt ist.
+  - 422 mit `details.errors[].loc` (`["body", "url"]`, `["body", "token"]`) bei einer ungültigen oder nicht erlaubten Adresse, einem Token, der nicht in eine Kopfzeile passt, oder einem Token ohne Adresse; die Liste muss `^todo\.[a-z0-9_]+$` treffen. 500, wenn sich der Token nicht speichern lässt; dann ändert sich nichts.
+- **`POST /check` mit `HaCheckInput { url, token }`:** prüft und speichert nichts; ohne Felder die wirksame Einrichtung. Antwort `HaCheck`. Der gespeicherte Token geht nur an seine eigene Adresse. 422 an `["body", "url"]` ohne jede Adresse; 429 mit `Retry-After`, wenn schon eine Prüfung läuft oder die letzte vor weniger als 3 Sekunden begann. Ablauf, Grenzen und Zustände: [`integrationen.md`](integrationen.md), 5.7.
+- **Sensor-Token:** `POST` erzeugt einen neuen (64 Hex-Zeichen; 201 `HaSensorToken { token }`) und ersetzt den bisherigen; `GET` zeigt den gespeicherten (404 ohne, auch wenn er nach einem Zurückspielen fehlt); `DELETE` entfernt ihn (204, auch ohne), danach antwortet der Sensor mit 503. Der neue Token gehört mit `Bearer ` davor in die `secrets.yaml` von Home Assistant ([`integrationen.md`](integrationen.md), 6.2).
 
 ### 11.11 Etiketten gestalten (seit 0.5.0)
 
@@ -906,9 +905,9 @@ Vorschläge von Claude über die Anthropic-API, mit dem API-Schlüssel des Haush
 
 | Aufruf | Antwort |
 |---|---|
-| `GET /api/server-config/ai` | `AiConfig`: `source` des Schlüssels (`env`: aus `STOWLY_ANTHROPIC_API_KEY`, in der App gesperrt; `app`; `default`: keiner), `key_set`, `key_set_at`, `model` mit `model_source`, `configured`, `problem`, `used_today` und `daily_limit`. Nie der Schlüssel, auch kein Teil davon. |
-| `PATCH /api/server-config/ai` mit `AiConfigChanges { key, model }` | Nur vorhandene Felder zählen; `key: null` entfernt den Schlüssel. Antwort `AiConfig`. 409 `conflict`, wenn `key` angegeben ist, der Schlüssel aber aus der Umgebung kommt; 422 an `["body", "key"]` bei falscher Form, nie mit dem Wert; 500, wenn er sich nicht speichern lässt, dann ändert sich nichts. `server.config_changed` nennt `ai_key_set_at` oder `ai_model` (Abschnitt 12). |
-| `POST /api/server-config/ai/check` mit `AiCheckInput { key, model }` | Prüft bei Anthropic und speichert nichts; ohne Felder Schlüssel und Modell, die wirken. Antwort `AiCheck { state, message, model }`: Was Anthropic sagt, steht in `state`, nicht im HTTP-Status. 409, wenn `key` angegeben ist, der Schlüssel aber aus der Umgebung kommt; 422 bei falscher Form; 429 `rate_limited`, wenn schon eine Prüfung läuft oder die letzte weniger als 3 Sekunden her ist; 503 `not_configured` ohne Schlüssel. |
+| `GET /api/server-config/ai` | `AiConfig`: `source` des Schlüssels (`app`: aus der App; `default`: keiner), `key_set`, `key_set_at`, `model` mit `model_source`, `configured`, `problem`, `used_today` und `daily_limit`. Nie der Schlüssel, auch kein Teil davon. |
+| `PATCH /api/server-config/ai` mit `AiConfigChanges { key, model }` | Nur vorhandene Felder zählen; `key: null` entfernt den Schlüssel. Antwort `AiConfig`. 422 an `["body", "key"]` bei falscher Form, nie mit dem Wert; 500, wenn er sich nicht speichern lässt, dann ändert sich nichts. `server.config_changed` nennt `ai_key_set_at` oder `ai_model` (Abschnitt 12). |
+| `POST /api/server-config/ai/check` mit `AiCheckInput { key, model }` | Prüft bei Anthropic und speichert nichts; ohne Felder Schlüssel und Modell, die wirken. Antwort `AiCheck { state, message, model }`: Was Anthropic sagt, steht in `state`, nicht im HTTP-Status. 422 bei falscher Form; 429 `rate_limited`, wenn schon eine Prüfung läuft oder die letzte weniger als 3 Sekunden her ist; 503 `not_configured` ohne Schlüssel. |
 | `POST /api/cook/ideas` mit `CookIdeasInput { wish, focus }` | 202 `CookJob` mit `state: running`. Geprüft in dieser Reihenfolge: 422 bei falscher Eingabe (`wish` höchstens 200 Zeichen, `focus` höchstens 5 Kennungen); 503 `not_configured` ohne wirksamen Schlüssel, mit `details.reason` `missing` oder `lost` (nach dem Zurückspielen); 409 `conflict`, wenn kein Produkt mit Namen im Bestand ist; 429 `rate_limited` mit `details.reason` `busy`, `too_soon` oder `daily_limit` und `retry_after_s`. Erst danach zählt die Anfrage für heute. |
 | `GET /api/cook/ideas/{job_id}` | 200 `CookJob`: `running`, `done` mit `result` oder `failed` mit `problem`, dazu `used_today` und `daily_limit`. 404, wenn es den Auftrag nicht (mehr) gibt oder er einem anderen Gerät gehört. |
 
@@ -968,8 +967,8 @@ Der Server schreibt zu jeder Wirkung eines Befehls mindestens einen Eintrag in `
 
 | `type` | `entity` | `data` |
 |---|---|---|
-| `server.password_set` | `server` (`entity_id`: `password`) | `source`: `app` (erstes Passwort, auch ein neues beim Zurückspielen beim ersten Start) oder `env` (aus `STOWLY_PASSWORD` übernommen, ohne Gerät) |
-| `server.password_changed` | `server` (`entity_id`: `password`) | – |
+| `server.password_set` | `server` (`entity_id`: `password`) | `source`: `app` (erstes Passwort, auch ein neues beim Zurückspielen beim ersten Start). Ältere Einträge können `env` tragen: ein Passwort, das ein Server bis 0.6.1 aus der Umgebung übernahm, ohne Gerät |
+| `server.password_changed` | `server` (`entity_id`: `password`) | –; ohne Gerät, wenn `python -m stowly --set-password` es setzte (Abschnitt 5) |
 | `server.config_changed` | `server` (`entity_id`: `config`) | `keys`: die geänderten Schlüssel, nie ihre Werte (aus `PATCH /api/server-config`: `push_contact`, `update_enabled`, `backup_enabled`, `backup_time`, `backup_recipients`; aus `PATCH /api/server-config/ha`: `ha_url`, `ha_todo_entity`, `ha_token_set_at`; aus den Aufrufen zum Sensor-Token: `ha_sensor_set_at`; aus `PATCH /api/server-config/ai`: `ai_key_set_at`, `ai_model`, nie der Tageszähler `ai_usage`; aus `PATCH /api/setup`: `setup_steps`, `setup_finished_at`, `tls_addresses`, `https_port`) |
 | `server.restored` | `server` (`entity_id`: `restore`) | `kind`: `restore` oder `undo`; `source`: `age`, `gzip`, `sqlite` oder `previous` (beim Rückgängig); `first_start`; `schema_version` der Sicherung (`null` beim Rückgängig). Verbucht beim Tausch in der neuen Datenbank, mit dem Gerät, das angewendet hat (11.9) |
 | `pi_pairing.created` | `pi_pairing` | `printer_id` (gewählt oder `null`) |

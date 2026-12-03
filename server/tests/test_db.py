@@ -1,5 +1,6 @@
 """Migrationen und Grundausstattung (stowly/db.py, stowly/migrations)."""
 
+import dataclasses
 import json
 import re
 import sqlite3
@@ -7,7 +8,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-from support import TEST_PASSWORD
+from support import TEST_PASSWORD, without_password
 
 from stowly import auth, db, records
 from stowly.app import create_app
@@ -253,8 +254,15 @@ def test_migration_2_adds_the_command_floor_of_each_device(tmp_path):
     con.close()
 
 
-def test_a_server_started_on_a_version_1_database_keeps_the_order_of_its_devices(settings, clock):
+@pytest.fixture
+def old(settings):
+    """Ein Server mit eigenem, leerem Datenordner: Dort legt der Test die Datenbank einer älteren Version an."""
+    return without_password(settings)
+
+
+def test_a_server_started_on_a_version_1_database_keeps_the_order_of_its_devices(old, clock):
     """Ein Gerät aus der Zeit vor der Migration gleicht weiter ab, und seine Reihenfolge gilt."""
+    settings = old
     con = database_at_version(settings.database_path, 1)
     token, device_id = "token-aus-schema-version-1", ids.new_uuid()
     last = clock.stamp(10)  # sein letzter Befehl, zehn Sekunden vor „jetzt"
@@ -379,8 +387,9 @@ def test_migration_3_brings_a_stage_1_database_to_stage_2(tmp_path):
     con.close()
 
 
-def test_a_server_started_on_a_stage_1_database_delivers_the_new_fields(settings, clock):
+def test_a_server_started_on_a_stage_1_database_delivers_the_new_fields(old, clock):
     """Nach dem Hochziehen liefert der Abzug min_stock an jedem Produkt und notify_time in den Einstellungen."""
+    settings = old
     con = stage_1_database(settings.database_path)
     stamp = clock.stamp(3600)
     product_id = ids.new_uuid()
@@ -388,6 +397,11 @@ def test_a_server_started_on_a_stage_1_database_delivers_the_new_fields(settings
         con.execute(
             "INSERT INTO products (id, name, created_at, updated_at, rev) VALUES (?, 'Milch', ?, ?, ?)",
             (product_id, stamp, stamp, db.next_rev(con)),
+        )
+        # Das Passwort, wie es ein späterer Start als Hash ablegte.
+        con.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?)",
+            (auth.PASSWORD_HASH, auth.hash_password(TEST_PASSWORD)),
         )
     con.close()
 
@@ -490,18 +504,27 @@ def test_migration_4_counts_households_with_devices_as_set_up(tmp_path):
         con.close()
 
 
-def test_a_server_started_on_a_stage_2_database_keeps_its_password(settings):
-    """Beim Umstieg auf 0.3.0 übernimmt der Server STOWLY_PASSWORD als Hash; danach gilt es auch ohne."""
-    database_at_version(settings.database_path, 3).close()
-    with TestClient(create_app(settings)) as client:
+def test_a_stage_2_database_has_no_password_and_the_migrations_keep_a_hash(old):
+    """Ein Datenbestand von 0.2.x kennt keinen Hash: Ohne Start einer Version von 0.3.0 bis 0.6.1 dazwischen
+    setzt das erste Passwort, wer zuerst kommt. Ein Hash in ``meta`` übersteht die Migrationen."""
+    database_at_version(old.database_path, 3).close()
+    with TestClient(create_app(old)) as client:
+        assert client.get("/api/health").json()["configured"] is False
+
+    staged = dataclasses.replace(old, data_dir=old.data_dir.parent / "stufe-2")
+    con = database_at_version(staged.database_path, 3)
+    try:
+        with db.transaction(con):
+            con.execute(
+                "INSERT INTO meta (key, value) VALUES (?, ?)",
+                (auth.PASSWORD_HASH, auth.hash_password(TEST_PASSWORD)),
+            )
+    finally:
+        con.close()
+    with TestClient(create_app(staged)) as client:
         assert (
             client.post(
                 "/api/auth/login", json={"password": TEST_PASSWORD, "device_name": "Handy"}
             ).status_code
             == 200
         )
-    con = db.connect(settings.database_path)
-    try:
-        assert auth.verify_password(TEST_PASSWORD, db.get_meta(con, auth.PASSWORD_HASH) or "")
-    finally:
-        con.close()

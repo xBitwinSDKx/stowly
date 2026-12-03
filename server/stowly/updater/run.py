@@ -4,8 +4,9 @@ Alle ``HEARTBEAT_S`` Sekunden ein Durchgang (``Updater.tick``):
 
 1. **Herzschlag** in ``update/updater``: ``seen_at``, ``updater=2``, ``kind=container``, ``version`` (von
    Stowly, aus der er stammt) und ``target``, der Name des Ziels. Gehört das Ziel zu Docker Compose, schreibt
-   er keinen, denn dort aktualisiert das Skript auf dem Rechner (``updater/stowly-update.sh``); einen eigenen
-   von früher (``kind=container``) löscht er dann, den des Skripts (``kind=script``) lässt er liegen.
+   er keinen, denn dort wird von Hand aktualisiert (``docker compose pull``, dann ``docker compose up -d``);
+   einen eigenen von früher (``kind=container``) löscht er dann, jeden anderen (``kind=script``) lässt er
+   liegen.
 2. **Ziel** ist der andere Container mit derselben Quelle für ``/data`` wie der Updater selbst (er läuft mit
    ``--volumes-from``). So übersteht die Zuordnung neue Container-IDs.
 3. **Journal** in ``update/journal``: Liegt eins da, brach ein Update mittendrin ab. Der Updater bringt es
@@ -48,6 +49,7 @@ from stowly import __version__
 from stowly.contract.api import VERSION_PATTERN
 from stowly.contract.ids import exact
 from stowly.updater import clone
+from stowly.updater.command import NAME as UPDATER_NAME
 from stowly.updater.command import own_container_id
 from stowly.updater.docker import STOP_GRACE_S, DockerError, Engine, PullFailed
 
@@ -109,7 +111,11 @@ _CONTAINER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 UNKNOWN_VERSION = "unbekannt"
 
 INSTALLING, DONE, FAILED = "installing", "done", "failed"
-COMPOSE_REFUSED = "Dieser Container gehört zu Docker Compose; dafür gibt es updater/stowly-update.sh."
+COMPOSE_REFUSED = (
+    "Dieses Stowly läuft mit Docker Compose und wird von Hand aktualisiert: docker compose pull, dann "
+    "docker compose up -d (docs/betrieb.md, Abschnitt 9). Den Updater-Container braucht es dafür nicht: "
+    f"docker rm -f {UPDATER_NAME}"
+)
 NO_TARGET = (
     "Den Container von Stowly findet der Updater nicht (derselbe Ordner für /data). "
     "Bitte den Befehl aus der App erneut ausführen."
@@ -798,8 +804,8 @@ class Updater:
     def beat(self) -> None:
         """Schreibt ``update/updater`` (10.3), auch mitten in einem Update.
 
-        Nicht für ein Ziel mit Docker Compose: Dort aktualisiert das Skript auf dem Rechner, und die App soll
-        nicht diesen Updater für bereit halten (``_withdraw``).
+        Nicht für ein Ziel mit Docker Compose: Dort wird von Hand aktualisiert, und die App soll nicht diesen
+        Updater für bereit halten (``_withdraw``).
         """
         if self._update is None:
             return
@@ -820,13 +826,13 @@ class Updater:
 
     def _withdraw(self, update: SafeFolder, target: Target) -> None:
         """Ein Ziel mit Docker Compose: Ein Herzschlag eines Updater-Containers (``kind=container``) kommt weg,
-        denn er stammt von hier oder einem früheren; der des Skripts (``kind=script``) und alles andere
-        bleibt. Einem Symlink folgt der Updater auch hier nicht."""
+        denn er stammt von hier oder einem früheren; jeder andere (``kind=script``) bleibt. Einem Symlink folgt
+        der Updater auch hier nicht."""
         if self._compose_noted != target.id:
             self._compose_noted = target.id
             log.info(
-                "Stowly (%s) läuft mit Docker Compose; dort aktualisiert updater/stowly-update.sh. Dieser "
-                "Updater meldet sich nicht bereit.",
+                "Stowly (%s) läuft mit Docker Compose und wird von Hand aktualisiert (docker compose pull, dann "
+                "docker compose up -d). Dieser Updater meldet sich nicht bereit; es braucht ihn nicht.",
                 target.name,
             )
         try:

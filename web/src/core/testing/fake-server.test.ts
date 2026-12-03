@@ -335,7 +335,7 @@ describe("Updates über GitHub (docs/integrationen.md, Abschnitt 10)", () => {
     const off = await post(network, token, ENDPOINTS.install_update.path, { version: "0.2.0" });
     expect([off.status, off.body.error.code, off.body.error.message]).toEqual([503, "not_configured", "Updates sind auf diesem Server aus. Einschalten unter Einstellungen → Aktualisierung."]);
 
-    server.updateRepo = "beispiel/stowly";
+    server.updateSwitch = true;
     server.githubRelease = RELEASE;
     const checked = await post(network, token, ENDPOINTS.check_update.path);
     expect(checked.status).toBe(200);
@@ -372,7 +372,7 @@ describe("Updates über GitHub (docs/integrationen.md, Abschnitt 10)", () => {
 
   it("leitet den Stand aus Anforderung, Updater und laufender Version ab (10.4)", () => {
     const { server, advance, now } = setup();
-    server.updateRepo = "beispiel/stowly";
+    server.updateSwitch = true;
     server.githubRelease = RELEASE;
     server.checkGithub();
     expect(server.updateStatus()).toMatchObject({ latest: "0.2.0", available: true, updater_ready: false, state: "idle" });

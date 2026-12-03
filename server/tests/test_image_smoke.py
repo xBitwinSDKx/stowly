@@ -2,7 +2,7 @@
 
 Ohne Docker. Geprüft wird, was sich hier prüfen lässt:
 
-* die Bausteine für sich: die Compose-Datei aus docs/dockerhub.md, die Härtungszeilen, Annotationen und
+* die Bausteine für sich: die Compose-Datei (docker-compose.yml), die Härtungszeilen, Annotationen und
   Maske, die Argumente für den Container „wie aus DSM" (gegen die Fixture und die Klonregel des Updaters),
   die Schutzprüfung, das Warten mit einer nachgebildeten Uhr;
 * was der Prüfstand vom Image, vom Server und vom Updater weiß, gegen ihre Quellen: das Dockerfile, die Regel
@@ -15,7 +15,8 @@ Ohne Docker. Geprüft wird, was sich hier prüfen lässt:
   echte, das Update selbst folgt der echten Klonregel. Zu jeder Stufe der Weg, der gelingen muss, und
   Abwege, an denen sie Rot melden muss. So fällt hier auf, wenn der Prüfstand die Schnittstelle falsch
   anspricht, und nicht erst nach einer halben Stunde auf GitHub;
-* die Datei .github/workflows/tests.yml, soweit das ohne YAML-Parser geht.
+* die Jobs in .github/workflows/tests.yml und release.yml, die das Image bauen und starten, soweit das ohne
+  YAML-Parser geht.
 
 Kein Test ruft docker auf, und kein Test verlässt 127.0.0.1.
 """
@@ -69,7 +70,7 @@ from stowly.updater import run as updater_run
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "image_smoke.py"
-OVERVIEW = ROOT / "docs" / "dockerhub.md"
+COMPOSE_FILE = ROOT / "docker-compose.yml"
 WORKFLOWS = ROOT / ".github" / "workflows"
 # Ein Container, den DSM 6.2 per Mausklick angelegt hat (docker inspect, bereinigt).
 FIXTURE = json.loads(
@@ -98,6 +99,8 @@ def load() -> ModuleType:
 
 smoke = load()
 SERVER, UPDATER, PREVIOUS = smoke.SERVER, smoke.UPDATER, smoke.PREVIOUS
+# Der Name, an dem in Stufe 7 der Start des Kandidaten scheitert.
+COUNTER_NAME = smoke.COUNTER_ENV.split("=", 1)[0]
 # Die echte Anfrage der Probe des Images; die Nachbildung leitet sie auf die Ports des Tests um.
 REAL_STATUS_OF = healthcheck.status_of
 
@@ -315,8 +318,8 @@ def _no_release(_request: httpx2.Request) -> httpx2.Response:
 
 
 def server_settings(base: Settings, data: Path, web: Path, site: Any, bundle: Path | None = None) -> Settings:
-    """Der Server auf den Ports des Tests: HTTP und HTTPS, die Daten im Datenordner des Containers, kein
-    Passwort aus der Umgebung; ``bundle``: das Paket für den Pi aus dem Bau (sonst baut er es selbst).
+    """Der Server auf den Ports des Tests: HTTP und HTTPS, die Daten im Datenordner des Containers;
+    ``bundle``: das Paket für den Pi aus dem Bau (sonst baut er es selbst).
 
     Ausgangspunkt sind die Einstellungen aller Server-Tests (``settings`` in conftest.py).
     """
@@ -326,7 +329,6 @@ def server_settings(base: Settings, data: Path, web: Path, site: Any, bundle: Pa
         "host": "127.0.0.1",
         "port": site.http_port,
         "https_port": site.https_port,
-        "password": None,
         "log_level": "warning",
     }
     if bundle is not None:
@@ -2076,14 +2078,14 @@ def bench(
 
 
 @pytest.fixture
-def overview(tmp_path: Path, site: Any) -> Path:
-    """docs/dockerhub.md mit den Ports des Tests in der Compose-Datei, sonst Zeichen für Zeichen."""
-    text = OVERVIEW.read_text("utf-8")
+def compose_file(tmp_path: Path, site: Any) -> Path:
+    """docker-compose.yml mit den Ports des Tests, sonst Zeichen für Zeichen."""
+    text = COMPOSE_FILE.read_text("utf-8")
     assert '"8010:8010"' in text and '"8443:8443"' in text
     text = text.replace('"8010:8010"', f'"{site.http_port}:8010"').replace(
         '"8443:8443"', f'"{site.https_port}:8443"'
     )
-    path = tmp_path / "dockerhub.md"
+    path = tmp_path / "docker-compose.yml"
     path.write_bytes(text.encode("utf-8"))
     return path
 
@@ -2101,7 +2103,7 @@ def collecting(**parts: Any) -> Any:
     return run
 
 
-def new_run(bench: Bench, compose: Path = OVERVIEW, **more: Any) -> Any:
+def new_run(bench: Bench, compose: Path = COMPOSE_FILE, **more: Any) -> Any:
     return collecting(
         image=CANDIDATE,
         compose=compose,
@@ -2137,10 +2139,13 @@ def assert_no_commands_but(out: str, *kinds: str) -> None:
 # --- Die Compose-Datei -----------------------------------------------------------------------------
 
 
-def test_the_compose_file_comes_out_of_the_overview_character_by_character() -> None:
-    compose = smoke.read_compose(OVERVIEW)
+def test_the_compose_file_to_copy_is_run_character_by_character() -> None:
+    """Ohne ``--compose`` nimmt der Prüfstand docker-compose.yml, ganz und unverändert. Dieselbe Datei steht in
+    README.md, docs/betrieb.md und docs/dockerhub.md (server/tests/test_install_docs.py)."""
+    assert smoke.DEFAULT_COMPOSE == COMPOSE_FILE
+    compose = smoke.read_compose(COMPOSE_FILE)
     assert compose.startswith("services:\n") and compose.endswith("\n")
-    assert f"```yaml\n{compose}```\n" in OVERVIEW.read_text("utf-8")
+    assert compose.encode("utf-8") == COMPOSE_FILE.read_bytes()
     # Sie ist, was der Prüfstand voraussetzt: das veröffentlichte Image unter den Namen und Ports, die er
     # vorher frei gefunden hat.
     assert smoke.compose_problems(compose_json(parse_yaml(compose), smoke.PROJECT), smoke.Site()) == []
@@ -2167,7 +2172,7 @@ def test_only_the_first_yaml_block_that_begins_with_services_counts(tmp_path: Pa
 
 
 def test_the_hardening_lines_go_into_the_service_and_nothing_else_moves() -> None:
-    plain = smoke.read_compose(OVERVIEW)
+    plain = smoke.read_compose(COMPOSE_FILE)
     hardened = smoke.with_hardening(plain)
     service = parse_yaml(hardened)["services"]["stowly"]
     assert service["security_opt"] == ["no-new-privileges:true"]
@@ -2201,7 +2206,7 @@ def test_the_hardening_lines_go_into_the_service_and_nothing_else_moves() -> Non
 def test_a_compose_file_that_would_touch_something_else_is_not_started(
     old: str, new: str, expected: str
 ) -> None:
-    compose = smoke.read_compose(OVERVIEW)
+    compose = smoke.read_compose(COMPOSE_FILE)
     assert old in compose
     problems = smoke.compose_problems(
         compose_json(parse_yaml(compose.replace(old, new)), smoke.PROJECT), smoke.Site()
@@ -2693,7 +2698,7 @@ class Listing:
 
 
 def run_with(docker: Any, site: Any, **more: Any) -> Any:
-    return collecting(**{"image": CANDIDATE, "compose": OVERVIEW, "site": site, "docker": docker, **more})
+    return collecting(**{"image": CANDIDATE, "compose": COMPOSE_FILE, "site": site, "docker": docker, **more})
 
 
 @pytest.mark.parametrize(
@@ -2968,7 +2973,7 @@ def test_a_value_is_hidden_before_a_text_is_cut_so_no_half_of_it_slips_through(b
     out = io.StringIO()
     mask = smoke.Mask()
     report = smoke.Report(mask, actions=True, stream=out)
-    run = smoke.Run(image=CANDIDATE, compose=OVERVIEW, report=report, docker=bench)
+    run = smoke.Run(image=CANDIDATE, compose=COMPOSE_FILE, report=report, docker=bench)
     mask.add(SECRET)
     line = "x" * 190 + SECRET
     assert run.text(f"vorher\n{line}\n", 1, 200) == "x" * 190 + "***"
@@ -2995,7 +3000,7 @@ def waiting_run(
 
     report = smoke.Report(smoke.Mask(), actions=True, stream=io.StringIO())
     return smoke.Run(
-        image=CANDIDATE, compose=OVERVIEW, report=report, docker=docker, clock=clock, **more
+        image=CANDIDATE, compose=COMPOSE_FILE, report=report, docker=docker, clock=clock, **more
     ), calls
 
 
@@ -3070,7 +3075,7 @@ def test_waiting_for_the_update_reads_update_state_until_it_is_final(tmp_path: P
     clock = FakeClock()
     out = io.StringIO()
     report = smoke.Report(smoke.Mask(), actions=True, stream=out)
-    run = smoke.Run(image=CANDIDATE, compose=OVERVIEW, report=report, docker=Listing(), clock=clock)
+    run = smoke.Run(image=CANDIDATE, compose=COMPOSE_FILE, report=report, docker=Listing(), clock=clock)
     update = tmp_path / "update"
     update.mkdir()
 
@@ -3105,7 +3110,7 @@ def test_the_report_of_an_update_says_what_the_files_say_even_when_docker_cannot
     clock = FakeClock()
     report = smoke.Report(smoke.Mask(), actions=True, stream=io.StringIO())
     run = smoke.Run(
-        image=CANDIDATE, compose=OVERVIEW, report=report, docker=Listing(), clock=clock, total_s=10.0
+        image=CANDIDATE, compose=COMPOSE_FILE, report=report, docker=Listing(), clock=clock, total_s=10.0
     )
     update = tmp_path / "update"
     update.mkdir()
@@ -3139,7 +3144,7 @@ def stowly(tmp_path: Path, site: Any, web: Path, settings: Settings) -> Iterator
 def test_the_checks_from_outside_pass_against_the_real_server(stowly: Path, site: Any) -> None:
     out = io.StringIO()
     report = smoke.Report(smoke.Mask(), actions=True, stream=out)
-    run = smoke.Run(image=CANDIDATE, compose=OVERVIEW, report=report, site=site, docker=Listing())
+    run = smoke.Run(image=CANDIDATE, compose=COMPOSE_FILE, report=report, site=site, docker=Listing())
     stage = report.stage(2, "Compose")
     assert smoke.checks_from_outside(run, stage) is True
     assert stage.failed == [], out.getvalue()
@@ -3174,13 +3179,15 @@ def test_https_is_checked_against_the_authority_and_says_so_when_it_cannot(
 ) -> None:
     out = io.StringIO()
     report = smoke.Report(smoke.Mask(), actions=True, stream=out)
-    run = smoke.Run(image=CANDIDATE, compose=OVERVIEW, report=report, site=site, docker=Listing())
+    run = smoke.Run(image=CANDIDATE, compose=COMPOSE_FILE, report=report, site=site, docker=Listing())
     stage = report.stage(2, "Compose")
     # Die CA eines anderen Stowly: HTTPS antwortet, aber das Zertifikat stammt nicht von ihr.
     other = smoke.Site(*free_ports(3))
     elsewhere = serve(server_settings(settings, tmp_path / "anderes", web, other))
     try:
-        foreign = smoke.Run(image=CANDIDATE, compose=OVERVIEW, report=report, site=other, docker=Listing())
+        foreign = smoke.Run(
+            image=CANDIDATE, compose=COMPOSE_FILE, report=report, site=other, docker=Listing()
+        )
         wrong = smoke.fetch_ca(foreign, stage, "andere CA")
     finally:
         elsewhere.stop()
@@ -3201,7 +3208,7 @@ def test_an_image_without_the_web_app_is_told_apart_from_one_that_does_not_answe
     empty.mkdir()
     out = io.StringIO()
     report = smoke.Report(smoke.Mask(), actions=True, stream=out)
-    run = smoke.Run(image=CANDIDATE, compose=OVERVIEW, report=report, site=site, docker=Listing())
+    run = smoke.Run(image=CANDIDATE, compose=COMPOSE_FILE, report=report, site=site, docker=Listing())
     stage = report.stage(2, "Compose")
     serving = serve(server_settings(settings, tmp_path / "stowly", empty, site))
     try:
@@ -3328,8 +3335,11 @@ def test_what_stage_four_and_the_counter_test_set_is_refused_by_the_rule_of_the_
         assert smoke.values_shown("\n".join(found.errors), entries) == []
         for _attempt in range(20):
             assert all(smoke.refused_value(name) != stowly_config.REFUSED[name].harmless for name in names)
+    # Stufe 7: ein Name, den 0.6.1 noch las und mit diesem Wert annahm (dieselbe Prüfung wie heute für den
+    # Kontakt aus der App); der Kandidat verweigert ihn mit jedem Wert.
     name, value = smoke.COUNTER_ENV.split("=", 1)
-    assert stowly_config.REFUSED[name].harmless is None
+    assert (name, value) == ("STOWLY_PUSH_CONTACT", smoke.CONTACT) and stowly_config.push_contact_valid(value)
+    assert stowly_config.REFUSED[name].harmless is None and name not in stowly_config.ENVIRONMENT
     (error,) = stowly_config.leftovers({name: value}).errors
     assert error.startswith(f"{smoke.CONFIG_ERROR}{name} gibt es nicht mehr. ")
     assert (smoke.CONFIG_ERROR, smoke.NO_EFFECT, smoke.UNKNOWN) == (
@@ -3380,7 +3390,7 @@ def test_times_are_read_the_way_the_updater_and_docker_write_them() -> None:
 
 
 def test_all_stages_pass_and_leave_nothing_behind(
-    bench: Bench, overview: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    bench: Bench, compose_file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Der Lauf des Jobs "image": alle sieben Stufen. Bestanden ist er nur ohne jede Annotation außer dem
     Hinweis am Ende; der passt in eine Annotation und nennt je Stufe die Zahlen und, was die wichtigen
@@ -3391,7 +3401,7 @@ def test_all_stages_pass_and_leave_nothing_behind(
     bench.volumes["nachbar-data"].mkdir()
     bench.networks.add("nachbar_default")
     bench.images["sha256:" + "f" * 64] = {"Id": "sha256:" + "f" * 64, "RepoTags": ["nachbar:1"], "Config": {}}
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code = smoke.execute(run, list(smoke.STAGES))
     out, elsewhere = run.out.getvalue(), capsys.readouterr()
     assert code == 0, out
@@ -3401,7 +3411,7 @@ def test_all_stages_pass_and_leave_nothing_behind(
     assert out.splitlines()[-1] == notice and len(shown) <= smoke.ANNOTATION_MAX
     assert_no_commands_but(out, "notice")
     lines = shown.split("\n")
-    counts = {1: 10, 2: 28, 3: 21, 4: 7, 5: 81, 6: 10, 7: 32}
+    counts = {1: 10, 2: 28, 3: 21, 4: 10, 5: 81, 6: 10, 7: 32}
     assert list(smoke.STAGES) == list(counts) and len(lines) == len(counts) + 1
     for line, (number, stage) in zip(lines, smoke.STAGES.items(), strict=False):
         assert line.startswith(
@@ -3418,7 +3428,7 @@ def test_all_stages_pass_and_leave_nothing_behind(
         (5, "; Update endet mit done (nach 20 s); "),
         (6, "; keine Datei update/updater (nach 35 s); "),
         (7, "127.0.0.1: 0.6.1 ist healthy (nach 6 s) / Update endet mit failed (nach 130 s) / "),
-        (7, "STOWLY_DEV: 0.6.1 ist healthy (nach 6 s) / Update endet mit failed (nach 200 s) / "),
+        (7, f"{COUNTER_NAME}: 0.6.1 ist healthy (nach 6 s) / Update endet mit failed (nach 200 s) / "),
     ):
         assert measured in lines[number - 1], (number, measured)
 
@@ -3434,7 +3444,9 @@ def test_all_stages_pass_and_leave_nothing_behind(
         for call in bench.called("run", "--detach", "--name", smoke.REFUSER)
         for item in env_options(call)
     ]
-    assert len(refused) == 3 and not any(value in out for value in refused)
+    assert len(refused) == sum(map(len, smoke.REFUSED_STARTS)) == 4 and not any(
+        value in out for value in refused
+    )
 
     # Nichts bleibt: keine Container, kein Volume, kein Netz, kein vergebener Name, kein abgeleitetes Image,
     # kein Ordner. Was anderen gehört, steht noch da, und kein Aufruf hat es genannt.
@@ -3456,12 +3468,12 @@ def test_all_stages_pass_and_leave_nothing_behind(
 
 
 def test_both_stages_pass_and_leave_nothing_behind(
-    bench: Bench, overview: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    bench: Bench, compose_file: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Die Stufen 2 und 5, die es vor Runde 1 allein gab: Compose und der Weg des Anwenders. Zu Stufe 5 gehören
     seitdem der Befehl der App in sh und bash, ein zweites Update durch den neuen Updater und der Weg zurück
     auf 0.6.1."""
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code = smoke.execute(run, [2, 5])
     out, elsewhere = run.out.getvalue(), capsys.readouterr()
     assert code == 0, out
@@ -3545,12 +3557,12 @@ def test_both_stages_pass_and_leave_nothing_behind(
 
 
 def test_stage_one_reads_the_image_and_starts_it_with_nothing_but_the_ports(
-    bench: Bench, overview: Path
+    bench: Bench, compose_file: Path
 ) -> None:
     """Stufe 1 für sich (Fall a: Nichts klebt). ``--check`` und der Start laufen durch ``main`` mit dem Ort des
     Images; der Start bekommt nur die Ports, keine Variable und kein Argument. Die Probe ruft der Lauf dreimal
     im Container auf."""
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [1]), run.out.getvalue()
     assert code == 0, out
     site = bench.site
@@ -3581,12 +3593,12 @@ def test_stage_one_reads_the_image_and_starts_it_with_nothing_but_the_ports(
 
 
 def test_stage_three_starts_the_candidate_with_what_can_stick_from_0_6_1(
-    bench: Bench, overview: Path
+    bench: Bench, compose_file: Path
 ) -> None:
     """Stufe 3 für sich (Fall c: Alles klebt). Am ersten Container stehen die 13 Werte von 0.6.1, sein Befehl
     und seine Probe mit ihren Zeiten, am zweiten die Zeilen der alten Vorlage. Beide werden healthy; im Log des
     Laufs stehen von beiden nur die Namen."""
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [3]), run.out.getvalue()
     assert code == 0, out
     first, second = bench.called("run", "--detach", "--name", SERVER)
@@ -3602,33 +3614,35 @@ def test_stage_three_starts_the_candidate_with_what_can_stick_from_0_6_1(
 
 
 def test_stage_four_starts_with_names_of_the_refusal_list_and_shows_only_the_names(
-    bench: Bench, overview: Path, tmp_path: Path
+    bench: Bench, compose_file: Path, tmp_path: Path
 ) -> None:
-    """Stufe 4 für sich: drei Starts ohne Netz und ohne Ports, zwei mit Namen der Abbruch-Liste, einer mit
-    einem leeren Ordner über der Web-App. Die Werte entstehen im Lauf, sind nie die harmlosen alten und stehen
-    in keiner Ausgabe."""
-    run = new_run(bench, overview)
+    """Stufe 4 für sich: vier Starts ohne Netz und ohne Ports, drei mit Namen der Abbruch-Liste (darunter einer,
+    den es nur noch in der App gibt), einer mit einem leeren Ordner über der Web-App. Die Werte entstehen im
+    Lauf, sind nie die harmlosen alten und stehen in keiner Ausgabe."""
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [4]), run.out.getvalue()
     assert code == 0, out
     starts = bench.called("run", "--detach", "--name", smoke.REFUSER)
-    assert len(starts) == 3 and all(call[4:6] == ("--network", "none") for call in starts)
+    assert len(starts) == 4 and all(call[4:6] == ("--network", "none") for call in starts)
     assert [smoke.env_names(env_options(call)) for call in starts] == [*map(list, smoke.REFUSED_STARTS), []]
-    for item in env_options(starts[0]) + env_options(starts[1]):
+    assert ("STOWLY_BACKUP_RECIPIENTS",) in smoke.REFUSED_STARTS
+    for item in (item for call in starts[:-1] for item in env_options(call)):
         name, value = item.split("=", 1)
         assert value != stowly_config.REFUSED[name].harmless and value not in out
     assert "--env STOWLY_PORT=… --env STOWLY_DATA_DIR=… stowly:kandidat" in out
-    folder = starts[2][starts[2].index("--volume") + 1]
+    assert "--env STOWLY_BACKUP_RECIPIENTS=… stowly:kandidat" in out
+    folder = starts[-1][starts[-1].index("--volume") + 1]
     assert folder.endswith(":/app/web:ro") and "stowly-image-test-leer-" in folder
     assert bench.containers == {} and list((tmp_path / "tmp").iterdir()) == []
 
 
 def test_stage_five_goes_on_with_the_command_of_the_app_a_second_update_and_the_way_back(
-    bench: Bench, overview: Path
+    bench: Bench, compose_file: Path
 ) -> None:
     """Stufe 5 nach dem ersten Update: Den Befehl, den die App jetzt zeigt, führt der Lauf in sh und in bash
     aus; jedes Mal ersetzt er den Updater aus 0.5.1 durch einen aus dem Image, das in ``stowly`` läuft. Dann
     ein zweites Update (Fall b: Nur der Rest klebt), zuletzt der Weg zurück auf 0.6.1 mit demselben Ordner."""
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
     assert code == 0, out
     assert [binary for binary, _line in bench.shells] == list(smoke.SHELLS)
@@ -3650,12 +3664,12 @@ def test_stage_five_goes_on_with_the_command_of_the_app_a_second_update_and_the_
 
 
 def test_stage_six_runs_the_command_of_the_app_next_to_compose_and_the_updater_keeps_quiet(
-    bench: Bench, overview: Path
+    bench: Bench, compose_file: Path
 ) -> None:
     """Stufe 6 für sich: Neben dem Container aus Docker Compose legt der Befehl der App den Updater an. Der echte
     Updater erkennt das Ziel an dem Label, das Compose setzt, und meldet sich nicht."""
     assert updater_run.COMPOSE_LABEL == COMPOSE_PROJECT_LABEL
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [6]), run.out.getvalue()
     assert code == 0, out
     ((binary, line),) = bench.shells
@@ -3674,11 +3688,13 @@ def test_stage_six_runs_the_command_of_the_app_next_to_compose_and_the_updater_k
     assert bench.containers == {} and bench.volumes == {} and bench.tags() == {CANDIDATE}
 
 
-def test_stage_seven_lets_both_counter_updates_fail_and_0_6_1_runs_on(bench: Bench, overview: Path) -> None:
+def test_stage_seven_lets_both_counter_updates_fail_and_0_6_1_runs_on(
+    bench: Bench, compose_file: Path
+) -> None:
     """Stufe 7 für sich: Das abgeleitete Image lauscht nur an 127.0.0.1; die alte Probe fände es gesund, die
-    des Images nicht, und das Update scheitert. Mit ``STOWLY_DEV`` am Container startet der Kandidat nicht, und
-    der Grund steht im Log. Beide Male läuft danach derselbe Container mit 0.6.1."""
-    run = new_run(bench, overview)
+    des Images nicht, und das Update scheitert. Mit ``STOWLY_PUSH_CONTACT`` am Container startet 0.6.1, der
+    Kandidat aber nicht, und der Grund steht im Log. Beide Male läuft danach derselbe Container mit 0.6.1."""
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [7]), run.out.getvalue()
     assert code == 0, out
     repository = bench.site.repository
@@ -3695,7 +3711,9 @@ def test_stage_seven_lets_both_counter_updates_fail_and_0_6_1_runs_on(bench: Ben
         r"antwortet Stowly nicht \([^)]*Connection refused[^)]*\)\.\)\n",
         out,
     ), out
-    assert re.search(r"\n  ok     STOWLY_DEV: das Log nennt den Grund \(.*Log.*\)\n", out), out
+    assert re.search(rf"\n  ok     {COUNTER_NAME}: das Log nennt den Grund \(.*Log.*\)\n", out), out
+    # Gesetzt ist sie am Container wie aus DSM, mit 0.6.1.
+    assert [call for call in bench.called("run", "--detach", "--name", SERVER) if smoke.COUNTER_ENV in call]
     (notice,) = annotations(out, "notice")
     assert decoded(notice).startswith("Stufe 7 (Gegenproben): 32 von 32 Prüfungen bestanden in ")
     # Das abgeleitete Image ist danach ganz weg; die geladenen bleiben unter ihrem Namen.
@@ -3974,20 +3992,20 @@ REFUSED_BOTH = "Konfigurationsfehler: STOWLY_PORT … | Konfigurationsfehler: ST
         ),
         pytest.param(
             7,
-            not_refused("STOWLY_DEV"),
+            not_refused("STOWLY_PUSH_CONTACT"),
             [
-                "STOWLY_DEV: Update endet mit failed. Erwartet: update/state: state=failed, version=99.0.0, "
+                "STOWLY_PUSH_CONTACT: Update endet mit failed. Erwartet: update/state: state=failed, version=99.0.0, "
                 "from=0.6.1. Gekommen: nach 20 s: state=done, version=99.0.0, from=0.6.1, message=Aktualisiert von "
                 "0.6.1 auf 99.0.0."
             ],
             "\nupdate/state: state=done | version=99.0.0 | from=0.6.1 | at=",
-            id="7-dev-not-refused",
+            id="7-push-contact-not-refused",
         ),
     ],
 )
 def test_each_stage_turns_red_where_0_7_would_fail_the_user(
     bench: Bench,
-    overview: Path,
+    compose_file: Path,
     monkeypatch: pytest.MonkeyPatch,
     stage: int,
     change: Callable[[Bench, pytest.MonkeyPatch], None],
@@ -3999,7 +4017,7 @@ def test_each_stage_turns_red_where_0_7_would_fail_the_user(
     erkennt: Jede Stufe meldet Rot, mit einem Fehler je Prüfung, die es merkt, und räumt trotzdem auf. Ein
     Umbau des Prüfstands darf keine dieser Sicherungen still lösen."""
     change(bench, monkeypatch)
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [stage]), run.out.getvalue()
     assert code == 1, out
     found = [decoded(error) for error in annotations(out, "error")]
@@ -4021,13 +4039,13 @@ def test_each_stage_turns_red_where_0_7_would_fail_the_user(
     )
 
 
-def test_stage_two_alone_and_what_it_asks_of_docker(bench: Bench, overview: Path) -> None:
-    run = new_run(bench, overview)
+def test_stage_two_alone_and_what_it_asks_of_docker(bench: Bench, compose_file: Path) -> None:
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [2]), run.out.getvalue()
     assert code == 0, out
     assert "=== Stufe 2: Compose ===" in out and "Stufe 5" not in out
-    # Die Datei wird gefahren, wie sie in der Übersicht steht.
-    assert f"    | {smoke.read_compose(overview).splitlines()[2]}" in out
+    # Die Datei wird gefahren, wie sie im Repository steht.
+    assert f"    | {smoke.read_compose(compose_file).splitlines()[2]}" in out
     steps = [call[5:] for call in bench.called("compose", "--project-name", smoke.PROJECT, "--file")]
     assert steps == [
         ("config", "--format", "json"),
@@ -4050,9 +4068,11 @@ def test_stage_two_alone_and_what_it_asks_of_docker(bench: Bench, overview: Path
     assert bench.called("pull") == [] and bench.called("run") == []
 
 
-def test_green_would_prove_nothing_if_compose_took_the_published_image(bench: Bench, overview: Path) -> None:
+def test_green_would_prove_nothing_if_compose_took_the_published_image(
+    bench: Bench, compose_file: Path
+) -> None:
     bench.compose_pulls = True
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [2]), run.out.getvalue()
     assert code == 1, out
     errors = annotations(out, "error")
@@ -4077,9 +4097,9 @@ def test_green_would_prove_nothing_if_compose_took_the_published_image(bench: Be
 
 
 def test_a_failed_update_is_reported_with_state_log_and_containers_and_without_secrets(
-    bench: Bench, overview: Path, capsys: pytest.CaptureFixture[str]
+    bench: Bench, compose_file: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     bench.update_outcome = "failed"
     bench.leak = lambda: run.mask.values
     code = smoke.execute(run, [5])
@@ -4125,14 +4145,14 @@ def test_a_failed_update_is_reported_with_state_log_and_containers_and_without_s
 
 
 def test_the_diagnosis_of_a_failed_update_keeps_what_matters_within_the_limit(
-    bench: Bench, overview: Path
+    bench: Bench, compose_file: Path
 ) -> None:
     """Eine Annotation endet nach 3000 Zeichen, und sie ist alles, was ohne Anmeldung zu sehen ist. Auch wenn
     das Log der neuen Version aus langen Zeilen besteht, stehen darin der Zustand der Container und das Ende
     von update/log; gekürzt wird hinten, an den Logs der Container."""
     bench.update_outcome = "failed"
     bench.log_lines = [f"Zeile {number} der neuen Version: " + "x" * 400 for number in range(40)]
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     assert smoke.execute(run, [5]) == 1
     (error,) = annotations(run.out.getvalue(), "error")
     shown = decoded(error)
@@ -4152,7 +4172,7 @@ def test_the_diagnosis_of_a_failed_update_keeps_what_matters_within_the_limit(
 
 
 def test_green_would_not_tell_the_cases_apart_if_everything_stuck_to_the_clone(
-    bench: Bench, overview: Path
+    bench: Bench, compose_file: Path
 ) -> None:
     """Kennt die Klonregel des Updaters das alte Image nicht, klebt alles vom alten Container, auch seine
     Probe und seine Labels, und der Updater meldet trotzdem ``done`` (docs/plan-0.7.md, Abschnitt 3). Liefe
@@ -4161,7 +4181,7 @@ def test_green_would_not_tell_the_cases_apart_if_everything_stuck_to_the_clone(
     von DSM zählt nicht dazu. Das zweite Update erbt den Fehler: Der Updater liest die laufende Version dann
     aus dem Tag, unter dem der Kandidat kam."""
     bench.update_outcome = "sticky"
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
     assert code == 1, out
     old, new = (image["Config"]["Labels"] for image in (image_of("6", smoke.OLD_VERSION), candidate_image()))
@@ -4197,13 +4217,13 @@ def test_green_would_not_tell_the_cases_apart_if_everything_stuck_to_the_clone(
     ],
 )
 def test_stage_five_turns_red_when_the_update_only_claims_to_be_done(
-    bench: Bench, overview: Path, outcome: str, first: str, said: str
+    bench: Bench, compose_file: Path, outcome: str, first: str, said: str
 ) -> None:
     """Die Gegenproben zum Update: keine Meldung, ``done`` ohne das Ergebnis, das falsche Image, der alte
     Container noch da, ein leerer Datenordner. Jede muss Rot ergeben, und zwar an der Prüfung, die es
     zuerst merkt; ein Umbau des Prüfstands darf keine dieser Sicherungen still lösen."""
     bench.update_outcome = outcome
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
     assert code == 1, out
     found = decoded(annotations(out, "error")[0]).split("\n")[0]
@@ -4216,12 +4236,12 @@ def test_stage_five_turns_red_when_the_update_only_claims_to_be_done(
     assert "Alles entfernt, was der Lauf angelegt hat." in out
 
 
-def test_a_pull_that_fails_at_the_network_is_tried_again(bench: Bench, overview: Path) -> None:
+def test_a_pull_that_fails_at_the_network_is_tried_again(bench: Bench, compose_file: Path) -> None:
     """Für registry:2 gibt es nur eine Quelle. Ein einzelner Fehler im Netz soll keine Runde kosten: bis zu
     drei Versuche mit kurzer Pause. Was eine Registry ablehnt, wird nicht wiederholt; der Test zu ghcr.io
     und Docker Hub weiter unten zählt die Aufrufe."""
     bench.net_errors = {smoke.REGISTRY_IMAGE: 2, f"{smoke.RELEASED}:0.6.1": 1}
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
     assert code == 0, out
     assert annotations(out, "error") == [] and annotations(out, "warning") == []
@@ -4236,7 +4256,7 @@ def test_a_pull_that_fails_at_the_network_is_tried_again(bench: Bench, overview:
 
     # Dreimal gescheitert ist gescheitert, und der Befund nennt, was docker zuletzt gesagt hat.
     bench.net_errors = {smoke.REGISTRY_IMAGE: 3}
-    again = new_run(bench, overview)
+    again = new_run(bench, compose_file)
     assert smoke.execute(again, [5]) == 1
     (error,) = annotations(again.out.getvalue(), "error")
     assert decoded(error) == (
@@ -4247,11 +4267,13 @@ def test_a_pull_that_fails_at_the_network_is_tried_again(bench: Bench, overview:
     assert len(bench.called("pull")) == 9 and bench.containers == {}
 
 
-def test_a_registry_that_does_not_answer_is_reported_with_what_it_said(bench: Bench, overview: Path) -> None:
+def test_a_registry_that_does_not_answer_is_reported_with_what_it_said(
+    bench: Bench, compose_file: Path
+) -> None:
     """Der Container der Registry läuft, aber /v2/ antwortet nie mit 200: Im Befund steht, was die Probe
     zuletzt sah, nicht die Container-ID, die ``docker run -d`` ausgibt."""
     bench.registry_status = 503
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     assert smoke.execute(run, [5]) == 1
     (error,) = annotations(run.out.getvalue(), "error")
     lines = decoded(error).split("\n")
@@ -4264,13 +4286,13 @@ def test_a_registry_that_does_not_answer_is_reported_with_what_it_said(bench: Be
 
 
 def test_what_ghcr_does_not_hand_out_comes_from_docker_hub_and_a_warning_says_so(
-    bench: Bench, overview: Path
+    bench: Bench, compose_file: Path
 ) -> None:
     """Der Lauf fragt ghcr.io ohne Anmeldung. Gibt es die veröffentlichten Images so nicht heraus, kommen
     dieselben von Docker Hub: Die Stufe läuft wie sonst, und ein Hinweis nennt den Grund."""
     for version in ("0.6.1", "0.5.1"):
         bench.remote[f"{smoke.HUB}:{version}"] = bench.remote.pop(f"{smoke.RELEASED}:{version}")
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
     assert code == 0, out
     assert annotations(out, "error") == []
@@ -4306,10 +4328,10 @@ def test_what_ghcr_does_not_hand_out_comes_from_docker_hub_and_a_warning_says_so
 
 
 def test_released_images_that_come_from_neither_place_end_the_stage_with_both_reasons(
-    bench: Bench, overview: Path
+    bench: Bench, compose_file: Path
 ) -> None:
     del bench.remote[f"{smoke.RELEASED}:0.5.1"]
-    run = new_run(bench, overview)
+    run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
     assert code == 1, out
     (error,) = annotations(out, "error")
@@ -4325,8 +4347,10 @@ def test_released_images_that_come_from_neither_place_end_the_stage_with_both_re
     assert bench.tags() == {CANDIDATE, f"{smoke.RELEASED}:0.6.1", smoke.REGISTRY_IMAGE}
 
 
-def test_an_error_inside_the_script_is_reported_and_cleaned_up_after(bench: Bench, overview: Path) -> None:
-    run = new_run(bench, overview)
+def test_an_error_inside_the_script_is_reported_and_cleaned_up_after(
+    bench: Bench, compose_file: Path
+) -> None:
+    run = new_run(bench, compose_file)
     with mock.patch.object(smoke, "checks_from_outside", side_effect=KeyError(SECRET)):
         run.mask.add(SECRET)
         assert smoke.execute(run, [2]) == 1
@@ -4341,7 +4365,7 @@ def test_an_error_inside_the_script_is_reported_and_cleaned_up_after(bench: Benc
         mock.patch.object(smoke, "checks_from_outside", side_effect=KeyboardInterrupt),
         pytest.raises(KeyboardInterrupt),
     ):
-        smoke.execute(run := new_run(bench, overview), [2])
+        smoke.execute(run := new_run(bench, compose_file), [2])
     assert bench.containers == {} and bench.volumes == {} and bench.tags() == {CANDIDATE}
     out = run.out.getvalue()
     assert "Alles entfernt, was der Lauf angelegt hat." in out and "Nicht bestanden." in out
@@ -4413,7 +4437,7 @@ def test_the_wrong_image_is_reported_even_when_the_time_ends_before_the_diagnosi
     out = io.StringIO()
     report = smoke.Report(smoke.Mask(), actions=True, stream=out)
     run = smoke.Run(
-        image=CANDIDATE, compose=OVERVIEW, report=report, docker=docker, clock=clock, total_s=50.0
+        image=CANDIDATE, compose=COMPOSE_FILE, report=report, docker=docker, clock=clock, total_s=50.0
     )
     stage = report.stage(2, "Compose")
     name = "es läuft der Kandidat (Image-ID)"
@@ -4427,7 +4451,7 @@ def test_the_wrong_image_is_reported_even_when_the_time_ends_before_the_diagnosi
 
 
 def test_a_stage_stops_without_deleting_when_something_appears_under_one_of_its_names(
-    bench: Bench, overview: Path, monkeypatch: pytest.MonkeyPatch
+    bench: Bench, compose_file: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Die Schutzprüfung läuft vor jeder Stufe neu. Legt zwischen den Stufen jemand anderes einen Container
     ``stowly`` an, bricht Stufe 5 ab, ohne ihn anzufassen."""
@@ -4441,7 +4465,7 @@ def test_a_stage_stops_without_deleting_when_something_appears_under_one_of_its_
             appeared.append(len(bench.calls))
         return bench(*args, **more)
 
-    run = collecting(image=CANDIDATE, compose=overview, site=bench.site, docker=docker, clock=bench.clock)
+    run = collecting(image=CANDIDATE, compose=compose_file, site=bench.site, docker=docker, clock=bench.clock)
     code, out = smoke.execute(run, [2, 5]), run.out.getvalue()
     assert code == 1, out
     (error,) = annotations(out, "error")
@@ -4464,7 +4488,7 @@ def test_a_stage_stops_without_deleting_when_something_appears_under_one_of_its_
 
 
 def test_sigterm_ends_the_run_like_ctrl_c_and_cleans_up_first(
-    bench: Bench, overview: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    bench: Bench, compose_file: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Der ganze Weg durch ``main``: Das Signal kommt, während der Container der Stufe 2 läuft. Der Lauf
     räumt auf und endet mit 130, wie nach Strg+C."""
@@ -4486,7 +4510,7 @@ def test_sigterm_ends_the_run_like_ctrl_c_and_cleans_up_first(
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     before = signal.getsignal(signal.SIGTERM)
     # Hier schreibt der Prüfstand wirklich auf stdout: erst lesen, dann prüfen (siehe ``collecting``).
-    code = smoke.main(["--image", CANDIDATE, "--local", "--stages", "2,5", "--compose", str(overview)])
+    code = smoke.main(["--image", CANDIDATE, "--local", "--stages", "2,5", "--compose", str(compose_file)])
     out = capsys.readouterr().out
     assert code == 130 and len(sent) == 1, out
     assert bench.containers == {} and bench.volumes == {}
@@ -4505,9 +4529,11 @@ def test_sigterm_ends_the_run_like_ctrl_c_and_cleans_up_first(
     assert signal.getsignal(signal.SIGTERM) is before
 
 
-def test_when_the_time_is_up_the_stage_ends_and_everything_is_removed(bench: Bench, overview: Path) -> None:
+def test_when_the_time_is_up_the_stage_ends_and_everything_is_removed(
+    bench: Bench, compose_file: Path
+) -> None:
     bench.health_after = 10_000.0
-    run = new_run(bench, overview, total_s=120.0)
+    run = new_run(bench, compose_file, total_s=120.0)
     code, out = smoke.execute(run, [2, 5]), run.out.getvalue()
     assert code == 1, out
     errors = [decoded(error).split("\n")[0] for error in annotations(out, "error")]
@@ -4526,10 +4552,24 @@ def test_when_the_time_is_up_the_stage_ends_and_everything_is_removed(bench: Ben
 
 # So viel Zeit bekommen im Job "image" Checkout, Buildx und der Bau des Images ohne Cache.
 BUILD_S = 9 * 60
+# Im Release, nur nach einem bestandenen Image-Test: derselbe Bau aus dem Cache, hochgeladen nach ghcr.io und
+# Docker Hub, und der Vergleich der Image-ID.
+UPLOAD_S = 3 * 60
 
 
 def workflow(name: str) -> dict[str, Any]:
     return parse_yaml((WORKFLOWS / name).read_text("utf-8"))
+
+
+def comment_above(name: str, job: str) -> str:
+    """Die Kommentare einer Workflow-Datei bis zum Job ``job``, als ein Text."""
+    head = (WORKFLOWS / name).read_text("utf-8").split(f"\n  {job}:\n", 1)[0]
+    return " ".join(line.strip().removeprefix("#").strip() for line in head.splitlines())
+
+
+def step_with_id(steps: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
+    (step,) = [step for step in steps if step.get("id") == wanted]
+    return step
 
 
 def test_the_workflow_builds_the_image_like_the_release_and_runs_every_stage() -> None:
@@ -4561,19 +4601,13 @@ def test_the_workflow_builds_the_image_like_the_release_and_runs_every_stage() -
     )
     assert found is not None and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", found.group(1))
 
-    # Derselbe Bau wie im Release: dieselbe Aktion, dieselben Argumente und Labels; nur geladen statt
-    # veröffentlicht.
+    # Derselbe Bau wie der, den das Release prüft: dieselbe Aktion, dieselben Argumente, Labels und Caches,
+    # geladen statt veröffentlicht. Das hochgeladene Image des Releases prüft der Test darunter.
     build = steps[3]["with"]
-    release = next(
-        step["with"]
-        for step in workflow("release.yml")["jobs"]["image"]["steps"]
-        if step.get("uses") == steps[3]["uses"]
-    )
-    assert release["push"] is True and "load" not in release
-    assert build["load"] is True and "push" not in build
-    assert {key: build[key] for key in ("context", "platforms", "cache-from", "cache-to")} == {
-        key: release[key] for key in ("context", "platforms", "cache-from", "cache-to")
-    }
+    release = step_with_id(workflow("release.yml")["jobs"]["image"]["steps"], "kandidat")
+    assert release["uses"] == steps[3]["uses"] and release["with"] == build
+    assert build["load"] is True and build["provenance"] is False and "push" not in build
+    release = release["with"]
 
     def names(block: str) -> list[str]:
         return [line.split("=", 1)[0] for line in block.splitlines()]
@@ -4598,7 +4632,7 @@ def test_the_workflow_builds_the_image_like_the_release_and_runs_every_stage() -
     assert f'sudo ln -s "$(command -v docker)" {smoke.DOCKER_PATH}' in link
     assert "::warning title=Image-Test::" in link and "exit" not in link
 
-    # Der Prüfstand bekommt genau das geladene Image, alle Stufen und die Compose-Datei der Übersicht. Er tritt
+    # Der Prüfstand bekommt genau das geladene Image, alle Stufen und die Compose-Datei zum Kopieren. Er tritt
     # an die Stelle der Shell (exec): Bricht GitHub den Schritt ab, gehen die Signale nur an diesen einen
     # Prozess.
     words = shlex.split(steps[5]["run"])
@@ -4606,11 +4640,11 @@ def test_the_workflow_builds_the_image_like_the_release_and_runs_every_stage() -
     assert words[3:] == [
         *("--image", build["tags"]),
         *("--stages", ",".join(str(number) for number in smoke.STAGES)),
-        *("--compose", "docs/dockerhub.md"),
+        *("--compose", "docker-compose.yml"),
     ]
     assert ":" in build["tags"] and "/" not in build["tags"]
     stages = smoke.stage_numbers(words[6])
-    assert stages == sorted(smoke.STAGES) == list(range(1, 8)) and (ROOT / words[8]) == OVERVIEW
+    assert stages == sorted(smoke.STAGES) == list(range(1, 8)) and (ROOT / words[8]) == COMPOSE_FILE
 
     # Die Frist des Jobs deckt den schlechtesten Fall: alle Stufen bis zur Gesamtfrist des Skripts, danach je
     # Stufe das Aufräumen mit eigener Frist, davor Checkout, Buildx und der Bau ohne Cache. Sonst bräche
@@ -4618,8 +4652,87 @@ def test_the_workflow_builds_the_image_like_the_release_and_runs_every_stage() -
     # dieselben Zahlen.
     worst = smoke.TOTAL_S + len(stages) * smoke.CLEANUP_S
     assert job["timeout-minutes"] * 60 >= worst + BUILD_S
-    head = (WORKFLOWS / "tests.yml").read_text("utf-8").split("\n  image:\n", 1)[0]
-    said = " ".join(line.strip().removeprefix("#").strip() for line in head.splitlines())
+    said = comment_above("tests.yml", "image")
+    assert f"nach höchstens {smoke.TOTAL_S / 60:.0f} Minuten für alle Stufen" in said
+    assert f"je Stufe bis zu {smoke.CLEANUP_S / 60:.0f} Minuten" in said
+
+
+def test_the_release_starts_its_image_before_it_uploads_exactly_that_image() -> None:
+    """Der Image-Test im Release (docs/plan-0.7.md, Abschnitt 5): bauen und laden wie bei jedem Push, die
+    Stufen 1, 2, 3 und 5 gegen genau dieses Image, erst danach anmelden und hochladen, derselbe Bau aus dem
+    Cache. Zuletzt vergleicht der Job die Image-ID des Hochgeladenen mit der des Geprüften; nur wenn der Job
+    durchläuft, folgt das Release."""
+    release = workflow("release.yml")
+    assert list(release["jobs"]) == ["test", "image", "release"]
+    job = release["jobs"]["image"]
+    assert job["needs"] == "test" and release["jobs"]["release"]["needs"] == "image"
+    assert "if" not in job and "if" not in release["jobs"]["release"]
+    assert (job["runs-on"], job["timeout-minutes"]) == ("ubuntu-24.04", 45)
+    # Nicht mehr Rechte als vor dem Image-Test: lesen, und Pakete schreiben für ghcr.io.
+    assert job["permissions"] == {"contents": "read", "packages": "write"}
+    steps = job["steps"]
+    assert [step.get("uses") for step in steps] == [
+        "actions/checkout@v5",
+        None,
+        "docker/setup-buildx-action@v3",
+        "docker/build-push-action@v6",
+        None,
+        None,
+        "docker/login-action@v3",
+        "docker/login-action@v3",
+        "docker/build-push-action@v6",
+        None,
+    ]
+    assert step_with_id(steps, "version") is steps[1]
+    loaded, uploaded = step_with_id(steps, "kandidat"), step_with_id(steps, "hochgeladen")
+    assert (steps.index(loaded), steps.index(uploaded)) == (3, 8)
+
+    # Derselbe Verweis auf Docker wie bei jedem Push; Stufe 5 braucht ihn.
+    pushed = workflow("tests.yml")["jobs"]["image"]["steps"]
+    link = steps[4]["run"]
+    assert link.splitlines()[0] == pushed[4]["run"].splitlines()[0]
+    assert f'sudo ln -s "$(command -v docker)" {smoke.DOCKER_PATH}' in link
+    assert "::warning title=Image-Test::" in link and "exit" not in link
+
+    # Der Image-Test: das geladene Image, die Stufen ohne die Gegenproben, die Compose-Datei zum Kopieren.
+    words = shlex.split(steps[5]["run"])
+    assert words[:3] == ["exec", "python3", "scripts/image_smoke.py"]
+    assert words[3:] == [
+        *("--image", loaded["with"]["tags"]),
+        *("--stages", "1,2,3,5"),
+        *("--compose", "docker-compose.yml"),
+    ]
+    stages = smoke.stage_numbers(words[6])
+    assert stages == [1, 2, 3, 5] and (ROOT / words[8]) == COMPOSE_FILE
+
+    # Angemeldet wird erst nach dem Test: Er läuft wie bei jedem Push ohne Zugang zu einer Registry.
+    assert all("login" not in str(step.get("uses")) for step in steps[:6])
+
+    # Hochgeladen wird derselbe Bau: Argumente, Labels und Caches wie beim geladenen, so kommt jede Schicht aus
+    # dem Cache. Anders sind nur das Ziel und die Provenienz, die wie bis 0.6.1 dazukommt.
+    built, sent = loaded["with"], uploaded["with"]
+    assert sent["push"] is True and "load" not in sent and "provenance" not in sent
+    assert sent["tags"] == "${{ steps.version.outputs.tags }}"
+    assert {key: value for key, value in sent.items() if key not in ("push", "tags")} == {
+        key: value for key, value in built.items() if key not in ("load", "provenance", "tags")
+    }
+
+    # Der Vergleich: die Image-ID des geladenen Images (ohne Provenienz ein einzelnes Manifest) gegen die
+    # Konfiguration des Manifests für linux/amd64, wie die Registry sie zum Digest des Uploads liefert.
+    compare = steps[9]
+    assert compare["env"]["TESTED"] == "${{ steps.kandidat.outputs.imageid }}"
+    assert compare["env"]["DIGEST"] == "${{ steps.hochgeladen.outputs.digest }}"
+    script = compare["run"]
+    assert script.count("docker buildx imagetools inspect --raw ") == 2
+    assert 'select(.platform.os == "linux" and .platform.architecture == "amd64")' in script
+    assert ".config.digest" in script and '[ "$TESTED" != "$uploaded" ]' in script
+    assert "::error title=Release::" in script and script.rstrip().endswith("exit 1\nfi")
+
+    # Die Frist: wie bei jedem Push der schlechteste Fall des Tests samt Bau; hochgeladen wird nur nach einem
+    # bestandenen Test. Der Kommentar über dem Job nennt dieselben Zahlen.
+    worst = smoke.TOTAL_S + len(stages) * smoke.CLEANUP_S
+    assert job["timeout-minutes"] * 60 >= worst + BUILD_S + UPLOAD_S
+    said = comment_above("release.yml", "image")
     assert f"nach höchstens {smoke.TOTAL_S / 60:.0f} Minuten für alle Stufen" in said
     assert f"je Stufe bis zu {smoke.CLEANUP_S / 60:.0f} Minuten" in said
 

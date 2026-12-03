@@ -463,7 +463,7 @@ def test_the_heartbeat_is_readable_by_the_server(host, tmp_path):
         "target": "stowly",
     }
     # So zeigt es der Server in UpdateStatus.
-    settings = Settings.from_env({"STOWLY_PASSWORD": "x"}, data_dir=host.data)
+    settings = Settings.from_env({}, data_dir=host.data)
     db.initialise(settings.database_path.with_name("server.sqlite3"))
     con = db.connect(settings.database_path.with_name("server.sqlite3"))
     try:
@@ -623,8 +623,8 @@ def heartbeat_of(host: Host) -> dict[str, str] | None:
 
 
 def test_a_compose_target_gets_no_heartbeat(host, caplog):
-    """Mit Docker Compose aktualisiert das Skript auf dem Rechner. Ein Herzschlag dieses Updaters hielte die App
-    für bereit, und jedes Update endete mit ``COMPOSE_REFUSED``."""
+    """Mit Docker Compose wird von Hand aktualisiert. Ein Herzschlag dieses Updaters hielte die App für bereit,
+    und jedes Update endete mit ``COMPOSE_REFUSED``."""
     caplog.set_level(logging.INFO, logger="stowly.updater")
     host.engine.containers[DSM_ID]["Config"]["Labels"]["com.docker.compose.project"] = "stowly"
     host.updater.tick()

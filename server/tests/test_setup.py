@@ -12,7 +12,7 @@ from collections.abc import Iterator
 import pytest
 from cryptography import x509
 from fastapi.testclient import TestClient
-from support import Device, events_of
+from support import Device, events_of, without_password
 
 from stowly import db, serverconfig, wizard
 from stowly.app import create_app
@@ -53,7 +53,7 @@ def bench(secure) -> Iterator[tuple[TestClient, Device]]:
 def test_the_status_of_a_new_server(client):
     device = Device(client, "Handy")
     result = status(client, device)
-    assert result["password_source"] == "env"
+    assert result["password_source"] == "app"  # das Passwort gibt es nur in der App
     assert result["steps"] == [
         {"id": step, "state": "open", "ready": False, "changed_at": None} for step in STEPS
     ]
@@ -173,7 +173,7 @@ def test_ready_is_what_the_server_sees(settings):
 
 
 def test_a_household_with_a_password_from_the_app(settings):
-    bare = dataclasses.replace(settings, password=None)
+    bare = without_password(settings)
     with TestClient(create_app(bare)) as client:
         token = client.post(
             "/api/setup/password", json={"password": "erstes-passwort", "device_name": "Handy"}

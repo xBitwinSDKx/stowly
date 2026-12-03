@@ -1,7 +1,7 @@
 """Zustand der Integrationen für die App (docs/integrationen.md, Abschnitt 8; Protokoll 11.4).
 
-Nie darin: ein Token, ein privater Schlüssel, die Adresse von Home Assistant, ``STOWLY_PUSH_CONTACT``,
-Pfade des Rechners oder das Log des Updaters.
+Nie darin: ein Token, ein privater Schlüssel, die Adresse von Home Assistant, der Kontakt für die
+Push-Dienste, Pfade des Rechners oder das Log des Updaters.
 """
 
 import dataclasses
@@ -15,19 +15,18 @@ import pyrage
 import pytest
 from fastapi.testclient import TestClient
 from ha_fake import FakeHA
-from support import Device, mount_backups
+from support import Device, mount_backups, store_ha, store_server_config
 
 from stowly import __version__, db, push, scheduler
 from stowly.api import integrations as endpoint
 from stowly.app import create_app
-from stowly.config import Settings
+from stowly.config import UPDATE_REPO, Settings
 from stowly.contract import ids
 from stowly.contract.api import IntegrationStatus
 
 HA_TOKEN = "ha-token-" + "x" * 40
 SUMMARY_TOKEN = "sensor-token-" + "y" * 40
 CONTACT = "mailto:betrieb@example.org"
-REPO = "beispiel/stowly"
 
 
 def status(client: TestClient, device: Device) -> dict:
@@ -114,20 +113,29 @@ def backups(tmp_path, monkeypatch) -> Path:
 
 
 @pytest.fixture
-def everything(settings, backups) -> Settings:
-    keys = tuple(str(pyrage.x25519.Identity.generate().to_public()) for _ in range(2))
-    return dataclasses.replace(
+def backup_keys() -> list[str]:
+    """Zwei öffentliche Schlüssel der Sicherung, im Test erzeugt."""
+    return [str(pyrage.x25519.Identity.generate().to_public()) for _ in range(2)]
+
+
+@pytest.fixture
+def everything(settings, backups, backup_keys) -> Settings:
+    """Alles in der App eingerichtet, der Server in Wien."""
+    store_server_config(
         settings,
-        timezone="Europe/Vienna",
-        backup_recipients=keys,
+        backup_recipients=backup_keys,
         backup_time="04:15",
-        ha_url="https://ha.example:8123",
-        ha_token=HA_TOKEN,
-        ha_todo_entity="todo.einkaufsliste",
-        ha_summary_token=SUMMARY_TOKEN,
         push_contact=CONTACT,
-        update_repo=REPO,
+        update_enabled=True,
     )
+    store_ha(
+        settings,
+        url="https://ha.example:8123",
+        token=HA_TOKEN,
+        entity="todo.einkaufsliste",
+        sensor=SUMMARY_TOKEN,
+    )
+    return dataclasses.replace(settings, timezone="Europe/Vienna")
 
 
 class Early:
@@ -143,7 +151,7 @@ class Early:
         return None
 
 
-def test_everything_set_up_and_never_a_secret(everything, backups, monkeypatch):
+def test_everything_set_up_and_never_a_secret(everything, backups, backup_keys, monkeypatch):
     monkeypatch.setattr(endpoint, "server_now", lambda: datetime(2026, 11, 14, 9, 0, tzinfo=UTC))
     home = FakeHA()
     home.token = HA_TOKEN
@@ -182,7 +190,7 @@ def test_everything_set_up_and_never_a_secret(everything, backups, monkeypatch):
         "04:15",
         False,
     )
-    assert backup["recipients"] == [f"{key[:8]}…{key[-4:]}" for key in everything.backup_recipients]
+    assert backup["recipients"] == [f"{key[:8]}…{key[-4:]}" for key in backup_keys]
     assert backup["next_at"] == "2026-11-14T09:00:00.000Z"  # 04:15 ist vorbei, noch nichts gelaufen: jetzt
     # Der Ordner im Container gehört seit Stufe B zum Zustand (BackupStatus.folder), die Dateien darin auch.
     assert (backup["folder"], backup["files"]) == (str(backups), [])
@@ -206,7 +214,7 @@ def test_everything_set_up_and_never_a_secret(everything, backups, monkeypatch):
     assert (theirs["push"]["subscriptions"], theirs["push"]["this_device"]) == (1, False)
     assert mine["update"] == {
         "configured": True,
-        "repo": REPO,
+        "repo": UPDATE_REPO,
         "current": __version__,
         "latest": None,
         "latest_name": None,
@@ -235,7 +243,7 @@ def test_everything_set_up_and_never_a_secret(everything, backups, monkeypatch):
         CONTACT,
         "betrieb@example.org",
         vapid_private,
-        *everything.backup_recipients,
+        *backup_keys,
     ):
         assert secret not in text, secret
     for folder in (everything.data_dir, everything.update_dir):
@@ -243,15 +251,14 @@ def test_everything_set_up_and_never_a_secret(everything, backups, monkeypatch):
 
 
 def test_half_set_up_integrations_name_the_reason(settings):
-    half = dataclasses.replace(
-        settings, backup_time="04:15", ha_url="http://ha.example", ha_summary_token=SUMMARY_TOKEN
-    )
-    with TestClient(create_app(half)) as client:
+    store_server_config(settings, backup_time="04:15")
+    store_ha(settings, url="http://ha.example", sensor=SUMMARY_TOKEN)
+    with TestClient(create_app(settings)) as client:
         device = Device(client, "Handy")
         result = status(client, device)
     assert (result["backup"]["configured"], result["backup"]["problem"], result["backup"]["time"]) == (
         False,
-        "Es fehlt ein öffentlicher Schlüssel (in der App oder in STOWLY_BACKUP_RECIPIENTS).",
+        "Es fehlt ein öffentlicher Schlüssel; er gehört in die Einstellungen unter „Sicherung“.",
         "04:15",
     )
     assert result["backup"]["next_at"] is None
@@ -263,7 +270,7 @@ def test_half_set_up_integrations_name_the_reason(settings):
     ) == (
         False,
         "off",
-        "STOWLY_HA_TOKEN und STOWLY_HA_TODO_ENTITY fehlen.",
+        "Für Home Assistant fehlen noch der Token und die To-do-Liste.",
         True,
     )
 

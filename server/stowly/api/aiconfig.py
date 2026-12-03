@@ -1,9 +1,9 @@
 """KI-Vorschläge einrichten: API-Schlüssel und Modell (docs/plan-0.6.md, 2; docs/integrationen.md, 13).
 
 Der Schlüssel liegt wie der Token von Home Assistant in einem eigenen Speicher außerhalb der Datenbank und
-jeder Sicherung (``/data/secrets``); ``STOWLY_ANTHROPIC_API_KEY`` geht vor und sperrt ihn hier (409). Das
-Modell und der Tageszähler stehen in ``server_config``. Keine Antwort enthält den Schlüssel, auch keinen
-Teil davon; jede trägt ``Cache-Control: no-store``, auch jeder Fehler (``app.NoStore``).
+jeder Sicherung (``/data/secrets``). Das Modell und der Tageszähler stehen in ``server_config``. Keine
+Antwort enthält den Schlüssel, auch keinen Teil davon; jede trägt ``Cache-Control: no-store``, auch jeder
+Fehler (``app.NoStore``).
 
 Pfade, Modelle und Beschreibungen sind Vertrag (``docs/openapi.json``); umsetzen heißt, die Rümpfe zu füllen.
 Die Regeln gehören nach ``stowly/aiconfig.py``, der Aufruf von Anthropic nach ``stowly/claude.py``.
@@ -52,13 +52,10 @@ def update_ai_config(
 ) -> AiConfig:
     """Ändert die vorhandenen Felder; wirkt ohne Neustart.
 
-    409 ``conflict``, wenn ``key`` geändert werden soll, der Schlüssel aber aus der Umgebung kommt; 422 mit
-    ``details.errors[].loc = ["body","key"]`` bei einem Schlüssel in falscher Form (nie mit seinem Wert);
-    500, wenn er sich nicht speichern lässt.
+    422 mit ``details.errors[].loc = ["body","key"]`` bei einem Schlüssel in falscher Form (nie mit seinem
+    Wert); 500, wenn er sich nicht speichern lässt.
     """
-    aiconfig.change(
-        get_settings(request), con, _store(request), body, device_id=device["id"], now=timeutil.now()
-    )
+    aiconfig.change(con, _store(request), body, device_id=device["id"], now=timeutil.now())
     response.headers["Cache-Control"] = NO_STORE
     return _config(request, con)
 
@@ -69,9 +66,8 @@ async def check_ai(
 ) -> AiCheck:
     """Prüft Schlüssel und Modell bei Anthropic (``GET /v1/models/{id}``; kostet keine Tokens).
 
-    Ohne Felder die wirksamen Werte. 409, wenn ``key`` angegeben ist, der Schlüssel aber aus der Umgebung
-    kommt; 422 bei einem Schlüssel in falscher Form; 429 ``rate_limited``, wenn schon eine Prüfung läuft
-    oder die letzte weniger als 3 s her ist; 503 ``not_configured`` ohne Schlüssel.
+    Ohne Felder die wirksamen Werte. 422 bei einem Schlüssel in falscher Form; 429 ``rate_limited``, wenn
+    schon eine Prüfung läuft oder die letzte weniger als 3 s her ist; 503 ``not_configured`` ohne Schlüssel.
     """
     settings = get_settings(request)
     current = await run_in_threadpool(aiconfig.effective, settings, con, _store(request))

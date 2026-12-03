@@ -226,7 +226,7 @@ describe("Zustand von Home Assistant", () => {
     };
     server.haStatus = failing;
     expect((await core.integrations.load()).ha).toEqual(failing);
-    server.haStatus = { ...HA_OFF, problem: "STOWLY_HA_TOKEN fehlt.", entity: "todo.einkaufsliste" };
-    expect((await core.integrations.load()).ha).toMatchObject({ configured: false, state: "off", problem: "STOWLY_HA_TOKEN fehlt." });
+    server.haStatus = { ...HA_OFF, problem: "Für Home Assistant fehlt noch der Token.", entity: "todo.einkaufsliste" };
+    expect((await core.integrations.load()).ha).toMatchObject({ configured: false, state: "off", problem: "Für Home Assistant fehlt noch der Token." });
   });
 });

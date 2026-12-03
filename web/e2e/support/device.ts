@@ -12,7 +12,7 @@ import { createCore, type StowlyCore } from "@/core";
 import type { FetchLike } from "@/core/http";
 import type { SchedulerTimers } from "@/core/sync/scheduler";
 
-/** Das Passwort von `python -m stowly --dev`. */
+/** Das Passwort, das `python -m stowly --dev` beim ersten Start als Hash anlegt, solange es keins gibt. */
 export const PASSWORD = "stowly";
 
 export const SECOND = 1_000;

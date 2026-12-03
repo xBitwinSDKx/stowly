@@ -47,7 +47,7 @@ from stowly import (
 )
 from stowly.api import router as api_router
 from stowly.auth import LoginGuard
-from stowly.config import MAX_REQUEST_BYTES, Settings
+from stowly.config import DEV_PASSWORD, MAX_REQUEST_BYTES, Settings
 from stowly.contract.api import RESTORE_MAX_BYTES, ErrorCode
 from stowly.contract.schema import build_openapi
 from stowly.errors import error_response, install_error_handlers, no_store
@@ -146,18 +146,15 @@ class NoStore:
 
 def report_configuration(settings: Settings) -> None:
     """Schreibt beim Start ins Log, was eingerichtet ist und was nur halb (nie einen Token, nie einen Schlüssel,
-    nie das Passwort).
-
-    Passwort, Push, Updates und KI-Vorschläge nach ihren wirksamen Werten: aus der Umgebung oder aus der App.
-    """
+    nie das Passwort), nach den wirksamen Werten aus der App."""
     con = db.connect(settings.database_path)
     try:
-        has_password = auth.has_password(settings, con)
-        contact = serverconfig.push_contact(settings, con)
-        repo = serverconfig.update_repo(settings, con)
-        # Home Assistant aus der Umgebung oder der App, die Tokens im eigenen Speicher.
+        has_password = auth.has_password(con)
+        contact = serverconfig.push_contact(con)
+        repo = serverconfig.update_repo(con)
+        # Home Assistant aus der App, die Tokens im eigenen Speicher.
         ha = haconfig.effective(settings, con)
-        # Die Sicherung ebenso (Umgebung, App, Vorgabe; der Ordner nach serverconfig.backup_folder).
+        # Die Sicherung aus der App oder nach den Vorgaben (der Ordner nach serverconfig.backup_folder).
         backup = serverconfig.backup_setup(settings, con)
         # KI-Vorschläge: Quelle des Schlüssels und Modell (der Schlüssel im eigenen Speicher).
         ai = aiconfig.effective(settings, con)
@@ -176,11 +173,7 @@ def report_configuration(settings: Settings) -> None:
     elif backup.problem is not None:
         log.warning("Keine automatische Sicherung: %s", backup.problem)
     if ha.configured:
-        log.info(
-            "Einkaufsliste nach Bring! über Home Assistant, Liste %s (%s).",
-            ha.entity,
-            "aus der Umgebung" if ha.source == "env" else "aus der App",
-        )
+        log.info("Einkaufsliste nach Bring! über Home Assistant, Liste %s (aus der App).", ha.entity)
     elif ha.problem is not None:
         log.warning("Kein Abgleich mit Home Assistant: %s", ha.problem)
     if ha.sensor_token is not None:
@@ -188,13 +181,11 @@ def report_configuration(settings: Settings) -> None:
     elif ha.sensor_problem is not None:
         log.warning("Sensor für Home Assistant: %s", ha.sensor_problem)
     if contact is None:
-        log.info("Push ist aus: Es gibt keinen Kontakt für die Push-Dienste (App oder STOWLY_PUSH_CONTACT).")
-    if ai.configured:
         log.info(
-            "KI-Vorschläge mit %s, Schlüssel %s.",
-            ai.model.value,
-            "aus der Umgebung" if ai.source == "env" else "aus der App",
+            "Push ist aus: Es gibt keinen Kontakt für die Push-Dienste (Einstellungen, Einrichtung und Zugang)."
         )
+    if ai.configured:
+        log.info("KI-Vorschläge mit %s, Schlüssel aus der App.", ai.model.value)
     elif ai.problem is not None:
         log.warning("KI-Vorschläge: %s", ai.problem)
     if settings.anthropic_base_url is not None:
@@ -244,8 +235,8 @@ def build_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # Läuft erst, wenn die App wirklich bedient wird; der Vertrags-Export kommt nie hierher.
         await run_in_threadpool(report_configuration, settings)
-        # Push, Tagesnachricht und die Abfrage bei GitHub entstehen immer: Sie lesen den wirksamen Wert
-        # (Umgebung oder App) erst beim Einsatz, so wirkt eine Änderung in der App ohne Neustart.
+        # Push, Tagesnachricht und die Abfrage bei GitHub entstehen immer: Sie lesen den Wert aus der App erst
+        # beim Einsatz, so wirkt eine Änderung ohne Neustart.
         sender = push.PushService(settings, transport=push_transport, clock=push_clock)
         app.state.push = sender
         # Aufgaben des Zeitplans (docs/integrationen.md, 1.1), in dieser Reihenfolge: die Sicherung (immer;
@@ -263,7 +254,7 @@ def build_app(
         app.state.scheduler = jobs
         schedule = asyncio.create_task(jobs.run(), name="stowly-scheduler")
         # Der Abgleich mit Home Assistant und Bring! hat seine eigene Schleife (5.4). Sie läuft immer, liest
-        # die Einrichtung (Umgebung oder App) vor jedem Lauf und ruht ohne sie, bis reconfigure sie weckt.
+        # die Einrichtung aus der App vor jedem Lauf und ruht ohne sie, bis reconfigure sie weckt.
         ha = bring.BringSync(settings, app.state.secrets, transport=ha_transport, clock=ha_clock)
         app.state.bring = ha
         ha_task = asyncio.create_task(ha.run(), name="stowly-ha")
@@ -464,7 +455,7 @@ def prepare_database(settings: Settings) -> None:
       kaputten Gestaltung aus einer Sicherung; sonst wäre auch „Rückgängig" unerreichbar.
     * ``lookup`` der Produkte passend zu ``STOWLY_OFF_ENABLED``; scheitert das, steht es im Log, und Stowly
       startet trotzdem (die Prüfung beim Zurückspielen lässt ohnehin nur gültigen Text herein)
-    * das VAPID-Schlüsselpaar für Push, auch ohne ``STOWLY_PUSH_CONTACT`` (docs/integrationen.md, 4.1)
+    * das VAPID-Schlüsselpaar für Push, auch ohne Kontakt für die Push-Dienste (docs/integrationen.md, 4.1)
     """
     db.initialise(settings.database_path)
     con = db.connect(settings.database_path)
@@ -514,12 +505,14 @@ def create_app(
     ai_transport: httpx2.AsyncBaseTransport | None = None,
     ai_clock: off.Clock | None = None,
 ) -> FastAPI:
-    """Anwendung für den Betrieb: legt die Datenbank an und migriert sie, übernimmt ``STOWLY_PASSWORD``
-    als Hash, legt den Ordner für den Austausch mit dem Updater an (``/data/update``,
-    docs/integrationen.md, 10.3) und lädt oder erzeugt die CA samt Zertifikat (Abschnitt 11)."""
+    """Anwendung für den Betrieb: legt die Datenbank an und migriert sie, im Entwicklungsmodus ohne Passwort
+    das feste (``create_dev_password``), legt den Ordner für den Austausch mit dem Updater an
+    (``/data/update``, docs/integrationen.md, 10.3) und lädt oder erzeugt die CA samt Zertifikat
+    (Abschnitt 11)."""
     settings = settings or Settings.from_env()
     prepare_database(settings)
-    adopt_env_password(settings)
+    if settings.dev:
+        create_dev_password(settings)
     updates.prepare_folder(settings)
     app = build_app(
         settings,
@@ -542,11 +535,12 @@ def create_app(
     return app
 
 
-def adopt_env_password(settings: Settings) -> None:
-    """Übernimmt ``STOWLY_PASSWORD`` beim Start als Hash (``auth.adopt_env_password``); nie den Rückfall
-    des Entwicklungsmodus."""
+def create_dev_password(settings: Settings) -> None:
+    """Entwicklungsmodus: Gibt es noch kein Passwort, legt der Start ``DEV_PASSWORD`` als Hash an. Ein
+    vorhandenes bleibt, auch ein in der App geändertes."""
     con = db.connect(settings.database_path)
     try:
-        auth.adopt_env_password(settings, con)
+        if auth.ensure_password(con, DEV_PASSWORD):
+            log.info("Entwicklungsmodus: Das feste Passwort ist angelegt (python -m stowly --help nennt es).")
     finally:
         con.close()

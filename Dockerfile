@@ -5,8 +5,9 @@
 # (/api/pi/bundle.tar.gz), und aus demselben Image läuft auch der Updater-Container
 # (python -m stowly.updater, docs/integrationen.md, 10.7).
 #
-# Auf dem Entwicklungsrechner gibt es kein Docker. Gebaut ist das Image bisher auf einer Synology
-# mit DSM 6.2.4 (docs/betrieb.md, Abschnitt 4.4); die Prüfliste steht in docs/pruefliste.md.
+# Gebaut wird das Image in GitHub Actions, für linux/amd64: bei jedem Push (.github/workflows/tests.yml)
+# und für ein Release (release.yml). Dort prüft es jedes Mal der Image-Test (scripts/image_smoke.py),
+# im Release, bevor es hochgeladen wird. Die Prüfliste steht in docs/pruefliste.md.
 
 # ---------------------------------------------------------------- Web-App bauen
 FROM node:26-slim AS web
@@ -38,8 +39,8 @@ RUN python -I /build/pi_bundle.py /src /out/pi-bundle.tar.gz
 FROM python:3.12-slim
 
 # Für den Druck: die Schriften der Etiketten als Rückfall (DejaVu; der Druckdienst bringt sie in
-# seinem Paket selbst mit, docs/etiketten.md 3.4) und libusb für einen Brother-Drucker am USB
-# (zuschaltbar über docker-compose.usb.yml).
+# seinem Paket selbst mit, docs/etiketten.md 3.4) und libusb für einen Brother-Drucker am USB des
+# Servers. Den gibt es nur mit einem selbst gebauten Image (docs/betrieb.md, Abschnitt 12 und 14.3).
 RUN apt-get update \
     && apt-get install -y --no-install-recommends fonts-dejavu-core libusb-1.0-0 \
     && rm -rf /var/lib/apt/lists/*
@@ -81,7 +82,7 @@ COPY --from=pi-bundle /out/pi-bundle.tar.gz ./pi-bundle.tar.gz
 
 # Eigener Benutzer ohne Rechte; Datenbank, Auftragsspeicher, Etikett-Bilder und die CA liegen im
 # Volume /data (/data/stowly.sqlite3, /data/print/, /data/tls/). Den Ordner der automatischen
-# Sicherungen (/backups) legt das Image absichtlich nicht an: Bindet docker-compose.yml oder DSM dort
+# Sicherungen (/backups) legt das Image absichtlich nicht an: Bindet die Compose-Datei oder DSM dort
 # einen Ordner ein, den uid 10001 beschreiben darf, gehen die Sicherungen dorthin; sonst nach
 # /data/backups im Volume, nie in den Container selbst (docs/plan-einrichtung-b.md, Abschnitt 1). Ein
 # Ordner, den DSM über die Oberfläche anlegt, ist für uid 10001 beschreibbar (docs/plan-einrichtung.md,

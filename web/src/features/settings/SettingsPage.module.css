@@ -97,19 +97,6 @@
   gap: var(--space-1) var(--space-2);
 }
 
-/* Öffentliche Schlüssel der Sicherung: gekürzt, in gleich breiter Schrift */
-.keys {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: var(--space-1);
-}
-
-.key {
-  font-family: var(--font-mono);
-  letter-spacing: 0.02em;
-}
-
 /* Push: Erklärung, Schaltflächen und das Ergebnis der Testnachricht untereinander */
 .push {
   display: grid;
@@ -139,6 +126,16 @@
   display: grid;
   gap: var(--space-2);
   min-width: 0;
+}
+
+/* Aktualisierung: die Wege zum Update untereinander; Befehle brechen am Handy um */
+.ways {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.ways code {
+  overflow-wrap: anywhere;
 }
 
 /* Verweis nach außen (Release auf GitHub): so hoch antippbar wie eine Schaltfläche */
@@ -197,12 +194,6 @@
 /* Die Beschriftung des Felds steht über ihm: „Speichern" auf die Höhe des Felds. */
 .contact > button {
   margin-top: calc(var(--text-sm) * var(--leading-normal) + var(--space-1));
-}
-
-/* Ein Wert, der aus der Umgebung kommt: nur zu sehen */
-.fixed {
-  display: grid;
-  gap: var(--space-1);
 }
 
 @media (min-width: 48rem) {

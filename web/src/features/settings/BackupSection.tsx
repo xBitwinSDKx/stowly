@@ -66,8 +66,7 @@ export interface BackupSectionProps {
  * verschlüsselten Sicherung (letzte gelungene, Fehler, nächster Versuch, die Warnung nach 48
  * Stunden), Schalter und Uhrzeit, die Schlüssel samt „Schlüssel erzeugen" und „Schlüssel prüfen",
  * der Ordner, „Jetzt sichern" mit den Sicherungen zum Herunterladen, „Zurückspielen" und sieben Tage
- * lang „Rückgängig". Was aus der Umgebung kommt, ist gesperrt und so beschriftet. Alles braucht den
- * Server; ohne ihn sagt der Abschnitt, was fehlt.
+ * lang „Rückgängig". Alles braucht den Server; ohne ihn sagt der Abschnitt, was fehlt.
  */
 export function BackupSection({ integrations, onReload, serverConfig }: BackupSectionProps) {
   const status = integrations.status === "ready" ? integrations.value : null;

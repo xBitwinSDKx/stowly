@@ -33,7 +33,7 @@ import httpx2
 
 from stowly import bring, haconfig, texts
 from stowly.config import HA_TODO_ENTITY
-from stowly.contract.api import ConfigSource, ErrorCode, HaCheckInput, HaCheckState
+from stowly.contract.api import ErrorCode, HaCheckInput, HaCheckState
 from stowly.errors import ApiError
 from stowly.off import Clock
 
@@ -61,10 +61,6 @@ REDIRECT = (
 TOO_SLOW = "Home Assistant antwortet zu langsam (die Prüfung dauert höchstens 12 Sekunden)."
 UNEXPECTED_STATES = "Home Assistant antwortet unerwartet (ohne Liste der Entitäten)."
 NO_URL = "Keine Adresse angegeben, und in der App ist keine eingetragen."
-ENV_FIELDS = (
-    "Die Verbindung zu Home Assistant steht in der Umgebung; geprüft wird nur die dort eingetragene (ohne "
-    "Felder)."
-)
 
 
 class TooSoon(Exception):
@@ -121,17 +117,10 @@ def _error(name: str, message: str) -> dict[str, Any]:
 def target(current: haconfig.Effective, body: HaCheckInput) -> Target:
     """Was die Prüfung anfragt. Ohne Felder die wirksame Einrichtung, sonst die angegebenen Werte.
 
-    ``ApiError`` 409, wenn die Verbindung aus der Umgebung kommt und trotzdem Felder angegeben sind (oder
-    dort die Adresse fehlt); 422 mit ``details.errors[].loc`` bei einer ungültigen Adresse oder einem
-    ungültigen Token, oder wenn es gar keine Adresse gibt. Der gespeicherte Token geht nur an seine Adresse.
+    ``ApiError`` 422 mit ``details.errors[].loc`` bei einer ungültigen Adresse oder einem ungültigen Token,
+    oder wenn es gar keine Adresse gibt. Der gespeicherte Token geht nur an seine Adresse.
     """
     fields = body.model_fields_set & {"url", "token"}
-    if current.source == ConfigSource.ENV:
-        if fields:
-            raise ApiError(409, ErrorCode.CONFLICT, ENV_FIELDS)
-        if current.url is None:
-            raise ApiError(409, ErrorCode.CONFLICT, current.problem or haconfig.FROM_ENVIRONMENT)
-        return Target(current.url, current.token, current.ca, current.entity)
     problems: list[dict[str, Any]] = []
     url = current.url
     if "url" in fields:

@@ -4,16 +4,13 @@ Abschnitt 12; docs/sync-protokoll.md, 11.6 und 11.7).
 * **Tabelle** ``server_config`` (Migration 0004): je Schlüssel ein JSON-Wert mit ``updated_at`` und
   ``updated_by`` (das Gerät; NULL = vom Server selbst gelernt). Nie ein Geheimnis: Die Tabelle steht in
   jeder Sicherung. Nicht im Sync; die App liest sie über ``GET /api/server-config`` und ``GET /api/setup``.
-* **Vorrang:** Die Umgebung geht vor. Was dort steht, ist in der App nur zu sehen (``source: env``),
-  ``PATCH`` antwortet dann mit 409.
+* **Quelle** jedes Werts: ``app``, wenn ihn die App gesetzt hat, sonst ``default``.
 
-  - Push-Kontakt: ``STOWLY_PUSH_CONTACT``, sonst der Kontakt aus der App, sonst keiner.
-  - Updates: ``STOWLY_UPDATE_REPO`` (immer an), sonst der Schalter in der App mit dem Repository der
-    Releases (``config.UPDATE_REPO``), sonst aus.
-  - Sicherung (``backup_setup``, docs/plan-einrichtung-b.md, Abschnitt 1): Schlüssel aus
-    ``STOWLY_BACKUP_RECIPIENTS`` vor der Liste aus der App; Uhrzeit ``STOWLY_BACKUP_TIME``, sonst App,
-    sonst 03:30; fest an mit Schlüsseln aus der Umgebung, sonst der Schalter (Vorgabe an). Den Ordner wählt
-    der Server selbst: ``/backups`` als eigener, beschreibbarer Ordner, sonst ``/data/backups``.
+  - Push-Kontakt: der Kontakt aus der App, sonst keiner.
+  - Updates: der Schalter in der App mit dem Repository der Releases (``config.UPDATE_REPO``), sonst aus.
+  - Sicherung (``backup_setup``, docs/plan-einrichtung-b.md, Abschnitt 1): die Schlüssel aus der App; die
+    Uhrzeit aus der App, sonst 03:30; der Schalter aus der App, sonst an. Den Ordner wählt der Server
+    selbst: ``/backups`` als eigener, beschreibbarer Ordner, sonst ``/data/backups``.
 * **Ohne Neustart:** Wer einen Wert braucht (Versand von Push, Tagesnachricht, Abfrage bei GitHub,
   Sicherung), liest ihn erst beim Einsatz hier.
 
@@ -64,21 +61,7 @@ HTTP_PORT = "http_port"
 HTTPS_SEEN_AT = "https_seen_at"
 APP_ORIGINS_SEEN = "app_origins_seen"
 
-PUSH_FROM_ENVIRONMENT = "Der Kontakt für die Push-Dienste steht in der Umgebung (STOWLY_PUSH_CONTACT) und lässt sich nur dort ändern."
-UPDATES_FROM_ENVIRONMENT = (
-    "Updates sind über STOWLY_UPDATE_REPO fest eingeschaltet; das lässt sich nur dort ändern."
-)
 INVALID_CONTACT = "Erwartet ist eine E-Mail-Adresse (mailto:) oder eine https-Adresse."
-BACKUP_RECIPIENTS_FROM_ENVIRONMENT = (
-    "Die öffentlichen Schlüssel der Sicherung stehen in der Umgebung (STOWLY_BACKUP_RECIPIENTS) und lassen "
-    "sich nur dort ändern."
-)
-BACKUP_ENABLED_FROM_ENVIRONMENT = (
-    "Die Sicherung ist über STOWLY_BACKUP_RECIPIENTS fest eingeschaltet; das lässt sich nur dort ändern."
-)
-BACKUP_TIME_FROM_ENVIRONMENT = (
-    "Die Uhrzeit der Sicherung steht in der Umgebung (STOWLY_BACKUP_TIME) und lässt sich nur dort ändern."
-)
 SECRET_KEY = (
     "Das ist ein geheimer Schlüssel. Hierher gehört nur der öffentliche (age1…); der geheime gehört nicht "
     "auf den Server."
@@ -97,7 +80,7 @@ DATA_BACKUPS = "backups"
 _MOUNTINFO_MAX = 1024 * 1024
 BACKUP_MISSING_DIR = "Der Ordner für Sicherungen fehlt."
 BACKUP_NOT_WRITABLE = "Der Ordner für Sicherungen ist nicht beschreibbar (Benutzer 10001)."
-BACKUP_NO_KEY = "Es fehlt ein öffentlicher Schlüssel (in der App oder in STOWLY_BACKUP_RECIPIENTS)."
+BACKUP_NO_KEY = "Es fehlt ein öffentlicher Schlüssel; er gehört in die Einstellungen unter „Sicherung“."
 BACKUP_SWITCHED_OFF = "Die automatische Sicherung ist ausgeschaltet."
 BACKUP_MOUNTED_UNUSABLE = (
     "Der eigene Ordner {folder} ist eingebunden, taugt aber nicht: {problem} Die Sicherungen gehen deshalb "
@@ -153,28 +136,20 @@ def changed_event(con: sqlite3.Connection, keys: list[str], *, device_id: str | 
 # --- Wirksame Werte ----------------------------------------------------------------------------
 
 
-def _app_contact(con: sqlite3.Connection) -> str | None:
+def push_contact(con: sqlite3.Connection) -> str | None:
+    """Der wirksame Kontakt für die Push-Dienste (VAPID ``sub``) aus der App; ``None`` = Push ist aus."""
     value = get(con, PUSH_CONTACT)
     return value if isinstance(value, str) and push_contact_valid(value) else None
 
 
-def push_contact(settings: Settings, con: sqlite3.Connection) -> str | None:
-    """Der wirksame Kontakt für die Push-Dienste (VAPID ``sub``); ``None`` = Push ist aus."""
-    if settings.push_contact is not None:
-        return settings.push_contact
-    return _app_contact(con)
-
-
-def _push(settings: Settings, con: sqlite3.Connection) -> dict[str, Any]:
-    if settings.push_contact is not None:
-        return {"contact": settings.push_contact, "source": ConfigSource.ENV}
-    contact = _app_contact(con)
+def _push(con: sqlite3.Connection) -> dict[str, Any]:
+    contact = push_contact(con)
     return {"contact": contact, "source": ConfigSource.APP if contact is not None else ConfigSource.DEFAULT}
 
 
-def _update(settings: Settings, con: sqlite3.Connection) -> dict[str, Any]:
-    if settings.update_repo is not None:
-        return {"enabled": True, "repo": settings.update_repo, "source": ConfigSource.ENV, "available": False}
+def _update(con: sqlite3.Connection) -> dict[str, Any]:
+    """Der Schalter „Nach neuen Versionen suchen“; ``available`` ist immer wahr, denn das Repository der
+    Releases steht im Code (``config.UPDATE_REPO``). Das Feld bleibt für ältere Apps."""
     switch = get(con, UPDATE_ENABLED)
     return {
         "enabled": switch is True,
@@ -184,10 +159,8 @@ def _update(settings: Settings, con: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
-def update_repo(settings: Settings, con: sqlite3.Connection) -> str | None:
-    """Das wirksame Repository der Releases; ``None`` = Updates sind aus."""
-    if settings.update_repo is not None:
-        return settings.update_repo
+def update_repo(con: sqlite3.Connection) -> str | None:
+    """Das Repository der Releases, wenn der Schalter in der App an ist; ``None`` = Updates sind aus."""
     return UPDATE_REPO if get(con, UPDATE_ENABLED) is True else None
 
 
@@ -226,7 +199,7 @@ class BackupFolder:
 @dataclass(frozen=True)
 class RecipientEntry:
     key: str
-    added_at: str | None  # wann er in der App hinzukam; None aus der Umgebung
+    added_at: str | None  # wann er in der App hinzukam; None, wenn der Zeitpunkt fehlt oder nicht taugt
 
 
 @dataclass(frozen=True)
@@ -240,8 +213,8 @@ class BackupSetup:
     time: str
     time_source: ConfigSource
     folder: BackupFolder
-    # Etwas ist eingestellt (Uhrzeit aus der Umgebung, Schalter oder Uhrzeit aus der App): Dann nennt
-    # ``problem`` auch einen fehlenden Schlüssel.
+    # Etwas ist in der App eingestellt (Schalter oder Uhrzeit): Dann nennt ``problem`` auch einen fehlenden
+    # Schlüssel.
     mentioned: bool
 
     @property
@@ -356,37 +329,28 @@ def _app_recipients(con: sqlite3.Connection) -> tuple[RecipientEntry, ...]:
 
 
 def backup_setup(settings: Settings, con: sqlite3.Connection, *, create_folder: bool = False) -> BackupSetup:
-    """Die wirksamen Einstellungen der Sicherung. Gelesen bei jedem Takt des Zeitplans, also ohne Neustart."""
-    from_env = bool(settings.backup_recipients)
-    if from_env:
-        recipients = tuple(RecipientEntry(key, None) for key in settings.backup_recipients)
-        recipients_source = ConfigSource.ENV
-        enabled, enabled_source = True, ConfigSource.ENV
+    """Die wirksamen Einstellungen der Sicherung. Gelesen bei jedem Takt des Zeitplans, also ohne Neustart.
+    ``settings`` gibt den Datenordner für die Wahl des Ordners."""
+    recipients = _app_recipients(con)
+    switch = get(con, BACKUP_ENABLED)
+    if isinstance(switch, bool):
+        enabled, enabled_source = switch, ConfigSource.APP
     else:
-        recipients = _app_recipients(con)
-        recipients_source = ConfigSource.APP if recipients else ConfigSource.DEFAULT
-        switch = get(con, BACKUP_ENABLED)
-        if isinstance(switch, bool):
-            enabled, enabled_source = switch, ConfigSource.APP
-        else:
-            enabled, enabled_source = True, ConfigSource.DEFAULT
-    if settings.backup_time is not None:
-        time, time_source = settings.backup_time, ConfigSource.ENV
+        enabled, enabled_source = True, ConfigSource.DEFAULT
+    stored = get(con, BACKUP_TIME)
+    if isinstance(stored, str) and is_time_of_day(stored):
+        time, time_source = stored, ConfigSource.APP
     else:
-        stored = get(con, BACKUP_TIME)
-        if isinstance(stored, str) and is_time_of_day(stored):
-            time, time_source = stored, ConfigSource.APP
-        else:
-            time, time_source = BACKUP_TIME_DEFAULT, ConfigSource.DEFAULT
+        time, time_source = BACKUP_TIME_DEFAULT, ConfigSource.DEFAULT
     return BackupSetup(
         enabled=enabled,
         enabled_source=enabled_source,
         recipients=recipients,
-        recipients_source=recipients_source,
+        recipients_source=ConfigSource.APP if recipients else ConfigSource.DEFAULT,
         time=time,
         time_source=time_source,
         folder=backup_folder(settings, create=create_folder),
-        mentioned=settings.backup_time is not None or ConfigSource.APP in (enabled_source, time_source),
+        mentioned=ConfigSource.APP in (enabled_source, time_source),
     )
 
 
@@ -413,8 +377,8 @@ def backup(settings: Settings, con: sqlite3.Connection) -> dict[str, Any]:
 def effective(settings: Settings, con: sqlite3.Connection) -> dict[str, Any]:
     """``ServerConfig``: die wirksamen Werte mit ihrer Quelle. Nie ein Geheimnis."""
     return {
-        "push": _push(settings, con),
-        "update": _update(settings, con),
+        "push": _push(con),
+        "update": _update(con),
         "backup": backup(settings, con),
     }
 
@@ -431,7 +395,6 @@ def normalize_contact(text: str) -> str:
 
 
 def change(
-    settings: Settings,
     con: sqlite3.Connection,
     changes: ServerConfigChanges,
     *,
@@ -441,26 +404,16 @@ def change(
 ) -> list[str]:
     """Übernimmt die vorhandenen Felder und liefert die Schlüssel, die sich wirklich geändert haben.
 
-    ``ApiError`` 409, wenn ein Feld aus der Umgebung kommt; 422, wenn der Kontakt oder ein Schlüssel der
-    Sicherung nicht taugt. Dann ändert sich nichts.
+    ``ApiError`` 422, wenn der Kontakt oder ein Schlüssel der Sicherung nicht taugt; dann ändert sich nichts.
 
     Kommt mit ``backup_recipients`` ein öffentlicher Schlüssel hinzu, braucht es das Haushalts-Passwort
     (``current_password``): Wer einen Schlüssel hinzufügt, kann jede künftige Sicherung lesen, samt
     Passwort-Hash, VAPID-Schlüssel und Push-Abos. Ein Geräte-Token allein genügt dafür nicht. Fehlt es, 422 an
     ``["body", "current_password"]``; ``confirm`` prüft es (über die Bremse der Anmeldung: 401, dann 429) und
-    wirft bei einem falschen. Entfernen braucht kein Passwort. Das Passwort steht nie im Log.
+    wirft bei einem falschen. Entfernen braucht kein Passwort. Das Passwort steht nie im Log. 409, wenn ein
+    anderes Gerät inzwischen einen Schlüssel entfernt hat, den die Liste noch enthält.
     """
     fields = changes.model_fields_set
-    if PUSH_CONTACT in fields and settings.push_contact is not None:
-        raise ApiError(409, ErrorCode.CONFLICT, PUSH_FROM_ENVIRONMENT)
-    if UPDATE_ENABLED in fields and settings.update_repo is not None:
-        raise ApiError(409, ErrorCode.CONFLICT, UPDATES_FROM_ENVIRONMENT)
-    if BACKUP_RECIPIENTS in fields and settings.backup_recipients:
-        raise ApiError(409, ErrorCode.CONFLICT, BACKUP_RECIPIENTS_FROM_ENVIRONMENT)
-    if BACKUP_ENABLED in fields and settings.backup_recipients:
-        raise ApiError(409, ErrorCode.CONFLICT, BACKUP_ENABLED_FROM_ENVIRONMENT)
-    if BACKUP_TIME in fields and settings.backup_time is not None:
-        raise ApiError(409, ErrorCode.CONFLICT, BACKUP_TIME_FROM_ENVIRONMENT)
     recipients: list[str] | None = None
     if BACKUP_RECIPIENTS in fields:
         recipients = _checked_recipients(changes.backup_recipients or [])

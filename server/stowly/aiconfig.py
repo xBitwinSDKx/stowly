@@ -1,10 +1,9 @@
-"""KI-Vorschläge: die wirksame Einrichtung aus Umgebung und App, dazu der Tageszähler (docs/plan-0.6.md, 2.2;
+"""KI-Vorschläge: die wirksame Einrichtung aus der App, dazu der Tageszähler (docs/plan-0.6.md, 2.2;
 docs/integrationen.md, 13).
 
-* **Schlüssel:** ``STOWLY_ANTHROPIC_API_KEY`` geht vor und sperrt den Schlüssel in der App (409). Sonst gilt
-  der aus der App. Er liegt im ``SecretStore`` (``anthropic_key.json``), nie in der Datenbank, einer
-  Sicherung, dem Log oder einer Antwort. Geprüft wird er in beiden Fällen gleich
-  (``config.anthropic_key_problem``); was die Prüfung nicht besteht, zählt nicht.
+* **Schlüssel:** aus der App. Er liegt im ``SecretStore`` (``anthropic_key.json``), nie in der Datenbank,
+  einer Sicherung, dem Log oder einer Antwort. Geprüft wird er mit ``config.anthropic_key_problem``; was die
+  Prüfung nicht besteht, zählt nicht.
 * **In ``server_config``** stehen nur ``ai_model`` (das gewählte Modell), ``ai_key_set_at`` (ein Merker ohne
   Geheimnis) und ``ai_usage`` (``{"day": "YYYY-MM-DD", "count": n}``, der Tageszähler). Ein Merker ohne Datei
   heißt: Der Schlüssel fehlt nach einem Zurückspielen oder Umzug (``problem``, ``details.reason: lost``).
@@ -49,13 +48,6 @@ KEYS = (MODEL, KEY_SET_AT, USAGE)
 # zurück. Liegt er weiter vorn, stammt er von einer Uhr, die falsch vorging, und sperrte sonst für lange Zeit.
 CLOCK_BACK_DAYS = 2
 
-KEY_FROM_ENVIRONMENT = (
-    "Der API-Schlüssel steht in der Umgebung (STOWLY_ANTHROPIC_API_KEY) und lässt sich nur dort ändern."
-)
-CHECK_ENVIRONMENT = (
-    "Der API-Schlüssel steht in der Umgebung (STOWLY_ANTHROPIC_API_KEY); geprüft wird nur der dort "
-    "eingetragene (ohne das Feld key)."
-)
 KEY_LOST = "Der API-Schlüssel für die KI-Vorschläge fehlt (steht in keiner Sicherung); bitte neu eintragen."
 KEY_MISSING = (
     "Für die KI-Vorschläge fehlt noch ein API-Schlüssel von Anthropic (Einstellungen, KI-Vorschläge)."
@@ -89,18 +81,13 @@ class Effective:
         return self.key is not None
 
 
-def from_environment(settings: Settings) -> bool:
-    """Kommt der Schlüssel aus der Umgebung? Dann ist er in der App gesperrt."""
-    return settings.anthropic_api_key is not None
-
-
 def _store(settings: Settings, store: SecretStore | None) -> SecretStore:
     """Der Speicher aus ``app.state``; ohne ihn einer zum Lesen im selben Ordner."""
     return store if store is not None else SecretStore(settings.secrets_dir)
 
 
 def _record(record: dict[str, Any] | None) -> tuple[str | None, str | None]:
-    """Schlüssel und Zeitpunkt aus ``anthropic_key.json``; nach denselben Regeln wie die Umgebung."""
+    """Schlüssel und Zeitpunkt aus ``anthropic_key.json``, geprüft mit ``config.anthropic_key_problem``."""
     key = record.get("key") if record is not None else None
     if not isinstance(key, str) or anthropic_key_problem(key) is not None:
         return None, None
@@ -120,23 +107,14 @@ def app_model(con: sqlite3.Connection) -> AiModel | None:
 
 
 def effective(settings: Settings, con: sqlite3.Connection, store: SecretStore | None = None) -> Effective:
-    """Die wirksame Einrichtung: Schlüssel aus Umgebung oder App, Modell aus der App oder die Vorgabe. Liest
-    Datenbank und Speicher, also in einem Thread aufrufen."""
+    """Die wirksame Einrichtung: Schlüssel aus der App, Modell aus der App oder die Vorgabe. Liest Datenbank
+    und Speicher, also in einem Thread aufrufen."""
     store = _store(settings, store)
     model = app_model(con)
     chosen = {
         "model": model or AI_MODEL_DEFAULT,
         "model_source": ConfigSource.APP if model is not None else ConfigSource.DEFAULT,
     }
-    if from_environment(settings):
-        return Effective(
-            source=ConfigSource.ENV,
-            key=settings.anthropic_api_key,
-            key_set_at=None,
-            problem=None,
-            lost=False,
-            **chosen,
-        )
     key, set_at = _record(store.get(ANTHROPIC_KEY))
     marker = _timestamp(serverconfig.get(con, KEY_SET_AT))
     if key is not None:
@@ -261,7 +239,6 @@ def checked_key(raw: str) -> str:
 
 
 def change(
-    settings: Settings,
     con: sqlite3.Connection,
     store: SecretStore,
     changes: AiConfigChanges,
@@ -272,15 +249,12 @@ def change(
     """Übernimmt die vorhandenen Felder und liefert die Schlüssel in ``server_config``, die sich geändert haben.
 
     Reihenfolge: erst der Speicher, dann eine Transaktion mit dem Ereignis ``server.config_changed`` (nur
-    Schlüsselnamen). Scheitert der Speicher, ändert sich nichts. ``ApiError`` 409, wenn ``key`` geändert
-    werden soll, der Schlüssel aber aus der Umgebung kommt; 422 an ``["body","key"]`` bei einem Schlüssel in
-    falscher Form (ohne seinen Wert); 500, wenn der Speicher nicht schreibt.
+    Schlüsselnamen). Scheitert der Speicher, ändert sich nichts. ``ApiError`` 422 an ``["body","key"]`` bei
+    einem Schlüssel in falscher Form (ohne seinen Wert); 500, wenn der Speicher nicht schreibt.
     """
     fields = changes.model_fields_set & {"key", "model"}
     if not fields:
         return []
-    if "key" in fields and from_environment(settings):
-        raise ApiError(409, ErrorCode.CONFLICT, KEY_FROM_ENVIRONMENT)
     key = checked_key(changes.key) if "key" in fields and changes.key is not None else None
     # Ein ausdrückliches null für model lehnt schon der Vertrag ab (422).
     model = changes.model if "model" in fields else None
@@ -317,15 +291,12 @@ def change(
 def check_target(current: Effective, body: AiCheckInput) -> tuple[str, AiModel]:
     """Schlüssel und Modell der Prüfung: ohne Felder die wirksamen, sonst die angegebenen.
 
-    ``ApiError`` 409, wenn ``key`` angegeben ist, der Schlüssel aber aus der Umgebung kommt; 422 bei einem
-    Schlüssel in falscher Form; 503 ``not_configured``, wenn es keinen gibt.
+    ``ApiError`` 422 bei einem Schlüssel in falscher Form; 503 ``not_configured``, wenn es keinen gibt.
     """
     fields = body.model_fields_set
     # Ein ausdrückliches null für key oder model lehnt schon der Vertrag ab (422).
     model = body.model if "model" in fields and body.model is not None else current.model
     if "key" in fields and body.key is not None:
-        if current.source == ConfigSource.ENV:
-            raise ApiError(409, ErrorCode.CONFLICT, CHECK_ENVIRONMENT)
         return checked_key(body.key), model
     if current.key is None:
         raise not_configured(current)

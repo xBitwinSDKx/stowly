@@ -245,7 +245,7 @@ export type AiCheckState =
 
 /** `GET /api/server-config/ai`. Nie der Schlüssel, auch kein Teil davon. */
 export interface AiConfig {
-  /** Woher der Schlüssel kommt. env: STOWLY_ANTHROPIC_API_KEY (in der App gesperrt); app: in der App eingetragen; default: keiner. */
+  /** Woher der Schlüssel kommt. app: in der App eingetragen; default: keiner. */
   source: ConfigSource;
   key_set: boolean;
   /** Wann der Schlüssel in der App eingetragen wurde. */
@@ -264,8 +264,8 @@ export interface AiConfig {
 }
 
 /**
- * `PATCH /api/server-config/ai`. Nur vorhandene Felder zählen; `key` mit 409, wenn der Schlüssel
- * aus der Umgebung kommt. Ein ungültiger Schlüssel gibt 422 an `["body","key"]`, ohne seinen Wert.
+ * `PATCH /api/server-config/ai`. Nur vorhandene Felder zählen. Ein ungültiger Schlüssel gibt 422 an
+ * `["body","key"]`, ohne seinen Wert.
  */
 export interface AiConfigChanges {
   /** API-Schlüssel (sk-ant-…); null = entfernen. */
@@ -280,7 +280,7 @@ export type AiModel = "claude-opus-5-5" | "claude-sonnet-5-5" | "claude-haiku-5-
 export interface BackupConfig {
   /** Die automatische Sicherung ist an. */
   enabled: boolean;
-  /** env: fest an, weil die Schlüssel aus STOWLY_BACKUP_RECIPIENTS kommen; app: Schalter in der App; default: noch nie geschaltet, dann an. */
+  /** app: Schalter in der App; default: noch nie geschaltet, dann an. */
   enabled_source: ConfigSource;
   recipients: BackupRecipientInfo[];
   recipients_source: ConfigSource;
@@ -306,7 +306,7 @@ export interface BackupFile {
 }
 
 /** Woher der Ordner der Sicherungen kommt (docs/plan-einrichtung-b.md, Abschnitt 1). */
-export type BackupFolderSource = "env" | "mounted" | "data";
+export type BackupFolderSource = "mounted" | "data";
 
 /** Ein öffentlicher age-Schlüssel der Sicherung. Nie ein geheimer Schlüssel. */
 export interface BackupRecipientInfo {
@@ -314,13 +314,13 @@ export interface BackupRecipientInfo {
   key: string;
   /** Gekürzt für die Anzeige, etwa 'age1ql3z…ac8p'. */
   short: string;
-  /** Wann er in der App hinzukam; null aus der Umgebung. */
+  /** Wann er in der App hinzukam; null, wenn der Zeitpunkt fehlt. */
   added_at: string | null;
 }
 
 /** Automatische Sicherung (docs/integrationen.md, Abschnitt 3). Nie ein Schlüssel im Klartext. */
 export interface BackupStatus {
-  /** Die Sicherung ist wirksam: an, mit mindestens einem öffentlichen Schlüssel (Umgebung oder App) und einem brauchbaren Ordner. */
+  /** Die Sicherung ist wirksam: an, mit mindestens einem öffentlichen Schlüssel und einem brauchbaren Ordner. */
   configured: boolean;
   /** Ordner im Container, in dem die Sicherungen liegen. */
   folder: string | null;
@@ -328,7 +328,7 @@ export interface BackupStatus {
   files: BackupFile[];
   /** Warum die Sicherung aus ist, obwohl etwas gesetzt ist; sonst null. */
   problem: string | null;
-  /** Wirksame Uhrzeit der täglichen Sicherung (Umgebung, App oder Vorgabe); null ohne jede Einstellung. */
+  /** Wirksame Uhrzeit der täglichen Sicherung (aus der App, sonst die Vorgabe); null ohne jede Einstellung. */
   time: string | null;
   /** Öffentliche age-Schlüssel, gekürzt: 'age1ql3z…ac8p'. */
   recipients: string[];
@@ -669,7 +669,7 @@ export interface CommandResult {
 export type CommandStatus = "applied" | "displaced" | "rejected";
 
 /** Woher ein wirksamer Wert kommt (docs/integrationen.md, Abschnitt 12). */
-export type ConfigSource = "env" | "app" | "default";
+export type ConfigSource = "app" | "default";
 
 export type CookFailure =
   | "refused"
@@ -882,7 +882,7 @@ export type HaCheckState = "ok" | "token_needed" | "unauthorized" | "not_ha" | "
  * außerhalb der Datenbank und jeder Sicherung.
  */
 export interface HaConfig {
-  /** env: Adresse, Token und Liste kommen aus der Umgebung (in der App gesperrt); app: aus der App; default: nichts eingerichtet. */
+  /** app: Adresse, Token oder Liste stehen in der App; default: nichts eingerichtet. */
   source: ConfigSource;
   url: string | null;
   entity: string | null;
@@ -896,8 +896,8 @@ export interface HaConfig {
 }
 
 /**
- * `PATCH /api/server-config/ha`. Nur vorhandene Felder zählen; 409, wenn die Verbindung aus der
- * Umgebung kommt. Eine neue Adresse ohne token im selben Aufruf löscht den gespeicherten Token.
+ * `PATCH /api/server-config/ha`. Nur vorhandene Felder zählen. Eine neue Adresse ohne token im selben
+ * Aufruf löscht den gespeicherten Token.
  */
 export interface HaConfigChanges {
   /** http(s)://Rechner[:Port]; null = entfernen. */
@@ -909,7 +909,7 @@ export interface HaConfigChanges {
 }
 
 export interface HaSensorConfig {
-  /** env: STOWLY_HA_SUMMARY_TOKEN; app: in der App erzeugt; default: keiner. */
+  /** app: in der App erzeugt; default: keiner. */
   source: ConfigSource;
   set: boolean;
   set_at: string | null;
@@ -933,7 +933,7 @@ export type HaState =
 
 /** Home Assistant und Bring! (docs/integrationen.md, Abschnitt 5). Nie ein Token. */
 export interface HaStatus {
-  /** Adresse, Token und To-do-Liste sind wirksam: alle drei aus der Umgebung (STOWLY_HA_URL, STOWLY_HA_TOKEN, STOWLY_HA_TODO_ENTITY) oder alle drei aus der App. */
+  /** Adresse, Token und To-do-Liste aus der App sind wirksam: Der Abgleich mit Bring! läuft. */
   configured: boolean;
   /** Warum der Abgleich oder der Sensor nicht wirkt, obwohl etwas gesetzt ist (etwa: der Token oder der Sensor-Token fehlt nach einem Zurückspielen); sonst null. */
   problem: string | null;
@@ -947,7 +947,7 @@ export interface HaStatus {
   last_error_at: string | null;
   /** Offene Einträge, die gerade in Bring! stehen. */
   linked: number;
-  /** Der Sensor ist eingerichtet (STOWLY_HA_SUMMARY_TOKEN oder ein Sensor-Token aus der App). */
+  /** Der Sensor ist eingerichtet: Es gibt einen Sensor-Token aus der App. */
   sensor: boolean;
 }
 
@@ -1072,7 +1072,7 @@ export interface HouseholdSettings {
 
 /** HTTPS durch Stowly selbst (docs/integrationen.md, Abschnitt 11). */
 export interface HttpsStatus {
-  /** Stowly hat einen HTTPS-Listener (STOWLY_HTTPS_PORT ist gesetzt). */
+  /** Stowly hat einen HTTPS-Listener: im Image immer (Port 8443), im Quell-Checkout nur mit --https-port. */
   enabled: boolean;
   /** Der HTTPS-Listener läuft. */
   listening: boolean;
@@ -1351,8 +1351,8 @@ export interface PasswordChangeInput {
   new_password: string;
 }
 
-/** Woher das Haushalts-Passwort kommt. */
-export type PasswordSource = "env" | "app";
+/** Woher das Haushalts-Passwort kommt. Es gibt nur diesen einen Ort; das Feld bleibt für ältere Apps. */
+export type PasswordSource = "app";
 
 /** Was der Pi beim Koppeln gemeldet hat. */
 export interface PiInfo {
@@ -1587,7 +1587,7 @@ export interface PushKey {
 
 /** Benachrichtigungen per Web-Push (docs/integrationen.md, Abschnitt 4). */
 export interface PushStatus {
-  /** Ein Kontakt für die Push-Dienste ist wirksam (STOWLY_PUSH_CONTACT oder in der App). */
+  /** Ein Kontakt für die Push-Dienste ist in der App eingetragen; ohne ihn ist Push aus. */
   configured: boolean;
   /** Warum Push aus ist, obwohl etwas gesetzt ist; sonst null. */
   problem: string | null;
@@ -1706,14 +1706,14 @@ export interface RestoreUpload {
   size: number;
 }
 
-/** Einstellungen des Servers, die auch in der App gehen. Die Umgebung geht vor; nie ein Geheimnis. */
+/** Einstellungen des Servers aus der App (docs/integrationen.md, Abschnitt 12); nie ein Geheimnis. */
 export interface ServerConfig {
   push: PushConfig;
   update: UpdateConfig;
   backup: BackupConfig;
 }
 
-/** `PATCH /api/server-config`. Nur vorhandene Felder zählen; 409, wenn das Feld aus der Umgebung kommt. */
+/** `PATCH /api/server-config`. Nur vorhandene Felder zählen. */
 export interface ServerConfigChanges {
   /** mailto:<Adresse> oder eine https-Adresse; eine Adresse ohne mailto: bekommt es davor. null = entfernen (Push ist dann aus). */
   push_contact?: string | null;
@@ -1735,7 +1735,7 @@ export interface ServerHealth {
   version: string;
   protocol: number;
   time: string;
-  /** false = es gibt noch kein Haushalts-Passwort (weder STOWLY_PASSWORD noch in der App gesetzt). Die App zeigt dann die Einrichtung (POST /api/setup/password). */
+  /** false = es gibt noch kein Haushalts-Passwort. Die App zeigt dann die Einrichtung (POST /api/setup/password). */
   configured: boolean;
 }
 
@@ -2000,11 +2000,11 @@ export interface SyncResponse {
 export interface UpdateConfig {
   /** Der Server fragt GitHub nach neuen Versionen. */
   enabled: boolean;
-  /** Das Repository der Releases; null = keines bekannt. */
+  /** Das Repository der Releases; es steht fest im Code. */
   repo: string | null;
-  /** env: STOWLY_UPDATE_REPO (immer an); app: Schalter in der App; default: noch nicht geschaltet, aus. */
+  /** app: Schalter in der App; default: noch nicht geschaltet, aus. */
   source: ConfigSource;
-  /** Der Schalter wirkt: Das Image kennt ein Repository (STOWLY_UPDATE_REPO_DEFAULT) und die Umgebung legt nichts fest. */
+  /** Immer true: Der Schalter wirkt an jedem Server, denn das Repository steht fest im Code. Das Feld bleibt für ältere Apps. */
   available: boolean;
 }
 
@@ -2019,7 +2019,7 @@ export type UpdateState = "idle" | "requested" | "installing" | "done" | "failed
 
 /** Updates über GitHub (docs/integrationen.md, Abschnitt 10). Nie ein Token. */
 export interface UpdateStatus {
-  /** Updates sind an: STOWLY_UPDATE_REPO ist gesetzt oder der Schalter in der App an. */
+  /** Updates sind an: Der Schalter „Nach neuen Versionen suchen“ in der App ist an. */
   configured: boolean;
   /** Das Repository der Releases; null, solange Updates aus sind. */
   repo: string | null;
@@ -2049,7 +2049,7 @@ export interface UpdateStatus {
   updater_kind: UpdaterKind | null;
   /** Version des Updaters, soweit er sie meldet. */
   updater_version: string | null;
-  /** Befehl, der den Updater-Container anlegt oder erneuert (einmal als root, etwa im Aufgabenplaner von DSM); null, wenn das Image keine Referenz kennt (STOWLY_IMAGE_REF) oder Stowly seinen Container nicht erkennt. */
+  /** Befehl, der den Updater-Container anlegt oder erneuert (einmal als root, etwa im Aufgabenplaner von DSM); null, wenn Stowly seinen Container nicht erkennt. */
   updater_command: string | null;
   state: UpdateState;
   /** Die Version, um die es in state geht. */
@@ -2060,7 +2060,7 @@ export interface UpdateStatus {
   state_message: string | null;
 }
 
-/** Welcher Updater sich meldet (docs/integrationen.md, 10.3 und 10.7). */
+/** Welcher Updater sich meldet (docs/integrationen.md, 10.3, 10.6 und 10.7). */
 export type UpdaterKind = "script" | "container";
 
 export interface Zone {

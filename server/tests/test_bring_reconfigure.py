@@ -4,8 +4,8 @@
 * Mit laufendem Server (lifespan, echte Uhr): Einrichten in der App wirkt sofort, Entfernen stoppt jede
   Anfrage, ein neuer Token gilt ab der nächsten Anfrage.
 * Von Hand getrieben (``run_once``, angehaltene Serveruhr): Listenwechsel ohne falsch Abgehaktes, eine
-  Änderung mitten in einem Lauf, der Merker ``ha_links_entity`` beim ersten Start nach dem Update und ein
-  Wechsel zwischen Umgebung und App über einen Neustart.
+  Änderung mitten in einem Lauf, der Merker ``ha_links_entity`` beim ersten Start nach dem Update und eine
+  andere Liste über einen Neustart.
 """
 
 import asyncio
@@ -19,7 +19,7 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from ha_fake import BASE, ENTITY, TOKEN, FakeHA, violations
-from support import Device, ServerClock, events_of
+from support import Device, ServerClock, events_of, store_ha
 
 from stowly import bring, db, haconfig, off, serverconfig
 from stowly.app import create_app
@@ -161,7 +161,6 @@ class Bench:
         con = db.connect(self.settings.database_path)
         try:
             return haconfig.change(
-                self.settings,
                 con,
                 self.client.app.state.secrets,
                 HaConfigChanges(**changes),
@@ -302,8 +301,8 @@ def test_a_change_during_a_run_stops_it_after_the_current_request(make_bench):
 
 
 def test_the_first_run_after_the_update_only_sets_the_marker(make_bench):
-    env = {"ha_url": BASE, "ha_token": TOKEN, "ha_todo_entity": ENTITY}
-    bench = make_bench(**env)
+    bench = make_bench()
+    bench.configure(url=BASE, token=TOKEN, entity=ENTITY)
     milk = bench.entry("Milch")
     bench.run(after=TWO_MINUTES)
     bench.run(after=TWO_MINUTES)
@@ -324,8 +323,8 @@ def test_the_first_run_after_the_update_only_sets_the_marker(make_bench):
     assert bench.item(milk)["bring_key"] == "milch" and len(bench.ha.writes) == writes
 
 
-def test_a_change_between_environment_and_app_counts_like_a_new_list(make_bench, settings):
-    # Erst aus der App mit der Einkaufsliste …
+def test_a_different_list_after_a_restart_counts_like_a_new_list(make_bench, settings):
+    # Erst mit der Einkaufsliste …
     home = FakeHA()
     bench = make_bench(home)
     bench.configure(url=BASE, token=TOKEN, entity=ENTITY)
@@ -334,13 +333,15 @@ def test_a_change_between_environment_and_app_counts_like_a_new_list(make_bench,
     bench.run(after=TWO_MINUTES)
     assert home.names() == ["Milch"] and bench.marker() == ENTITY
 
-    # … dann ein Neustart mit der Umgebung, die eine andere Liste nennt: Sie geht vor.
-    env = make_bench(home, ha_url=BASE, ha_token=TOKEN, ha_todo_entity=OTHER)
-    assert env.run() is True
-    assert home.names(entity=OTHER) == ["Milch"] and env.marker() == OTHER
-    assert env.bought() == [] and env.item(milk)["done_at"] is None
+    # … dann ein Neustart mit einer anderen Liste in der Datenbank, ohne reconfigure: Der Merker erkennt sie.
+    store_ha(settings, entity=OTHER)
+    other = make_bench(home)
+    assert other.run() is True
+    assert home.names(entity=OTHER) == ["Milch"] and other.marker() == OTHER
+    assert other.bought() == [] and other.item(milk)["done_at"] is None
 
-    # … und zurück ohne Umgebung: wieder die Liste aus der App, an den noch offenen Artikel gebunden.
+    # … und zurück: wieder die erste Liste, an den noch offenen Artikel gebunden.
+    store_ha(settings, entity=ENTITY)
     back = make_bench(home)
     assert back.run() is True
     assert back.marker() == ENTITY

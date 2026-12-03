@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { formatTimestamp, HA_MIRROR_DELAY_S, HA_SYNC_INTERVAL_S, useCore, type ConfigSource, type HaConfig, type HaStatus } from "@/contract";
+import { formatTimestamp, HA_MIRROR_DELAY_S, HA_SYNC_INTERVAL_S, useCore, type HaConfig, type HaStatus } from "@/contract";
 import { List, ListRow, Notice, plural, Section, timeAgo, useNow, useVisibleInterval } from "@/ui";
 import { Button, Spinner } from "@/ui/base";
 import { CloudOffIcon, WarningIcon } from "@/ui/icons";
@@ -21,7 +21,6 @@ export interface HaText {
   notice: { tone: "warn" | "danger"; title: string; text: string } | null;
 }
 
-const SETUP = "STOWLY_HA_URL, STOWLY_HA_TOKEN und STOWLY_HA_TODO_ENTITY";
 /** Was bei einer Störung beruhigt: Die Liste in Stowly hängt nicht an Home Assistant. */
 const SAFE = "Die Einkaufsliste in Stowly bleibt vollständig; was inzwischen geschieht, gleicht der nächste gelungene Abgleich ab.";
 
@@ -63,18 +62,15 @@ function lastOkText(ha: Pick<HaStatus, "last_ok_at">, now: number): string {
 
 /**
  * Ein Satz je Zustand des Abgleichs mit Home Assistant (`HaStatus.state`, docs/integrationen.md, 5.6).
- * Was zu tun ist, hängt davon ab, woher die Verbindung kommt (`source`): aus der Umgebung ändert sie
- * nur, wer den Server betreibt; aus der App das Formular darunter. Nie ein Token.
+ * Was zu tun ist, ändert das Formular darunter. Nie ein Token.
  * @param now jetzt, in Millisekunden (für „vor 5 Minuten")
- * @param source woher die Verbindung kommt (`HaConfig.source`); null = unbekannt, wie aus der App
  */
-export function describeHa(ha: HaStatus, now: number, source: ConfigSource | null = null): HaText {
-  const env = source === "env";
+export function describeHa(ha: HaStatus, now: number): HaText {
   if (!ha.configured) {
     return ha.problem
       ? {
           value: "aus",
-          hint: env ? `Nur halb eingerichtet. Für den Abgleich braucht der Server ${SETUP} (docs/betrieb.md).` : "Nur halb eingerichtet: Unten fehlt noch etwas.",
+          hint: "Nur halb eingerichtet: Unten fehlt noch etwas.",
           notice: { tone: "warn", title: "Der Abgleich mit Bring! ist aus", text: ha.problem },
         }
       : {
@@ -94,13 +90,13 @@ export function describeHa(ha: HaStatus, now: number, source: ConfigSource | nul
     case "unauthorized":
       return {
         value: "Token abgelehnt",
-        hint: `${env ? "Wer den Server betreibt, prüft STOWLY_HA_TOKEN" : "Unten einen neuen Token eintragen"}: einen langlebigen Zugangs-Token, am besten eines eigenen Benutzers. ${last}`,
+        hint: `Unten einen neuen Token eintragen: einen langlebigen Zugangs-Token, am besten eines eigenen Benutzers. ${last}`,
         notice: { tone: "danger", title: "Home Assistant lehnt den Token ab", text: SAFE },
       };
     case "not_found":
       return {
         value: "Liste fehlt",
-        hint: `Die Liste ${list} gibt es in Home Assistant nicht. ${env ? "Wer den Server betreibt, prüft STOWLY_HA_TODO_ENTITY." : "Unten eine andere wählen."} ${last}`,
+        hint: `Die Liste ${list} gibt es in Home Assistant nicht. Unten eine andere wählen. ${last}`,
         notice: { tone: "danger", title: "Die Liste fehlt in Home Assistant", text: SAFE },
       };
     case "unavailable":
@@ -124,9 +120,9 @@ export function describeHa(ha: HaStatus, now: number, source: ConfigSource | nul
   }
 }
 
-function HomeAssistant({ ha, source }: { ha: HaStatus; source: ConfigSource | null }) {
+function HomeAssistant({ ha }: { ha: HaStatus }) {
   const now = useNow();
-  const text = describeHa(ha, now, source);
+  const text = describeHa(ha, now);
   return (
     <>
       {text.notice ? (
@@ -255,13 +251,11 @@ export function HaSetup({ integrations, onReload, config, onChanged, statusShown
 /**
  * „Home Assistant und Bring!": ob und wie die Einkaufsliste über Home Assistant nach Bring! kommt
  * (Zustand vom Server, `core.integrations.load`), darunter die Verbindung (`HaConnectionForm`) und
- * der Sensor samt YAML (`HaSensorForm`). Kommt die Verbindung aus der Umgebung, ist sie nur zu sehen.
+ * der Sensor samt YAML (`HaSensorForm`).
  */
 export function HomeAssistantSection({ integrations, onReload }: { integrations: IntegrationsState; onReload: () => void }) {
   const core = useCore();
   const config = useLoaded(() => core.haConfig.load(), HA_OFFLINE);
-  // Woher die Verbindung kommt, entscheidet, was die Sätze zum Zustand raten.
-  const source = config.state.status === "ready" ? config.state.value.source : null;
   return (
     <Section
       title="Home Assistant und Bring!"
@@ -289,7 +283,7 @@ export function HomeAssistantSection({ integrations, onReload }: { integrations:
           {integrations.message}
         </Notice>
       ) : (
-        <HomeAssistant ha={integrations.value.ha} source={source} />
+        <HomeAssistant ha={integrations.value.ha} />
       )}
       <HaSetup integrations={integrations} onReload={onReload} config={config} statusShown />
       <p className={styles.foot}>

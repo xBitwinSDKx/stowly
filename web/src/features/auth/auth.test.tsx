@@ -1,7 +1,8 @@
 /**
- * Anmeldung: Vorschlag für den Gerätenamen, Meldungen zu jedem Fehler, Wartezeit.
+ * Anmeldung: Vorschlag für den Gerätenamen, Meldungen zu jedem Fehler, Wartezeit, der Hinweis zum
+ * vergessenen Passwort.
  */
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -71,6 +72,26 @@ describe("Anmeldung", () => {
     await userEvent.click(screen.getByRole("button", { name: "Anmelden" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Bitte diesem Gerät einen Namen geben.");
     expect(login).not.toHaveBeenCalled();
+  });
+
+  it("sagt aufklappbar, wie ein vergessenes Passwort neu gesetzt wird: einmal, am Login", async () => {
+    renderApp({ scenarios: ["signed-out"] });
+    const summary = screen.getByText("Passwort vergessen?");
+    const details = summary.closest("details");
+    expect(details).not.toHaveAttribute("open");
+    const hint = screen.getByText(/^Ein neues setzt, wer den Server betreibt/);
+    expect(hint).not.toBeVisible();
+
+    await userEvent.click(summary);
+    expect(details).toHaveAttribute("open");
+    expect(hint).toBeVisible();
+    expect(hint).toHaveTextContent(
+      "Ein neues setzt, wer den Server betreibt: im Terminal des Containers python -m stowly --set-password eingeben. Es gilt sofort, ohne Neustart; angemeldete Geräte bleiben angemeldet. Anleitung: docs/betrieb.md, Abschnitt 19; mit Docker Compose Abschnitt 3.",
+    );
+    expect(within(hint).getByText("python -m stowly --set-password").tagName).toBe("CODE");
+    expect(screen.getAllByText("Passwort vergessen?")).toHaveLength(1);
+    // Aufklappen meldet nicht an.
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
   it("zeigt das Passwort auf Wunsch im Klartext", async () => {

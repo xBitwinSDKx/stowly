@@ -1,6 +1,6 @@
 """Zustand der Integrationen für die Einstellungen der App (docs/integrationen.md, Abschnitt 8).
 
-Push und Updates zeigen die wirksamen Werte: aus der Umgebung oder aus der App (``serverconfig``).
+Alle Integrationen zeigen die wirksamen Werte aus der App (``serverconfig``, ``haconfig``).
 Nie darin: ein Token, ein privater Schlüssel, die Adresse von Home Assistant, der Push-Kontakt,
 Pfade des Rechners oder das Log des Updaters. Öffentliche age-Schlüssel nur gekürzt.
 """
@@ -23,8 +23,8 @@ def ha_status(
     sync: bring.BringSync | None = None,
     store: SecretStore | None = None,
 ) -> dict[str, Any]:
-    """``HaStatus`` (docs/integrationen.md, 5.6 und 8) aus der wirksamen Einrichtung (``haconfig.effective``:
-    Umgebung oder App, ``store`` mit den Tokens).
+    """``HaStatus`` (docs/integrationen.md, 5.6 und 8) aus der wirksamen Einrichtung aus der App
+    (``haconfig.effective``, ``store`` mit den Tokens).
 
     ``sync`` ist der Abgleich (``app.state.bring``) mit seinem Zustand im Arbeitsspeicher. Nicht eingerichtet:
     ``off``; eingerichtet, aber noch kein Lauf mit dieser Einrichtung (seit dem Start oder einer Änderung):
@@ -54,15 +54,15 @@ def ha_status(
     }
 
 
-def push_status(settings: Settings, con: sqlite3.Connection, device_id: str) -> dict[str, Any]:
+def push_status(con: sqlite3.Connection, device_id: str) -> dict[str, Any]:
     """``PushStatus``: Abos im Haushalt, das des fragenden Geräts, der letzte Lauf der Tagesnachricht."""
     run = scheduler.load_run(con, PUSH_DAILY)
     subscriptions = con.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0]
     this_device = con.execute("SELECT 1 FROM push_subscriptions WHERE device_id = ?", (device_id,)).fetchone()
     sent_at = run.state.get("sent_at")
     return {
-        # Wirksam: STOWLY_PUSH_CONTACT oder der Kontakt aus der App (Abschnitt 12).
-        "configured": serverconfig.push_contact(settings, con) is not None,
+        # Wirksam ist der Kontakt aus der App (Abschnitt 12).
+        "configured": serverconfig.push_contact(con) is not None,
         "problem": None,
         "subscriptions": int(subscriptions),
         "this_device": this_device is not None,
@@ -86,7 +86,7 @@ def status(
         "timezone": settings.timezone,
         "backup": autobackup.status(settings, scheduler.load_run(con, autobackup.JOB), now),
         "ha": ha_status(settings, con, ha_sync, ha_store),
-        "push": push_status(settings, con, device_id),
+        "push": push_status(con, device_id),
         "update": update_status(settings, con, now),
     }
 

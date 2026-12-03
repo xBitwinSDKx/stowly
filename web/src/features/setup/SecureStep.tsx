@@ -108,8 +108,7 @@ export function SecureStep({ status, update, secure }: SecureStepProps) {
   if (!https.enabled) {
     return (
       <Notice tone="info" icon={<InfoIcon />} title="Stowly hat hier kein eigenes HTTPS.">
-        Dafür braucht der Container den Port 8443 (STOWLY_HTTPS_PORT) oder einen Reverse Proxy davor; wie das geht, steht in docs/betrieb.md. Bis dahin lässt sich dieser Schritt
-        überspringen.
+        Dafür braucht der Container den Port 8443 oder einen Reverse Proxy davor; wie das geht, steht in docs/betrieb.md. Bis dahin lässt sich dieser Schritt überspringen.
       </Notice>
     );
   }

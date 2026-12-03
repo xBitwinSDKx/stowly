@@ -1,12 +1,9 @@
-"""Home Assistant: die wirksame Einrichtung aus Umgebung und App (docs/plan-einrichtung-b.md, Abschnitt 3;
+"""Home Assistant: die wirksame Einrichtung aus der App (docs/plan-einrichtung-b.md, Abschnitt 3;
 docs/integrationen.md, Abschnitte 5 und 12).
 
-* **Gruppe:** Adresse, Token und To-do-Liste gehören zusammen. Ist eine von ``STOWLY_HA_URL``,
-  ``STOWLY_HA_TOKEN`` oder ``STOWLY_HA_TODO_ENTITY`` gesetzt, kommen alle drei aus der Umgebung und sind in
-  der App gesperrt (409); fehlt dort etwas, nennt ``problem`` die Variable (``Settings.ha_problem``). Sonst
-  kommen alle drei aus der App.
-* **Sensor-Token:** ``STOWLY_HA_SUMMARY_TOKEN`` vor dem aus der App. ``STOWLY_HA_CA`` gibt es nur in der
-  Umgebung; sie gilt für beide Wege.
+* **Gruppe:** Adresse, Token und To-do-Liste gehören zusammen; fehlt einer der drei Teile, nennt ``problem``
+  ihn. Die eigene Zertifizierungsstelle kommt aus ``STOWLY_HA_CA`` (``Settings.ha_ca``).
+* **Sensor-Token:** in der App erzeugt (``create_sensor_token``), für sich, ohne die Verbindung.
 * **Ablage:** Adresse und Liste stehen in ``server_config`` (``ha_url``, ``ha_todo_entity``), die Tokens im
   ``SecretStore`` (``/data/secrets``). In ``server_config`` stehen dazu nur Merker ohne Geheimnis:
   ``ha_token_set_at``, ``ha_sensor_set_at`` und ``ha_links_entity`` (zu welcher Liste ``ha_links`` gehört,
@@ -14,8 +11,8 @@ docs/integrationen.md, Abschnitte 5 und 12).
 * **Bindung:** Der Token von HA gilt nur für die Adresse, für die er eingetragen wurde; ein anders gebundener
   zählt als fehlend. Eine neue Adresse ohne Token im selben Aufruf löscht ihn, so lässt er sich nicht an
   einen anderen Rechner umleiten.
-* **Prüfung** wie in der Umgebung (``config.normalize_ha_url``, Muster der Liste), dazu für Adressen aus der
-  App die Regeln gegen fremde Ziele (``target_problem``).
+* **Prüfung:** ``config.normalize_ha_url`` und das Muster der Liste, dazu die Regeln gegen fremde Ziele
+  (``target_problem``).
 * **Gelesen** wird bei Gebrauch: ``integrations.ha_status``, die Sensor-Endpunkte (bei jeder Anfrage), der
   Abgleich (vor jedem Lauf), der Assistent und der Bericht beim Start. So wirkt eine Änderung ohne Neustart.
 """
@@ -53,13 +50,6 @@ SENSOR_TOKEN_BYTES = 32
 # So lang darf ein Sensor-Token aus dem Speicher höchstens sein (erzeugt sind es 64 Zeichen).
 SENSOR_TOKEN_MAX = 200
 
-FROM_ENVIRONMENT = (
-    "Die Verbindung zu Home Assistant steht in der Umgebung (STOWLY_HA_URL, STOWLY_HA_TOKEN, "
-    "STOWLY_HA_TODO_ENTITY) und lässt sich nur dort ändern."
-)
-SENSOR_FROM_ENVIRONMENT = (
-    "Der Sensor-Token steht in der Umgebung (STOWLY_HA_SUMMARY_TOKEN) und lässt sich nur dort ändern."
-)
 TOKEN_LOST = "Der Token für Home Assistant fehlt (steht in keiner Sicherung); bitte neu eintragen."
 SENSOR_LOST = "Der Sensor-Token fehlt (steht in keiner Sicherung); bitte neu erzeugen."
 NO_SENSOR_TOKEN = "Es gibt noch keinen Sensor-Token aus der App; bitte einen erzeugen."
@@ -146,8 +136,8 @@ def target_problem(host: str) -> str | None:
 
 
 def check_url(text: str) -> tuple[str | None, str | None]:
-    """Eine Adresse aus der App: wie ``STOWLY_HA_URL`` (``config.normalize_ha_url``), der Rechnername klein
-    geschrieben, dazu ``target_problem``. Liefert ``(adresse, None)`` oder ``(None, meldung)``."""
+    """Eine Adresse aus der App: ``config.normalize_ha_url``, der Rechnername klein geschrieben, dazu
+    ``target_problem``. Liefert ``(adresse, None)`` oder ``(None, meldung)``."""
     url = normalize_ha_url(text.strip())
     if url is None or len(url) > LIMITS["ha_url"]:
         return None, INVALID_URL
@@ -202,11 +192,6 @@ class Effective:
         return " ".join(found) or None
 
 
-def from_environment(settings: Settings) -> bool:
-    """Kommt die Verbindung (Adresse, Token, Liste) aus der Umgebung? Dann ist sie in der App gesperrt."""
-    return any(value is not None for value in (settings.ha_url, settings.ha_token, settings.ha_todo_entity))
-
-
 def app_url(con: sqlite3.Connection) -> str | None:
     """Die Adresse aus der App; was die Prüfung nicht besteht, zählt nicht."""
     value = serverconfig.get(con, URL)
@@ -238,7 +223,8 @@ def _bound_token(record: dict[str, Any] | None, url: str | None) -> tuple[str | 
 
 
 def _sensor_record(record: dict[str, Any] | None) -> tuple[str | None, str | None]:
-    """Token und Zeitpunkt aus ``ha_sensor_token.json``; nach denselben Regeln wie STOWLY_HA_SUMMARY_TOKEN."""
+    """Token und Zeitpunkt aus ``ha_sensor_token.json``: mindestens ``HA_SUMMARY_TOKEN_MIN`` und höchstens
+    ``SENSOR_TOKEN_MAX`` Zeichen, druckbares ASCII ohne Leerraum. Was nicht passt, zählt als keiner."""
     token = record.get("token") if record is not None else None
     if (
         not isinstance(token, str)
@@ -257,19 +243,10 @@ def _store(settings: Settings, store: SecretStore | None) -> SecretStore:
 
 def sensor_token(settings: Settings, store: SecretStore | None = None) -> str | None:
     """Der wirksame Sensor-Token (ohne Datenbank, für jede Anfrage des Sensors); ``None`` = keiner."""
-    if settings.ha_summary_token is not None:
-        return settings.ha_summary_token
     return _sensor_record(_store(settings, store).get(HA_SENSOR_TOKEN))[0]
 
 
-def _sensor(settings: Settings, con: sqlite3.Connection, store: SecretStore) -> dict[str, Any]:
-    if settings.ha_summary_token is not None:
-        return {
-            "sensor_source": ConfigSource.ENV,
-            "sensor_token": settings.ha_summary_token,
-            "sensor_set_at": None,
-            "sensor_problem": None,
-        }
+def _sensor(con: sqlite3.Connection, store: SecretStore) -> dict[str, Any]:
     token, set_at = _sensor_record(store.get(HA_SENSOR_TOKEN))
     marker = _timestamp(serverconfig.get(con, SENSOR_SET_AT))
     if token is not None:
@@ -303,21 +280,10 @@ def _missing(parts: list[str]) -> str:
 
 
 def effective(settings: Settings, con: sqlite3.Connection, store: SecretStore | None = None) -> Effective:
-    """Die wirksame Einrichtung: Umgebung oder App, mit Quelle und dem, was fehlt. Liest Datenbank und
-    Speicher, also in einem Thread aufrufen."""
+    """Die wirksame Einrichtung aus der App, mit Quelle und dem, was fehlt. Liest Datenbank und Speicher,
+    also in einem Thread aufrufen."""
     store = _store(settings, store)
-    sensor = _sensor(settings, con, store)
-    if from_environment(settings):
-        return Effective(
-            source=ConfigSource.ENV,
-            url=settings.ha_url,
-            entity=settings.ha_todo_entity,
-            token=settings.ha_token,
-            token_set_at=None,
-            ca=settings.ha_ca,
-            problem=settings.ha_problem,
-            **sensor,
-        )
+    sensor = _sensor(con, store)
     url = app_url(con)
     entity = app_entity(con)
     marker = _timestamp(serverconfig.get(con, TOKEN_SET_AT))
@@ -392,7 +358,6 @@ def _not_written(exc: SecretStoreError) -> ApiError:
 
 
 def change(
-    settings: Settings,
     con: sqlite3.Connection,
     store: SecretStore,
     changes: HaConfigChanges,
@@ -404,15 +369,13 @@ def change(
     haben (für das Ereignis und ``BringSync.reconfigure``).
 
     Reihenfolge: erst der Speicher, dann eine Transaktion mit dem Ereignis ``server.config_changed`` (nur
-    Schlüsselnamen). Scheitert der Speicher, ändert sich nichts. ``ApiError`` 409, wenn die Verbindung aus
-    der Umgebung kommt; 422 mit ``details.errors[].loc`` bei einer ungültigen Adresse oder einem Token, der
-    nicht in eine Kopfzeile passt oder ohne Adresse käme; 500, wenn der Speicher nicht schreibt.
+    Schlüsselnamen). Scheitert der Speicher, ändert sich nichts. ``ApiError`` 422 mit ``details.errors[].loc``
+    bei einer ungültigen Adresse oder einem Token, der nicht in eine Kopfzeile passt oder ohne Adresse käme;
+    500, wenn der Speicher nicht schreibt.
     """
     fields = changes.model_fields_set & {"url", "entity", "token"}
     if not fields:
         return []
-    if from_environment(settings):
-        raise ApiError(409, ErrorCode.CONFLICT, FROM_ENVIRONMENT)
 
     current_url = app_url(con)
     url = current_url
@@ -475,16 +438,8 @@ def change(
 # --- Sensor-Token aus der App ------------------------------------------------------------------
 
 
-def _sensor_from_environment(settings: Settings) -> None:
-    if settings.ha_summary_token is not None:
-        raise ApiError(409, ErrorCode.CONFLICT, SENSOR_FROM_ENVIRONMENT)
-
-
-def create_sensor_token(
-    settings: Settings, con: sqlite3.Connection, store: SecretStore, *, device_id: str, now: str
-) -> str:
-    """Erzeugt einen neuen Sensor-Token (64 Hex-Zeichen) und ersetzt den bisherigen. 409 aus der Umgebung."""
-    _sensor_from_environment(settings)
+def create_sensor_token(con: sqlite3.Connection, store: SecretStore, *, device_id: str, now: str) -> str:
+    """Erzeugt einen neuen Sensor-Token (64 Hex-Zeichen) und ersetzt den bisherigen."""
     token = secrets.token_hex(SENSOR_TOKEN_BYTES)
     try:
         store.put(HA_SENSOR_TOKEN, {"token": token, "set_at": now})
@@ -497,9 +452,8 @@ def create_sensor_token(
     return token
 
 
-def stored_sensor_token(settings: Settings, con: sqlite3.Connection, store: SecretStore) -> str:
-    """Der Sensor-Token aus der App zum Anzeigen. 409 aus der Umgebung, 404 ohne (auch wenn er fehlt)."""
-    _sensor_from_environment(settings)
+def stored_sensor_token(con: sqlite3.Connection, store: SecretStore) -> str:
+    """Der Sensor-Token aus der App zum Anzeigen. 404 ohne (auch wenn er fehlt)."""
     token = _sensor_record(store.get(HA_SENSOR_TOKEN))[0]
     if token is None:
         lost = _timestamp(serverconfig.get(con, SENSOR_SET_AT)) is not None
@@ -507,11 +461,8 @@ def stored_sensor_token(settings: Settings, con: sqlite3.Connection, store: Secr
     return token
 
 
-def delete_sensor_token(
-    settings: Settings, con: sqlite3.Connection, store: SecretStore, *, device_id: str, now: str
-) -> None:
-    """Entfernt den Sensor-Token aus der App; der Sensor antwortet danach mit 503. 409 aus der Umgebung."""
-    _sensor_from_environment(settings)
+def delete_sensor_token(con: sqlite3.Connection, store: SecretStore, *, device_id: str, now: str) -> None:
+    """Entfernt den Sensor-Token aus der App; der Sensor antwortet danach mit 503."""
     try:
         removed = store.delete(HA_SENSOR_TOKEN)
     except SecretStoreError as exc:

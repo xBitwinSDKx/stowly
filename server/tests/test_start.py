@@ -5,7 +5,7 @@ import pytest
 from support import QUICK, Launch, named
 
 import stowly.__main__ as entry
-from stowly import __version__, config
+from stowly import __version__, auth, config, db
 from stowly.config import CONFIG_ERROR, DEV_PASSWORD, NO_EFFECT
 
 CONFIG_FAILURE = entry.CONFIG_FAILURE
@@ -204,10 +204,21 @@ def test_a_stand_in_for_a_service_needs_dev_and_this_computer(option, field, ser
 
 
 def test_only_the_argument_switches_on_development_mode(launch):
-    normal = launch([], quick=True).settings
-    assert (normal.dev, normal.password, normal.password_fallback) == (False, None, False)
-    dev = launch(["--dev"], quick=True).settings
-    assert (dev.dev, dev.password, dev.password_fallback) == (True, DEV_PASSWORD, True)
+    assert launch([], quick=True).settings.dev is False
+    assert launch(["--dev"], quick=True).settings.dev is True
+
+
+def test_development_mode_stores_its_password_at_the_first_start(tmp_path, web_dir, launch):
+    """Das feste Passwort steht als Hash in der Datenbank wie jedes andere; die Hilfe nennt es."""
+    data = tmp_path / "data"
+    started = launch(["--dev", "--data-dir", str(data), "--web-dir", str(web_dir)])
+    assert (started.code, started.lines) == (0, ())
+    con = db.connect(data / "stowly.sqlite3")
+    try:
+        stored = auth.stored_hash(con)
+    finally:
+        con.close()
+    assert stored is not None and auth.verify_password(DEV_PASSWORD, stored)
 
 
 @pytest.mark.parametrize(
@@ -256,11 +267,24 @@ def test_the_help_names_every_argument_and_no_removed_variable(capsys):
         "--anthropic-url",
         "--new-dataset",
         "--check",
+        "--set-password",
         "--version",
     ):
         assert option in text
     for name in (*config.REFUSED, *config.OBSOLETE):
         assert name not in text
+    assert f"'{DEV_PASSWORD}'" in text
+
+
+@pytest.mark.parametrize(
+    "tasks",
+    [["--check", "--set-password"], ["--new-dataset", "--set-password"], ["--check", "--new-dataset"]],
+)
+def test_one_task_at_a_time(tasks, capsys):
+    with pytest.raises(SystemExit) as stop:
+        entry.main(tasks)
+    assert stop.value.code == CONFIG_FAILURE  # argparse endet selbst mit 2
+    assert "not allowed with" in capsys.readouterr().err
 
 
 def test_the_version(capsys):

@@ -26,7 +26,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 from fastapi.testclient import TestClient
-from support import TEST_PASSWORD, Device
+from support import TEST_PASSWORD, Device, store_password
 
 from stowly import pairing, tls, wizard
 from stowly.app import create_app
@@ -144,11 +144,8 @@ def bundle_file(tmp_path: Path) -> Path:
 @pytest.fixture
 def settings(tmp_path: Path, web_dir: Path, bundle_file: Path) -> Settings:
     """Wie im Image: Das Paket für den Pi liegt fertig als Datei da (``Settings.pi_bundle``)."""
-    plain = Settings.from_env(
-        {"STOWLY_PASSWORD": TEST_PASSWORD, "STOWLY_OFF_ENABLED": "0"},
-        data_dir=tmp_path / "data",
-        web_dir=web_dir,
-    )
+    plain = Settings.from_env({"STOWLY_OFF_ENABLED": "0"}, data_dir=tmp_path / "data", web_dir=web_dir)
+    store_password(plain, TEST_PASSWORD)
     return dataclasses.replace(plain, pi_bundle=bundle_file)
 
 
@@ -833,11 +830,7 @@ def test_without_a_bundle_both_answer_503(client, settings, bundle_file):
 def test_in_the_source_checkout_the_server_builds_the_bundle(
     tmp_path, web_dir, fake_tls, http_origins, pi_clock
 ):
-    settings = Settings.from_env(
-        {"STOWLY_PASSWORD": TEST_PASSWORD, "STOWLY_OFF_ENABLED": "0"},
-        data_dir=tmp_path / "data",
-        web_dir=web_dir,
-    )
+    settings = Settings.from_env({"STOWLY_OFF_ENABLED": "0"}, data_dir=tmp_path / "data", web_dir=web_dir)
     assert settings.pi_bundle is None  # der Ort des Quell-Checkouts: kein fertiges Paket
     with TestClient(create_app(settings)) as test_client:
         response = test_client.get("/api/pi/bundle.tar.gz")

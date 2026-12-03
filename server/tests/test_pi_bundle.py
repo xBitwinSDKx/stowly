@@ -138,7 +138,7 @@ def test_every_tracked_file_is_in_the_bundle():
 
 def test_keys_caches_and_tests_never_get_in(tmp_path):
     repo = small_repo(tmp_path / "repo")
-    for name in ("pi.key", "pi.crt", "stowly-ca.pem", ".env", "probe.csr"):
+    for name in ("pi.key", "pi.crt", "stowly-ca.pem", ".env", ".env.lokal", ".DS_Store", "probe.csr"):
         (repo / "pi" / name).write_bytes(b"geheim")
     (repo / "pi" / "tests").mkdir()
     (repo / "pi" / "tests" / "test_x.py").write_bytes(b"")

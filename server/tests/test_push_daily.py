@@ -14,7 +14,7 @@ from datetime import UTC, datetime, timedelta
 import httpx2
 import pytest
 from fastapi.testclient import TestClient
-from support import Device, ServerClock
+from support import Device, ServerClock, store_server_config
 from test_push import Browser, decrypt
 
 from stowly import daily, db, off, push, scheduler, summary
@@ -131,7 +131,8 @@ class Bench:
 
 @pytest.fixture
 def bench(settings, clock):
-    configured = dataclasses.replace(settings, push_contact=CONTACT)
+    store_server_config(settings, push_contact=CONTACT)
+    configured = settings
     # Ohne „with": Der lifespan läuft nicht; den Zeitplan treibt der Test selbst.
     client = TestClient(create_app(configured))
     services = Services()
@@ -465,7 +466,8 @@ def test_more_than_three_entries_end_with_and_n_more(bench):
 
 def test_the_app_runs_the_daily_message_in_its_schedule(settings, clock):
     """Im Betrieb startet der Zeitplan der App die Aufgabe, beim ersten Takt nach dem Start."""
-    configured = dataclasses.replace(settings, push_contact=CONTACT)
+    store_server_config(settings, push_contact=CONTACT)
+    configured = settings
     services = Services()
     job_clock = JobClock()
     app = create_app(configured, push_transport=httpx2.MockTransport(services.handle), job_clock=job_clock)

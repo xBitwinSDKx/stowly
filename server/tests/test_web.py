@@ -182,7 +182,7 @@ def test_policy_can_be_switched_off_or_replaced(settings):
 def _with_env(settings: Settings, **env: str) -> Settings:
     """Dieselben Ordner wie ``settings``, dazu ``env`` als Umgebung."""
     return Settings.from_env(
-        {"STOWLY_PASSWORD": "x", "STOWLY_OFF_ENABLED": "0", **env},
+        {"STOWLY_OFF_ENABLED": "0", **env},
         data_dir=settings.data_dir,
         web_dir=settings.web_dir,
     )

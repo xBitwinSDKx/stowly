@@ -35,8 +35,8 @@ export type CoreErrorCode =
   | "not_supported"
   /**
    * Der Zustand des Servers passt nicht (mehr) zur Aktion (409), etwa: Ein Update ist schon
-   * angefordert, die Version ist nicht mehr die neueste, es gibt schon ein Passwort, oder ein Wert
-   * kommt aus der Umgebung. Die Meldung des Servers sagt es.
+   * angefordert, die Version ist nicht mehr die neueste, oder es gibt schon ein Passwort. Die
+   * Meldung des Servers sagt es.
    */
   | "conflict"
   /** Unerwarteter Fehler. */

@@ -9,11 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from support import TEST_PASSWORD, Device, asgi_call, events_of
+from support import TEST_PASSWORD, Device, asgi_call, events_of, store_password, without_password
 
 from stowly import auth, db
 from stowly.app import create_app
-from stowly.config import Settings
+from stowly.config import DEV_PASSWORD, Settings
 from stowly.contract import ids, timeutil
 
 ID = "3f2b8c1e-5a47-4d09-9b6e-0c1d2e3f4a5b"
@@ -80,7 +80,7 @@ def test_wrong_password_is_rejected(client):
 
 
 def test_without_a_password_on_the_server_nobody_can_log_in(settings):
-    bare = dataclasses.replace(settings, password=None)
+    bare = without_password(settings)
     with TestClient(create_app(bare)) as client:
         response = login(client, password="irgendwas")
         assert response.status_code == 503
@@ -242,8 +242,8 @@ def test_logout_revokes_only_the_own_token(client):
 def test_a_changed_password_keeps_devices_signed_in(settings):
     with TestClient(create_app(settings)) as client:
         device = Device(client)
-    changed = dataclasses.replace(settings, password="neues-passwort")
-    with TestClient(create_app(changed)) as client:
+    store_password(settings, "neues-passwort")
+    with TestClient(create_app(settings)) as client:
         assert client.get("/api/devices", headers=device.headers).status_code == 200
         assert login(client).status_code == 401
         assert login(client, password="neues-passwort").status_code == 200
@@ -403,8 +403,8 @@ APP_PASSWORD = "erstes-passwort"
 
 @pytest.fixture
 def household(settings):
-    """Ein Haushalt mit Passwort aus der App (ohne STOWLY_PASSWORD) und zwei Geräten."""
-    bare = dataclasses.replace(settings, password=None)
+    """Ein Haushalt, der sein erstes Passwort in der App gesetzt hat, mit zwei Geräten."""
+    bare = without_password(settings)
     with TestClient(create_app(bare)) as client:
         response = client.post("/api/setup/password", json={"password": APP_PASSWORD, "device_name": "Handy"})
         assert response.status_code == 200, response.text
@@ -461,12 +461,12 @@ def test_a_wrong_current_password_is_401_and_counts_in_the_brake(household):
     assert login(client, password="neues-passwort").status_code == 200
 
 
-def test_a_password_from_the_environment_cannot_be_changed(client):
+def test_every_password_can_be_changed_in_the_app(client):
+    """Kein Passwort ist in der App gesperrt, auch keines, das vor dem Start schon da war."""
     device = Device(client)
-    response = change(client, device, TEST_PASSWORD, "neues-passwort")
-    assert response.status_code == 409
-    assert response.json()["error"]["code"] == "conflict"
-    assert login(client).status_code == 200
+    assert change(client, device, TEST_PASSWORD, "neues-passwort").status_code == 204
+    assert login(client).status_code == 401
+    assert login(client, password="neues-passwort").status_code == 200
 
 
 @pytest.mark.parametrize(
@@ -519,7 +519,7 @@ def test_a_change_in_between_is_a_conflict(household, monkeypatch):
     assert login(client, password="von-einem-anderen").status_code == 200
 
 
-# --- Übernahme aus der Umgebung (adopt_env_password) -------------------------------------------
+# --- Nur der Hash zählt ------------------------------------------------------------------------
 
 
 def stored_hash(settings) -> str | None:
@@ -541,60 +541,82 @@ def server_events(settings) -> list[tuple[str, str | None, dict]]:
         con.close()
 
 
-def test_the_password_from_the_environment_holds_without_the_variable(settings):
-    with TestClient(create_app(settings)) as client:
-        Device(client)
-    value = stored_hash(settings)
-    assert value is not None and value.startswith("$scrypt$")
-    assert server_events(settings) == [("server.password_set", None, {"source": "env"})]
+def test_the_stored_hash_is_the_password_and_the_start_leaves_it_alone(settings):
+    """Was vor dem Start in der Datenbank steht, gilt; der Start ändert daran nichts und schreibt kein
+    Ereignis dazu. Ein Fenster für ein „erstes Passwort" gibt es dann nicht."""
+    before = stored_hash(settings)
+    assert before is not None and before.startswith("$scrypt$")
+    for _ in range(2):
+        with TestClient(create_app(settings)) as client:
+            assert client.get("/api/health").json()["configured"] is True
+            assert login(client).status_code == 200
+            assert login(client, password="falsch").status_code == 401
+            setup = client.post("/api/setup/password", json={"password": "uebernahme!", "device_name": "X"})
+            assert setup.status_code == 409
+    assert stored_hash(settings) == before
+    assert server_events(settings) == []
 
-    # Ohne die Variable gilt dasselbe Passwort weiter, und es entsteht kein offenes Fenster.
-    without = dataclasses.replace(settings, password=None)
-    with TestClient(create_app(without)) as client:
+
+def test_a_new_hash_counts_at_the_next_login_without_a_restart(client, settings):
+    """So wirkt ``python -m stowly --set-password`` neben einem laufenden Server: Die nächste Anmeldung prüft
+    den neuen Hash, angemeldete Geräte bleiben angemeldet."""
+    device = Device(client)
+    con = db.connect(settings.database_path)
+    try:
+        auth.set_password(con, "aus-dem-terminal")
+    finally:
+        con.close()
+    assert login(client).status_code == 401
+    assert login(client, password="aus-dem-terminal").status_code == 200
+    assert client.get("/api/devices", headers=device.headers).status_code == 200
+    # Ohne Gerät im Ereignisprotokoll: Das Terminal ist keines.
+    assert server_events(settings) == [("server.password_changed", None, {})]
+
+
+def test_setting_the_password_in_the_terminal_may_also_be_the_first(settings):
+    bare = without_password(settings)
+    db.initialise(bare.database_path)
+    con = db.connect(bare.database_path)
+    try:
+        auth.set_password(con, "aus-dem-terminal")
+    finally:
+        con.close()
+    with TestClient(create_app(bare)) as client:
         assert client.get("/api/health").json()["configured"] is True
-        assert login(client).status_code == 200
-        assert login(client, password="falsch").status_code == 401
-        setup = client.post("/api/setup/password", json={"password": "uebernahme!", "device_name": "X"})
-        assert setup.status_code == 409
+        assert login(client, password="aus-dem-terminal").status_code == 200
 
 
-def test_the_environment_is_adopted_only_when_it_changes(settings):
-    with TestClient(create_app(settings)):
-        pass
-    first = stored_hash(settings)
-    with TestClient(create_app(settings)):
-        pass
-    assert stored_hash(settings) == first  # dasselbe Passwort: kein neuer Hash, kein Ereignis
-    assert len(server_events(settings)) == 1
-
-    changed = dataclasses.replace(settings, password="ein-anderes-passwort")
-    with TestClient(create_app(changed)):
-        pass
-    assert stored_hash(settings) != first
-    assert server_events(settings) == [("server.password_set", None, {"source": "env"})] * 2
-    without = dataclasses.replace(settings, password=None)
-    with TestClient(create_app(without)) as client:
-        assert login(client).status_code == 401
-        assert login(client, password="ein-anderes-passwort").status_code == 200
-
-
-def test_the_development_fallback_is_never_stored(tmp_path):
+def test_development_mode_stores_its_password_on_the_first_start(tmp_path):
     dev = Settings.from_env({}, dev=True, data_dir=tmp_path / "data")
-    assert dev.password_fallback is True
     with TestClient(create_app(dev)) as client:
-        assert login(client, password="stowly").status_code == 200
-    assert stored_hash(dev) is None
+        assert client.get("/api/health").json()["configured"] is True
+        assert login(client, password=DEV_PASSWORD).status_code == 200
+    first = stored_hash(dev)
+    assert first is not None and auth.verify_password(DEV_PASSWORD, first)
     assert server_events(dev) == []
-    # Ohne Entwicklungsmodus ist der Server danach offen für das erste Passwort.
+    # Ohne Entwicklungsmodus gilt es weiter; ein weiterer Start mit --dev legt keinen neuen Hash an.
     plain = Settings.from_env({}, data_dir=tmp_path / "data")
     with TestClient(create_app(plain)) as client:
-        assert client.get("/api/health").json()["configured"] is False
-        assert login(client, password="stowly").status_code == 503
-
-
-def test_the_password_never_reaches_the_log_on_adoption(settings, caplog):
-    caplog.set_level(logging.DEBUG)
-    with TestClient(create_app(settings)):
+        assert login(client, password=DEV_PASSWORD).status_code == 200
+    with TestClient(create_app(dev)):
         pass
+    assert stored_hash(dev) == first
+
+
+def test_development_mode_keeps_an_existing_password(settings):
+    dev = dataclasses.replace(settings, dev=True)
+    before = stored_hash(settings)
+    with TestClient(create_app(dev)) as client:
+        assert login(client, password=DEV_PASSWORD).status_code == 401
+        assert login(client).status_code == 200
+    assert stored_hash(settings) == before
+
+
+def test_the_password_never_reaches_the_log(settings, caplog):
+    caplog.set_level(logging.DEBUG)
+    with TestClient(create_app(settings)) as client:
+        device = Device(client)
+        assert change(client, device, TEST_PASSWORD, "neues-passwort").status_code == 204
+        assert login(client, password="neues-passwort").status_code == 200
     assert TEST_PASSWORD not in caplog.text
-    assert "Das Passwort aus STOWLY_PASSWORD ist übernommen" in caplog.text
+    assert "neues-passwort" not in caplog.text

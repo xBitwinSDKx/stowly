@@ -7,7 +7,6 @@ Weiterleitungen ohne Token an einen zweiten Rechner und nie eine rohe Antwort vo
 """
 
 import asyncio
-import dataclasses
 import json
 import ssl
 import time
@@ -53,12 +52,8 @@ def ha() -> FakeHA:
 def make_client(settings, ticker):
     clients = []
 
-    def factory(handler, **overrides) -> tuple[TestClient, Device]:
-        app = create_app(
-            dataclasses.replace(settings, **overrides),
-            ha_transport=httpx2.MockTransport(handler),
-            ha_clock=ticker,
-        )
+    def factory(handler) -> tuple[TestClient, Device]:
+        app = create_app(settings, ha_transport=httpx2.MockTransport(handler), ha_clock=ticker)
         client = TestClient(app)
         client.__enter__()
         clients.append(client)
@@ -230,20 +225,6 @@ def test_the_stored_token_goes_only_to_its_address(bench, ha, ticker):
     # Ein angegebener Token geht an die gespeicherte Adresse; er wird nicht gespeichert.
     assert check(client, device, ticker, token="anders")["state"] == "unauthorized"
     assert client.get("/api/server-config/ha", headers=device.headers).json()["token_set"] is True
-
-
-def test_the_environment_is_checked_but_not_overridden(make_client, ha, ticker):
-    client, device = make_client(ha, ha_url=BASE, ha_token=TOKEN, ha_todo_entity=ENTITY)
-    result = check(client, device, ticker)
-    assert (result["state"], result["entity_found"]) == ("ok", True)
-    for body in ({"url": BASE}, {"token": TOKEN}, {"url": BASE, "token": TOKEN}):
-        error = refused(client, device, ticker, 409, **body)
-        assert error["message"] == hacheck.ENV_FIELDS
-    # Fehlt in der Umgebung die Adresse, gibt es nichts zu prüfen.
-    client, device = make_client(ha, ha_token=TOKEN)
-    assert (
-        refused(client, device, ticker, 409)["message"] == "STOWLY_HA_URL und STOWLY_HA_TODO_ENTITY fehlen."
-    )
 
 
 def test_without_any_address_there_is_nothing_to_check(bench, ticker, ha):

@@ -95,8 +95,8 @@ describe("Zurückspielen eines laufenden Stowly", () => {
     expect((await expectCoreError(kitchen.core.restore.check(uploaded.upload_id, pair.public), "invalid")).details.reason).toBe("not_a_key");
     // Der richtige, als ganze Schlüsseldatei wie von age-keygen.
     const preview = await kitchen.core.restore.check(uploaded.upload_id, keyFile(pair));
-    // Das Passwort des Entwicklungsmodus gilt wie STOWLY_PASSWORD und steht nicht in der Datenbank.
-    expect(preview).toMatchObject({ kind: "age", has_password: false, counts: { items: 2, products: 1 } });
+    // Das Passwort des Entwicklungsmodus steht seit dem ersten Start als Hash in der Datenbank, also auch in der Sicherung.
+    expect(preview).toMatchObject({ kind: "age", has_password: true, counts: { items: 2, products: 1 } });
     expect(preview.schema_version).toBe(preview.current_schema_version);
 
     await expectCoreError(kitchen.core.restore.apply({ restore_id: preview.restore_id, password: "nicht das Passwort" }), "invalid_password");

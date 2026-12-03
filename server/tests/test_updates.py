@@ -22,13 +22,13 @@ import httpx2
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from support import Device
+from support import Device, store_server_config
 from test_push import Browser, decrypt
 
 from stowly import __version__, db, off, scheduler, updates
 from stowly.api import integrations as integrations_endpoint
 from stowly.app import create_app
-from stowly.config import Settings
+from stowly.config import UPDATE_REPO, Settings
 from stowly.contract.api import (
     UPDATE_CHECK_FIRST_S,
     UPDATE_CHECK_INTERVAL_S,
@@ -39,7 +39,8 @@ from stowly.contract.api import (
 )
 from stowly.contract.timeutil import format_timestamp
 
-REPO = "beispiel/stowly"
+# Das Repository der Releases steht im Code; der Schalter in der App schaltet die Abfrage ein.
+REPO = UPDATE_REPO
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 START = datetime(2026, 11, 16, 9, 0, tzinfo=UTC)
 SIX_HOURS = UPDATE_CHECK_INTERVAL_S
@@ -244,7 +245,9 @@ def make_app(settings: Settings, github: GitHub, clock: off.Clock, **more: Any) 
 
 @pytest.fixture
 def configured(settings) -> Settings:
-    return dataclasses.replace(settings, update_repo=REPO)
+    """Ein Server, auf dem der Schalter „Nach neuen Versionen suchen“ in der App an ist."""
+    store_server_config(settings, update_enabled=True)
+    return settings
 
 
 @pytest.fixture
@@ -547,7 +550,8 @@ class PushBench:
 
 @pytest.fixture
 def push_bench(configured, monkeypatch) -> Iterator[PushBench]:
-    with_push = dataclasses.replace(configured, push_contact=CONTACT)
+    store_server_config(configured, push_contact=CONTACT)
+    with_push = configured
     github, clock, services = GitHub(), FrozenClock(), PushServices()
     monkeypatch.setattr(integrations_endpoint, "server_now", clock.now)
     app = make_app(with_push, github, clock, push_transport=httpx2.MockTransport(services.handle))
@@ -628,8 +632,8 @@ def test_without_push_the_version_counts_as_announced(configured, monkeypatch):
         assert client.post("/api/update/check", headers=device.headers).status_code == 200
     assert load_run(configured).state["notified"] == NEWER
 
-    with_push = dataclasses.replace(configured, push_contact=CONTACT)
-    app = make_app(with_push, github, clock, push_transport=httpx2.MockTransport(services.handle))
+    store_server_config(configured, push_contact=CONTACT)
+    app = make_app(configured, github, clock, push_transport=httpx2.MockTransport(services.handle))
     with TestClient(app) as client:
         device = Device(client, "Handy")
         subscribe(client, device, FCM)
@@ -991,9 +995,9 @@ def test_a_failure_at_github_is_no_failure_of_the_button(bench):
 # --- Die Schleife ------------------------------------------------------------------------------
 
 
-def test_the_loop_runs_always_and_asks_only_with_a_repo(settings, configured):
-    """Die Schleife läuft immer (der Schalter in der App weckt sie, docs/integrationen.md, 12); ohne
-    Repository fragt sie nie."""
+def test_the_loop_runs_always_and_asks_only_with_a_repo(settings):
+    """Die Schleife läuft immer (der Schalter in der App weckt sie, docs/integrationen.md, 12); ist er aus,
+    fragt sie nie."""
     github, clock = GitHub(), StepClock()
     app = make_app(settings, github, clock)
     with TestClient(app):
@@ -1005,7 +1009,8 @@ def test_the_loop_runs_always_and_asks_only_with_a_repo(settings, configured):
     assert github.requests == []
     assert settings.update_dir.is_dir()  # angelegt auch ohne Repository: Der Updater findet ihn vor
 
-    app = make_app(configured, github, FrozenClock())
+    store_server_config(settings, update_enabled=True)
+    app = make_app(settings, github, FrozenClock())
     with TestClient(app):
         assert isinstance(app.state.updates, updates.UpdateChecker)
     assert app.state.updates is None

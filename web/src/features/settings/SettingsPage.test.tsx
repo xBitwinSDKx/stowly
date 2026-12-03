@@ -13,6 +13,7 @@ import {
   HA_MIRROR_DELAY_S,
   PUSH_TEST_INTERVAL_S,
   ROUTES,
+  setupPath,
   toLocalDate,
   type Device,
   type HaState,
@@ -21,7 +22,7 @@ import {
   type UpdateStatus,
 } from "@/contract";
 import { renderApp } from "@/app/render.test-setup";
-import { DEVICE_IDS, type MockCore } from "@/mock";
+import { DEVICE_IDS, MOCK_HA_URL, type MockCore } from "@/mock";
 import { deviceTimeZone } from "@/ui";
 import { resetThemeForTests, THEME_STORAGE_KEY } from "@/ui/theme";
 
@@ -425,7 +426,9 @@ describe("Benachrichtigungen (Push)", () => {
     await ready();
     await userEvent.click(within(pushRow()).getByRole("button", { name: "Testnachricht senden" }));
     expect(await within(pushRow()).findByText("Vom Push-Dienst abgelehnt")).toBeInTheDocument();
-    expect(pushRow()).toHaveTextContent("Der Push-Dienst hat die Nachricht abgelehnt (403). Meldung des Servers: Der Push-Dienst lehnt ab (403). Stimmt STOWLY_PUSH_CONTACT?");
+    expect(pushRow()).toHaveTextContent(
+      "Der Push-Dienst hat die Nachricht abgelehnt (403). Meldung des Servers: Der Push-Dienst lehnt ab (403). Stimmt der Kontakt für die Push-Dienste?",
+    );
   });
 
   it("schaltet nach einem erloschenen Abo auf „aus“ und bietet Einschalten an", async () => {
@@ -534,8 +537,10 @@ describe("Zustand der automatischen Sicherung", () => {
       expect(await within(backup).findByText(/täglich um 03:30/)).toBeInTheDocument();
       expect(backup).toHaveTextContent(/Letzte gelungene.*vor 7 Stunden · 52 kB · stowly-2026-11-14-0330\.sqlite3\.gz\.age/);
       expect(backup).toHaveTextContent("Nächster Versuch");
+      // Beide Schlüssel stehen in der App, eingetragen vor drei Tagen; jeder lässt sich entfernen.
       const keys = within(backup).getByRole("list", { name: "Öffentliche Schlüssel" });
-      expect(within(keys).getAllByRole("listitem").map((item) => item.textContent)).toEqual(["age1wd93…dxjqaus der Umgebung", "age1extf…tge3aus der Umgebung"]);
+      const added = `hinzugefügt am ${formatTimestamp("2026-11-11T09:30:00.000Z")}`;
+      expect(within(keys).getAllByRole("listitem").map((item) => item.textContent)).toEqual([`age1wd93…dxjq${added}Entfernen`, `age1extf…tge3${added}Entfernen`]);
       expect(within(backup).queryByRole("alert")).not.toBeInTheDocument();
       // Die Sicherungen im Ordner, verschlüsselt zum Herunterladen
       expect(within(backup).getAllByRole("button", { name: /^Herunterladen: stowly-\d{4}-\d{2}-\d{2}-0330\.sqlite3\.gz\.age$/ })).toHaveLength(3);
@@ -563,7 +568,7 @@ describe("Zustand der automatischen Sicherung", () => {
     expect(await within(backup).findByText("Die automatische Sicherung ist aus")).toBeInTheDocument();
     expect(await within(backup).findByText("Der Ordner für Sicherungen taugt nicht")).toBeInTheDocument();
     expect(backup).toHaveTextContent("Der Ordner für Sicherungen ist nicht beschreibbar (Benutzer 10001).");
-    expect(backup).toHaveTextContent("Kommt aus der Umgebung (STOWLY_BACKUP_DIR).");
+    expect(backup).toHaveTextContent("Ein eigener Ordner, in DSM als /backups eingebunden: Die Sicherungen liegen außerhalb des Datenordners.");
     expect(backup).toHaveTextContent("Im Ordner liegt noch keine Sicherung.");
   });
 
@@ -660,7 +665,11 @@ describe("Home Assistant und Bring!", () => {
 
     const off: HaStatus = { ...base, configured: false, entity: null, state: "off", last_ok_at: null, linked: 0, sensor: false };
     expect(describeHa(off, now)).toMatchObject({ value: "aus", notice: null });
-    expect(describeHa({ ...off, problem: "STOWLY_HA_TOKEN fehlt." }, now).notice).toEqual({ tone: "warn", title: "Der Abgleich mit Bring! ist aus", text: "STOWLY_HA_TOKEN fehlt." });
+    expect(describeHa({ ...off, problem: "Für Home Assistant fehlt noch der Token." }, now)).toEqual({
+      value: "aus",
+      hint: "Nur halb eingerichtet: Unten fehlt noch etwas.",
+      notice: { tone: "warn", title: "Der Abgleich mit Bring! ist aus", text: "Für Home Assistant fehlt noch der Token." },
+    });
 
     expect(linkedText(0)).toBe("Gerade steht kein Eintrag in Bring!.");
     expect(linkedText(1)).toBe("Gerade steht 1 Eintrag in Bring!.");
@@ -736,18 +745,21 @@ describe("Home Assistant und Bring!", () => {
     }
   });
 
-  it("sagt, wenn Home Assistant nur halb eingerichtet ist", async () => {
+  it("sagt, wenn Home Assistant nur halb eingerichtet ist, und lässt es unten fertig einrichten", async () => {
     renderApp({ scenarios: ["ha-problem"] }, ROUTES.settings);
     await ready();
     const ha = section(HA);
     expect(await within(ha).findByText("Der Abgleich mit Bring! ist aus")).toBeInTheDocument();
-    // Die Verbindung kommt aus der Umgebung: Dort ist es zu ändern, und der Satz steht nur einmal da.
-    expect(await within(ha).findByText(/Nur halb eingerichtet\. Für den Abgleich braucht der Server STOWLY_HA_URL, STOWLY_HA_TOKEN und STOWLY_HA_TODO_ENTITY/)).toBeInTheDocument();
-    expect(within(ha).getByText("Der Abgleich mit Bring! ist aus").closest("[role=status]")).toHaveTextContent("STOWLY_HA_TOKEN fehlt.");
-    expect(within(ha).getAllByText("STOWLY_HA_TOKEN fehlt.")).toHaveLength(1);
-    // Nur zu sehen: kein Feld für Adresse oder Token, kein „Speichern".
-    expect(within(ha).queryByLabelText("Adresse von Home Assistant")).not.toBeInTheDocument();
-    expect(within(ha).queryByRole("button", { name: "Speichern" })).not.toBeInTheDocument();
+    expect(ha).toHaveTextContent("Nur halb eingerichtet: Unten fehlt noch etwas.");
+    // Was fehlt, sagt der Server; sein Satz steht nur einmal da.
+    const missing = "Für Home Assistant fehlt noch die To-do-Liste.";
+    expect(within(ha).getByText("Der Abgleich mit Bring! ist aus").closest("[role=status]")).toHaveTextContent(missing);
+    // Adresse und Token stehen in der App; es fehlt nur die Liste, und „Speichern" ist da.
+    expect(await within(ha).findByLabelText("Adresse von Home Assistant")).toHaveValue(MOCK_HA_URL);
+    expect(within(ha).getAllByText(missing)).toHaveLength(1);
+    expect(within(ha).getByRole("button", { name: "Ersetzen" })).toBeInTheDocument();
+    expect(within(ha).getByLabelText("Liste in Home Assistant")).toHaveValue("");
+    expect(within(ha).getByRole("button", { name: "Speichern" })).toBeInTheDocument();
   });
 
   it("folgt dem Zustand, sobald er neu geladen ist", async () => {
@@ -801,7 +813,7 @@ describe("Uhrzeit der Tagesnachricht", () => {
     expect(notifyTimeHint("17:00", null, null, "America/New_York")).toMatch(/^Täglich um 17:00 an/);
     expect(notifyTimeHint("21:00", null, null, "Europe/Berlin")).toContain("kommt sie höchstens eine Stunde später und nicht nach Mitternacht.");
     expect(notifyTimeHint("20:59", null, null, "Europe/Berlin")).toContain("aber nur bis 21 Uhr.");
-    // Ohne Kontakt für die Push-Dienste: der Weg in der App, nicht nur die Umgebung.
+    // Ohne Kontakt für die Push-Dienste: wo er in der App einzutragen ist.
     expect(notifyTimeHint("17:00", null, false, "Europe/Berlin")).toContain(
       "Der Server hat noch keine Kontakt-Adresse für die Push-Dienste: Bis dahin kommt keine. Eintragen lässt sie sich unter „Einrichtung und Zugang“ oder im Schritt „Benachrichtigungen“ der Einrichtung.",
     );
@@ -1171,6 +1183,58 @@ describe("Aktualisierung", () => {
     expect(update).toHaveTextContent(/Zuletzt hat er sich am \d{2}\.\d{2}\.\d{4}, \d{2}:\d{2} gemeldet\./);
     expect(within(update).getByText("neu")).toBeInTheDocument();
     expect(within(update).queryByRole("button", { name: "Update installieren" })).not.toBeInTheDocument();
+  });
+
+  it("nennt beide Wege, solange sich noch nie ein Updater gemeldet hat", async () => {
+    await settingsWithUpdate(updateStatus({ updater_ready: false, updater_seen_at: null }));
+    const update = section(UPDATE);
+    expect(await within(update).findByText("Stowly 0.2.0 installieren")).toBeInTheDocument();
+    expect(update).toHaveTextContent("Mit Docker Compose von Hand: unter „Sicherung“ erst „Jetzt sichern“, dann auf dem Rechner docker compose pull und docker compose up -d.");
+    expect(update).toHaveTextContent(
+      "Per Mausklick angelegt, etwa in DSM: einmal den Updater-Container anlegen, mit dem Befehl aus der Einrichtung im Schritt „Updates“. Danach geht es hier per Knopf.",
+    );
+    expect(update).toHaveTextContent("Anleitung: docs/betrieb.md, Abschnitt 9.");
+    expect(within(update).getByRole("link", { name: "Updater anlegen" })).toHaveAttribute("href", setupPath("updates"));
+    expect(update).not.toHaveTextContent("lässt sich nicht installieren");
+    expect(within(update).queryByRole("button", { name: "Update installieren" })).not.toBeInTheDocument();
+  });
+
+  it("sagt beim Update-Skript, dass es nur mit der früheren Compose-Datei arbeitet", async () => {
+    await settingsWithUpdate(updateStatus({ updater_kind: "script" }));
+    const update = section(UPDATE);
+    expect(await within(update).findByText("Das frühere Update-Skript meldet sich noch")).toBeInTheDocument();
+    expect(update).toHaveTextContent(
+      "Es arbeitet nur mit der früheren Compose-Datei. Wer die neue nutzt, löscht seine Aufgabe auf dem Rechner und aktualisiert von Hand (docs/betrieb.md, Abschnitt 9).",
+    );
+    // Mit der früheren Datei geht es weiter per Knopf.
+    expect(within(update).getByRole("button", { name: "Update installieren" })).toBeInTheDocument();
+    cleanup();
+
+    // Die Aufgabe des Skripts ist gelöscht, es meldet sich nicht mehr: beide Wege.
+    await settingsWithUpdate(updateStatus({ updater_kind: "script", updater_ready: false, updater_seen_at: new Date(Date.now() - 3 * 86_400_000).toISOString() }));
+    const later = section(UPDATE);
+    expect(await within(later).findByText("Stowly 0.2.0 installieren")).toBeInTheDocument();
+    expect(later).toHaveTextContent("docker compose pull");
+    expect(within(later).queryByText("Das frühere Update-Skript meldet sich noch")).not.toBeInTheDocument();
+    expect(later).not.toHaveTextContent("lässt sich nicht installieren");
+  });
+
+  it("nennt nach einem gescheiterten Update den Weg von Hand und wie ein Updater-Container neben Docker Compose weggeht", async () => {
+    const back = "Die neue Version startete nicht, zurück auf 0.1.0.";
+    await settingsWithUpdate(updateStatus({ state: "failed", state_version: "0.2.0", state_at: new Date().toISOString(), state_message: back }));
+    const update = section(UPDATE);
+    expect(await within(update).findByText("Von Hand aktualisieren")).toBeInTheDocument();
+    expect(update).toHaveTextContent("Mit Docker Compose von Hand: unter „Sicherung“ erst „Jetzt sichern“, dann auf dem Rechner docker compose pull und docker compose up -d.");
+    expect(update).toHaveTextContent("Einen Updater-Container neben Docker Compose entfernt docker rm -f stowly-updater. Anleitung: docs/betrieb.md, Abschnitt 9.");
+    expect(within(update).getByText("docker rm -f stowly-updater").tagName).toBe("CODE");
+    // Angesagt wird weiter nur der Stand; ein neuer Versuch per Knopf geht auch.
+    expect(announced()).toBe(`Update auf 0.2.0 gescheitert. ${back}`);
+    expect(within(update).getByRole("button", { name: "Update installieren" })).toBeInTheDocument();
+    cleanup();
+
+    await settingsWithUpdate(updateStatus());
+    expect(await within(section(UPDATE)).findByRole("button", { name: "Update installieren" })).toBeInTheDocument();
+    expect(within(section(UPDATE)).queryByText("Von Hand aktualisieren")).not.toBeInTheDocument();
   });
 
   it("fragt während eines Updates alle 10 Sekunden nach und sagt „Server startet neu …“, solange der Server fehlt", async () => {

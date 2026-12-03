@@ -2,11 +2,11 @@
 
 Auf dem Entwicklungsrechner laufen Server, Druckdienst und App zusammen: automatische Tests auf allen Seiten, dazu ein Durchgang im Browser mit dem Bild-Treiber. Alles, was Docker, echte Handys, einen echten Drucker oder den Raspberry Pi braucht, ließ sich dort nicht prüfen. Diese Liste führt in der Reihenfolge hindurch, in der man es tut.
 
-Die Kürzel in Klammern verweisen auf die Tabellen mit Befehl und erwartetem Ergebnis: A bis O in [`betrieb.md`](betrieb.md) (Abschnitt „Prüfliste für die Zielumgebung"), P bis V in [`../pi/README.md`](../pi/README.md). Wo etwas anders ausgeht als beschrieben, hilft zuerst die Fehlersuche in `betrieb.md`, Abschnitt 11.
+Die Kürzel in Klammern verweisen auf die Tabellen mit Befehl und erwartetem Ergebnis: A bis P in [`betrieb.md`](betrieb.md) (Abschnitt „Prüfliste für die Zielumgebung"), P bis V in [`../pi/README.md`](../pi/README.md). P gibt es in beiden; welches gemeint ist, sagt der Eintrag. Wo etwas anders ausgeht als beschrieben, hilft zuerst die Fehlersuche in `betrieb.md`, Abschnitt 11.
 
 ## A. Container
 
-- [ ] **1.** `.env` anlegen und `STOWLY_PASSWORD` setzen. `docker compose build` (braucht Internet): Beide Stufen laufen durch, dazu `fonts-dejavu-core` und `libusb-1.0-0`. (A1–A3, F1)
+- [ ] **1.** Nur wer selbst baut ([`betrieb.md`](betrieb.md), Abschnitt 12; braucht Internet): Beide Stufen laufen durch, dazu `fonts-dejavu-core` und `libusb-1.0-0`. Das veröffentlichte Image baut und startet GitHub Actions vor jedem Release. (A1–A3, F1)
   - Die drei Aufrufe `pip install` laufen durch: die Sperrdatei `server/requirements.lock`, Druckdienst und Server, die Brother-Bibliothek. „Building wheel for packbits" erscheint, „Installing build dependencies" nirgends; danach „Successfully uninstalled setuptools-78.1.1" und „No broken requirements found."
   - `docker compose run --rm --no-deps stowly pip freeze` zeigt dieselben Versionen wie `server/requirements.lock` und `print/requirements-brother.txt`, kein setuptools.
 - [ ] **2.** `docker compose up -d`: Der Container wird `healthy`. `/api/health`, `/` und `/sw.js` antworten. Der Dienst läuft als Benutzer `stowly`; `/data` und `/data/print` gehören ihm. (A4–A8, F5)
@@ -16,7 +16,7 @@ Die Kürzel in Klammern verweisen auf die Tabellen mit Befehl und erwartetem Erg
   - „Druckdienst unter /print bereit"
   - „Schriften der Etiketten:" nennt dreimal eine Datei unter `…/stowly_print/fonts/`, nicht „eingebaut"
   - `brother_ql` und `usb` lassen sich importieren
-- [ ] **4.** Anmelden per `curl`. Nach `restart` und nach `down`/`up` sind die Daten noch da. Ohne `STOWLY_PUBLISH` ist der Port von außen nicht erreichbar. Im Log steht die Zeile zu Open Food Facts. `docker compose stop` endet in höchstens 15 Sekunden, auch während eine App auf ein Etikett wartet, und in deutlich unter 5 Sekunden, während nur ein Scan auf das Nachschlagen wartet. (A10–A15, F9)
+- [ ] **4.** Anmelden per `curl`. Nach `restart` und nach `down`/`up` sind die Daten noch da. Die Ports 8010 und 8443 sind im Heimnetz erreichbar, wie in der Compose-Datei eingetragen. Im Log steht die Zeile zu Open Food Facts. `docker compose stop` endet in höchstens 15 Sekunden, auch während eine App auf ein Etikett wartet, und in deutlich unter 5 Sekunden, während nur ein Scan auf das Nachschlagen wartet. (A10–A15, F9)
 
 **Stand 14.11.2026** (Synology mit DSM 6.2.4, Docker 20.10.3, `docker-compose` 1.28.5; [`betrieb.md`](betrieb.md), Abschnitt 4.4):
 - **1. teilweise:** Beide Stufen bauen durch, die drei `pip install` wie beschrieben, bis „No broken requirements found.". Offen: `pip freeze`.
@@ -43,7 +43,7 @@ Die Kürzel in Klammern verweisen auf die Tabellen mit Befehl und erwartetem Erg
 ## D. Drucker am Server
 
 - [ ] **7.** Einen Drucker „am Server" mit dem Bild-Treiber anlegen, als Standarddrucker wählen, eine Packung einlagern. Erwartet: „gedruckt"; „Etikett ansehen" zeigt das Etikett mit echten Umlauten; das zweite Handy sieht „gedruckt" nach seinem nächsten Abgleich. (F6)
-- [ ] **8.** Den Brother anlegen, im Netz oder per USB (`docker-compose.usb.yml`, F12). Nach dem Anlegen steht der Fokus auf „Verbindung prüfen"; erwartet „Der Druckdienst antwortet" und „verbunden, bereit, Etiketten eingelegt".
+- [ ] **8.** Den Brother anlegen, im Netz oder per USB (nur mit selbst gebautem Image, [`betrieb.md`](betrieb.md), Abschnitt 12; F12). Nach dem Anlegen steht der Fokus auf „Verbindung prüfen"; erwartet „Der Druckdienst antwortet" und „verbunden, bereit, Etiketten eingelegt".
   - Gegenproben: Drucker aus ergibt „nicht verbunden" (F11), Rolle heraus ergibt „Etiketten leer".
   - Einlagern: „gesendet" (Netz) oder „gedruckt" (USB). Bei USB den Drucker aus- und wieder einschalten: Er druckt danach weiter. (F10, F13, F14)
 - [ ] **9.** Zuordnung: Standarddrucker und den Drucker einer Zone umstellen; „Druckt für …" auf den Drucker-Karten stimmt.
@@ -142,7 +142,7 @@ Die Kürzel in Klammern verweisen auf die Tabellen mit Befehl und erwartetem Erg
 
 ## K. Aktualisieren
 
-- [ ] **33.** `git pull` und `docker compose up -d --build`, oder der Weg über das Git-Bundle (E1–E3). In der App:
+- [ ] **33.** Aktualisieren nach [`betrieb.md`](betrieb.md), Abschnitt 9: mit Docker Compose `docker compose pull` und `docker compose up -d`, per Mausklick „Update installieren“ in der App (E1–E3). In der App:
   - Das Banner „Neue Version" erscheint nach dem nächsten Öffnen oder binnen einer Stunde, nicht mitten in einem Dialog.
   - „Jetzt aktualisieren" lädt genau einmal neu; die Version steht unter Einstellungen → Über.
   - Zwei Tabs: Der im Hintergrund lädt von selbst neu. Ein sichtbarer bietet die neue Version an oder zeigt die Sperre „Stowly wurde aktualisiert" mit einer Schaltfläche zum Neuladen.
@@ -199,7 +199,7 @@ Offen sind Android, Home Assistant mit Bring!, die automatische Sicherung auf de
 
 ## P. Automatische Sicherung
 
-- [ ] **45.** Nur für die Sicherung aus der `.env`: Zwei Schlüssel mit `age-keygen` erzeugen, die öffentlichen in die `.env`, `./backups` für uid 10001 anlegen ([`betrieb.md`](betrieb.md), Abschnitt 8.5; D7–D9). In der App geht es seit 0.4.0 ohne `age` (Abschnitt V).
+- [ ] **45.** Die Sicherung in der App einrichten (Abschnitt V) und einen eigenen Ordner `./backups` für uid 10001 anlegen und als `/backups` einbinden ([`betrieb.md`](betrieb.md), Abschnitt 8; D7–D9).
 - [ ] **46.** Nach dem Start liegt `stowly-…sqlite3.gz.age` mit den Rechten 0600 im Ordner. Die App zeigt unter „Sicherung" Uhrzeit, letzte Sicherung und die gekürzten Schlüssel.
 - [ ] **47.** Probe-Entschlüsselung mit jedem privaten Schlüssel: `age -d -i … | gunzip | head -c 15` zeigt `SQLite format 3`. Danach an einer Testkopie zurückspielen (D10–D13).
 - [ ] **48.** Den Ordner nicht beschreibbar machen: Die App meldet den Fehler und nach 48 Stunden die Warnung.
@@ -244,10 +244,10 @@ Offen sind Android, Home Assistant mit Bring!, die automatische Sicherung auf de
 
 ## T. Updates über GitHub
 
-- [ ] **58.** Einrichten nach [`betrieb.md`](betrieb.md), Abschnitt 9.2: fertiges Image, Updater im Aufgabenplaner bzw. als systemd-Timer (L1).
+- [ ] **58.** Einrichten nach [`betrieb.md`](betrieb.md), Abschnitt 9: fertiges Image; für das Update per Knopf der Updater-Container, mit Docker Compose von Hand (L1).
 
 **Stand 16.11.2026** (Synology DSM 6.2.4, Image von ghcr.io, Updater im DSM-Aufgabenplaner):
-- **58, L1:** Der NAS lädt das fertige Image statt zu bauen; der Updater meldet sich jede Minute. Stolperstein: Der Zeitplan von DSM lief erst nur in einer Stunde des Tages; richtig ist erste Ausführungszeit 00:00, alle 1 Minute, letzte 23:59 (`betrieb.md` 9.2).
+- **58, L1:** Der NAS lädt das fertige Image statt zu bauen; der Updater meldet sich jede Minute. Stolperstein: Der Zeitplan von DSM lief erst nur in einer Stunde des Tages; richtig ist erste Ausführungszeit 00:00, alle 1 Minute, letzte 23:59 (`betrieb.md` 9.2, Stand 0.6.1).
 - **L3:** Die Vorabversion `v0.2.0-rc.3` hat kein `:latest` und kein „Latest"-Release; `releases/latest` blieb leer.
 - **59, L4:** Nach dem Veröffentlichen von 0.2.1 bot die App die neue Version an.
 - **60, L5, L6:** „Update installieren" in der App: Anforderung, Updater übernimmt, lädt 0.2.1, hält Stowly an, sichert die Datenbank (`before-0.2.0-…sqlite3`), stellt die `.env` um (Besitzer bleibt, `.env.bak` daneben), startet; nach gut einer Minute „healthy" und „Aktualisiert von 0.2.0 auf 0.2.1".
@@ -269,7 +269,7 @@ Offen sind Android, Home Assistant mit Bring!, die automatische Sicherung auf de
 - **M5, M7:** Am iPhone das Profil der neuen CA installiert und das Vertrauen eingeschaltet. Die Prüfung wurde grün, der Wechsel auf `https://<NAS>:8444` mit Anmeldung gelang: iOS nimmt die CA mit Name Constraints an. Das Zertifikat hat Stowly beim Setzen des Passworts für die IP des NAS neu ausgestellt. Weil auf dem NAS der Reverse Proxy 8443 belegt, stand unter „Erweitert" der Port 8444.
 - **M9:** Der Updater-Container entstand über den Aufgabenplaner, die App zeigt „Updater bereit"; DSM nimmt den Befehl an. Gefunden:
   - Bei einer Vorabversion nennt der Befehl das Image mit `:0.3.0` statt `:0.3.0-rc.4`. Von Hand korrigiert; die Korrektur kommt mit 0.3.1.
-  - Die Aufgabe nicht „Stowly-Updater" nennen, wenn die Aufgabe des Host-Updaters (`betrieb.md` 9.2) schon so heißt.
+  - Die Aufgabe nicht „Stowly-Updater" nennen, wenn die Aufgabe des Host-Updaters (`betrieb.md` 9.2, Stand 0.6.1) schon so heißt.
 - **64:** Der Umstieg des NAS auf 0.3.0 gelang:
   - Update per Knopf über den Host-Updater.
   - Neue CA aufs iPhone.
@@ -304,8 +304,8 @@ Automatisch geprüft, auch gegen den echten Server samt Neustart beim Zurückspi
 - **70:** Gegen zwei Probe-Listen („Local To-do") in HA: Verbindung prüfen, Liste wählen, Zustand „ok"; ein Eintrag erschien in HA, in HA abgehakt war er in Stowly erledigt; nach dem Wechsel auf die zweite Liste wurde nichts abgehakt, der offene Eintrag ging in die neue Liste (N17, N19). Das YAML für den Sensor erschien (N21 nur bis dahin).
 - Offen außerdem: 66 (Öffnen mit `age` am Rechner), N16 (Hinweis über http nur gesehen, nicht eigens geprüft), N18, N22.
 - [ ] **71.** Das eigene Stowly per Knopf auf 0.4.0:
-  - Home Assistant bleibt aus der `.env`; die App zeigt die Werte nur an, und „Verbindung prüfen" listet „Zuhause" (N20).
-  - Die Sicherung in der App einrichten. Dabei prüfen, ob uid 10001 in `./backups` schreiben darf; sonst zeigt die App „Der eigene Ordner wird nicht benutzt" (oder, mit `STOWLY_BACKUP_DIR` in der `.env`, „… nicht beschreibbar").
+  - Home Assistant bleibt, wie bisher eingerichtet, in der Umgebung des Containers; die App zeigt die Werte nur an, und „Verbindung prüfen" listet „Zuhause" (N20).
+  - Die Sicherung in der App einrichten. Dabei prüfen, ob uid 10001 in `./backups` schreiben darf; sonst zeigt die App „Der eigene Ordner wird nicht benutzt" (oder, mit einem Ordner aus der Umgebung, „… nicht beschreibbar").
   - Erste Sicherung, dann „Schlüssel prüfen".
 
 **Stand 16.11.2026, spät** (eigenes NAS):
@@ -417,7 +417,7 @@ Automatisch geprüft, ohne einen echten Aufruf bei Anthropic. Die Tests bilden d
 - **Bewusst so gelassen:**
   - Die gekürzte Meldung von Anthropic bei 400 steht im Log.
   - Ein als Feldname geschickter Schlüssel kommt im 422 an denselben Absender zurück.
-  - Proxy- und Zertifikatsvariablen wirken (`betrieb.md`, 21.5).
+  - Proxy- und Zertifikatsvariablen wirken (`betrieb.md`, 21.4).
   - Das Passwortfeld könnte der Passwortmanager des Browsers zum Speichern anbieten, wie beim Token für Home Assistant.
 
 Am Gerät, mit dem eigenen Schlüssel (`betrieb.md`, Tabelle P); den Schlüssel trägt der Anwender selbst ein:
@@ -433,3 +433,35 @@ Am Gerät, mit dem eigenen Schlüssel (`betrieb.md`, Tabelle P); den Schlüssel 
 - **81 und 82, nur mit Opus 5.5:** Den Schlüssel hat der Anwender selbst eingetragen. Die Vorschläge kamen nach etwa 10 Sekunden, laut Anwender. Damit nimmt das Konto auch den Kopf für das Ersatzmodell an; sonst hätte Anthropic jede Anfrage mit Opus abgelehnt.
 - **80, 83 bis 85 und die Durchgänge mit Sonnet und Haiku:** auf Wunsch des Anwenders übersprungen.
 - **Wunsch daraus:** „Was koche ich?“ gehört in die Hauptnavigation neben die Einkaufsliste, umgesetzt in 0.6.1.
+
+## Z. Compose zum Kopieren und Einführung am NAS (0.7.0)
+
+Automatisch geprüft: alle Suiten und der Image-Test in GitHub Actions. Bei jedem Push laufen alle sieben Stufen; im Release startet und prüft er das Image, bevor es hochgeladen wird (Stufen 1 bis 3 und das Update aus Stufe 5, [`plan-0.7.md`](plan-0.7.md), Teil 5). Am NAS bleibt, was GitHub Actions nicht kann: DSM 6.2.4, Docker 20.10.3 und der Aufgabenplaner. Ablauf nach [`plan-0.7.md`](plan-0.7.md), „Einführung bei dir“. Ergebnis und Datum kommen jeweils unter die Punkte.
+
+**Vorher, im Terminal des Containers** (DSM → Docker → Container → `stowly` → Details → Terminal → Erstellen). Die Ausgaben zeigen Namen und Versionen, keine Geheimnisse:
+- [ ] **86.** `python -m stowly --version`: erwartet `stowly 0.6.1`. Dann geht der Notweg fürs Passwort (`--set-password`) später ohne SSH.
+- [ ] **87.** `env | grep -o '^STOWLY_[A-Z_]*' | sort`: erwartet genau die neun Namen, die das Image 0.6.1 selbst setzt (Liste in [`plan-0.7.md`](plan-0.7.md), „Einführung bei dir“), keinen eigenen.
+- [ ] **88.** `env | grep _IMAGE_TAG`: erwartet eine Zeile, die auf `=0.6.1` endet. Endet sie auf `=0.4.0`, hängen alte Werte am Container; das hält 0.7.0 aus.
+- [ ] **89.** `id -u`: erwartet `10001`. Bei `0` braucht `--set-password` später SSH und `docker exec -it -u stowly` ([`betrieb.md`](betrieb.md), 19.2).
+
+**Stand TT.MM.JJJJ:** offen.
+
+**Vorabversion:**
+- [ ] **90.** `v0.7.0-rc.1` kommt erst, wenn der Image-Test grün ist; das eigene Stowly bietet sie nicht an. Freiwillig ein Testcontainer damit per Mausklick (leerer Ordner, Ports 8020 und 8444). Dort „Nach neuen Versionen suchen“ aus lassen und den Befehl für den Updater nicht ausführen: Er ersetzte den Updater des echten Stowly, denn der heißt immer `stowly-updater`.
+
+**Stand TT.MM.JJJJ:** offen.
+
+**Am NAS, nach `v0.7.0`.** Unverzichtbar sind 91 bis 94, gleich nacheinander; 95 und 96 dürfen ein paar Tage warten.
+- [ ] **91.** „Jetzt sichern“ und die Sicherung herunterladen.
+- [ ] **92.** „Update installieren“. Erwartet nach ein bis zwei Minuten „Aktualisiert von 0.6.1 auf 0.7.0“. Steht dort „gescheitert“, hat der Updater 0.6.1 samt Datenbank zurückgeholt; der Grund steht in `update/log` im Datenordner (in der File Station).
+- [ ] **93.** Die App am Handy über `https://<NAS>:8443` öffnen, denn HTTPS prüft keine Probe. Sicherung, Home Assistant, Sensor, Benachrichtigungen und KI-Vorschläge stehen wie vorher.
+- [ ] **94.** Gleich danach, bevor in DSM etwas am Container geöffnet wird: unter Registrierung `latest` von `xbitwinsdkx/stowly` neu laden. Lokal ist `latest` wohl noch 0.4.0; legte DSM beim „Bearbeiten“ daraus neu an, startete Stowly nicht. Die Daten bleiben dabei heil.
+- [ ] **95.** Den Updater erneuern: den neuen Befehl aus Einrichtung → „Updates“ einmal über den Aufgabenplaner ausführen. Erwartet „Updater bereit“ mit Version 0.7.0. Nimmt DSM den Befehl nicht an, hilft der Befehl mit Image-Namen aus [`betrieb.md`](betrieb.md), 19.3.
+- [ ] **96.** Im Terminal des Containers `env | grep -o '^STOWLY_[A-Z_]*'`: erwartet keine Namen. Dazu nachsehen, ob das Protokoll des Containers „Ohne Wirkung, nichts zu tun“ nennt. Die Umgebung nur unter Details ansehen, nie über „Bearbeiten“.
+
+**Stand TT.MM.JJJJ:** offen.
+
+**Rückweg von Hand,** nur wenn 0.7.0 nicht läuft:
+- [ ] **97.** 0.7.0 bringt keine Migration, und das Image 0.6.1 liegt noch am NAS. Den Container von 0.7.0 anhalten und in DSM einen aus `xbitwinsdkx/stowly:0.6.1` anlegen, mit demselben Ordner und denselben Ports. Erwartet: Stowly 0.6.1 mit den Daten von eben.
+
+**Stand TT.MM.JJJJ:** offen.

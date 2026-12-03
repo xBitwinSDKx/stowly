@@ -49,12 +49,17 @@ Stowly ist für das Heimnetz gebaut: Die Ports nicht ins Internet freigeben.
 
 ## Einstellungen
 
-Fast alles stellt man in der App ein: Passwort, Sicherung, Benachrichtigungen, Home Assistant und den Schlüssel für die Vorschläge von Claude. Als Umgebungsvariablen braucht man im Alltag höchstens diese zwei; in der Compose-Datei steht die erste:
+Fast alles stellt man in der App ein: Passwort, Sicherung, Benachrichtigungen, Updates, Home Assistant und den Schlüssel für die Vorschläge von Claude. Als Umgebungsvariablen liest Stowly nur diese fünf. In der Compose-Datei steht die erste; jede weitere kommt als eigene Zeile unter `environment` dazu, etwa `- STOWLY_OFF_ENABLED=0`:
 
 | Variable | Bedeutung | Vorgabe |
 |---|---|---|
 | `STOWLY_TIMEZONE` | Zeitzone für „heute“ und alle Uhrzeiten, als IANA-Name | `Europe/Berlin` |
 | `STOWLY_OFF_ENABLED` | Namen und Bilder gescannter Produkte bei Open Food Facts nachschlagen. Dabei gehen die Barcodes unbekannter Produkte dorthin; `0` schaltet es ab. | `1` |
+| `STOWLY_LOG_LEVEL` | wie ausführlich das Protokoll ist; `debug` zeigt bei der Fehlersuche mehr | `info` |
+| `STOWLY_CSP` | ersetzt die Regel, was der Browser laden darf (Content-Security-Policy); `off` schaltet sie ab | die eingebaute Regel |
+| `STOWLY_HA_CA` | Pfad im Container zur eigenen Zertifizierungsstelle, falls Home Assistant über HTTPS mit eigenem Zertifikat läuft, etwa `/data/ha-ca.pem` | die Zertifizierungsstellen des Systems |
+
+Andere Variablen mit dem Anfang `STOWLY_` nennt das Protokoll beim Start. Gab es eine davon bis 0.6.1 und fiele ohne sie still etwas aus, startet Stowly nicht und sagt, was zu tun ist, etwa wo der Wert jetzt in der App steht. Ein vergessenes Passwort setzt `docker compose exec stowly python -m stowly --set-password` neu, ohne Neustart.
 
 ## Ports und Daten
 
@@ -75,7 +80,7 @@ docker compose pull
 docker compose up -d
 ```
 
-„Update installieren“ in der App und der Updater-Container aus dem Schritt „Updates“ sind für Container gedacht, die ohne Compose angelegt wurden. Mit dieser Datei den Updater-Container nicht anlegen.
+Wer den Container per Mausklick angelegt hat, etwa in Synology DSM, aktualisiert per Knopf: „Update installieren“ in der App, ausgeführt vom Updater-Container, dessen Befehl der Schritt „Updates“ im Assistenten zeigt. Mit dieser Compose-Datei den Updater-Container nicht anlegen.
 
 ## Tags
 

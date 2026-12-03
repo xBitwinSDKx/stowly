@@ -25,7 +25,7 @@ const RELEASE: FakeRelease = {
 /** Ein Server mit eingerichteten Updates, einem Release auf GitHub und einem Updater, der sich eben gemeldet hat. */
 async function withUpdates(): Promise<Harness> {
   const harness = await signedIn();
-  harness.server.updateRepo = REPO;
+  harness.server.updateSwitch = true;
   harness.server.githubRelease = { ...RELEASE };
   harness.server.updaterSeenAt = harness.clock.now().toISOString();
   return harness;
@@ -95,7 +95,7 @@ describe("Nach Updates suchen", () => {
     expect(failed).toMatchObject({ check_error: "GitHub ist nicht erreichbar.", latest: "0.2.0", checked_at: first.checked_at, available: true });
   });
 
-  it("kennt einen Server ohne Releases und einen ohne STOWLY_UPDATE_REPO", async () => {
+  it("kennt einen Server ohne Releases und einen, an dem Updates aus sind", async () => {
     const harness = await withUpdates();
     harness.server.githubRelease = null;
     expect(await harness.core.update.check()).toMatchObject({ latest: null, notes: null, url: null, available: false, checked_at: expect.any(String), check_error: null });

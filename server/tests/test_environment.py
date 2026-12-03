@@ -40,6 +40,7 @@ READS = (Fate.READ, Fate.READ, Fate.UNSET)
 FIXED = (Fate.NAMED, Fate.REFUSED, Fate.UNSET)  # der Ort steht im Code; harmlos ist der Wert des alten Images
 GONE = (Fate.NAMED, Fate.NAMED, Fate.UNSET)
 ARGUMENT_ONLY = (Fate.REFUSED, Fate.REFUSED, Fate.UNSET)
+APP_ONLY = (Fate.REFUSED, Fate.REFUSED, Fate.UNSET)  # jeder Wert fiele still aus; die Meldung nennt den Ort
 TYPO = (Fate.UNKNOWN, Fate.UNKNOWN, Fate.UNSET)
 
 # Werte, die erst zur Laufzeit entstehen (``real``): Dateien mit einer CA und öffentliche age-Schlüssel.
@@ -63,17 +64,16 @@ TABLE = (
     Row("STOWLY_LOG_LEVEL", "info", "debug", READS),
     Row("STOWLY_CSP", "off", "default-src 'self'", READS),
     Row("STOWLY_HA_CA", CA, OTHER_CA, READS),
-    # Der zweite Weg neben der App: Was hier steht, geht vor.
-    Row("STOWLY_PASSWORD", TEST_PASSWORD, "ein-anderes-passwort", READS),
-    Row("STOWLY_PUSH_CONTACT", "mailto:betrieb@example.org", "https://stowly.example/kontakt", READS),
-    Row("STOWLY_BACKUP_RECIPIENTS", AGE, OTHER_AGE, READS),
-    Row("STOWLY_BACKUP_TIME", "03:30", "04:15", READS),
-    Row("STOWLY_HA_URL", "http://ha.example:8123", "https://ha.example", READS),
-    Row("STOWLY_HA_TOKEN", "ha-token-zum-testen", "ein-anderer-ha-token", READS),
-    Row("STOWLY_HA_TODO_ENTITY", "todo.einkaufsliste", "todo.zuhause", READS),
-    Row("STOWLY_HA_SUMMARY_TOKEN", "s" * 40, "t" * 48, READS),
-    Row("STOWLY_ANTHROPIC_API_KEY", KEY, OTHER_KEY, READS),
-    Row("STOWLY_UPDATE_REPO", "xBitwinSDKx/stowly", "beispiel/stowly", READS),
+    # Nur noch in der App, jeder Wert fiele sonst still aus (das Passwort dazu im Terminal mit --set-password).
+    Row("STOWLY_PASSWORD", TEST_PASSWORD, "ein-anderes-passwort", APP_ONLY),
+    Row("STOWLY_PUSH_CONTACT", "mailto:betrieb@example.org", "https://stowly.example/kontakt", APP_ONLY),
+    Row("STOWLY_BACKUP_RECIPIENTS", AGE, OTHER_AGE, APP_ONLY),
+    Row("STOWLY_UPDATE_REPO", "xBitwinSDKx/stowly", "beispiel/stowly", APP_ONLY),
+    Row("STOWLY_HA_URL", "http://ha.example:8123", "https://ha.example", APP_ONLY),
+    Row("STOWLY_HA_TOKEN", "ha-token-zum-testen", "ein-anderer-ha-token", APP_ONLY),
+    Row("STOWLY_HA_TODO_ENTITY", "todo.einkaufsliste", "todo.zuhause", APP_ONLY),
+    Row("STOWLY_HA_SUMMARY_TOKEN", "s" * 40, "t" * 48, APP_ONLY),
+    Row("STOWLY_ANTHROPIC_API_KEY", KEY, OTHER_KEY, APP_ONLY),
     # Der Ort steht im Code.
     Row("STOWLY_HOST", "0.0.0.0", "127.0.0.1", FIXED),
     Row("STOWLY_PORT", "8010", "9000", FIXED),
@@ -82,11 +82,12 @@ TABLE = (
     Row("STOWLY_WEB_DIR", "/app/web", "/srv/web", FIXED),
     Row("STOWLY_PI_BUNDLE", "/app/pi-bundle.tar.gz", "/srv/pi-bundle.tar.gz", FIXED),
     Row("STOWLY_BACKUP_DIR", "/backups", "/srv/sicherung", FIXED),
-    # Ohne Wirkung, ohne dass etwas ausfällt.
+    # Ohne Wirkung, ohne dass etwas ausfällt (die Uhrzeit der Sicherung kommt aus der App, sonst 03:30).
     Row("STOWLY_IMAGE_REF", "docker.io/xbitwinsdkx/stowly", "ghcr.io/xbitwinsdkx/stowly", GONE),
     Row("STOWLY_IMAGE_TAG", "0.6.1", "0.4.0", GONE),
     Row("STOWLY_UPDATE_REPO_DEFAULT", "xBitwinSDKx/stowly", "beispiel/stowly", GONE),
     Row("STOWLY_OFF_CONTACT", "betrieb@example.org", "kontakt@example.org", GONE),
+    Row("STOWLY_BACKUP_TIME", "03:30", "04:15", GONE),
     # Nur noch Argumente für Entwicklung und Tests (--dev, --off-url, --anthropic-url).
     Row("STOWLY_DEV", "0", "1", ARGUMENT_ONLY),
     Row("STOWLY_OFF_URL", "https://world.openfoodfacts.org", "http://127.0.0.1:9", ARGUMENT_ONLY),
@@ -195,6 +196,11 @@ def test_the_table_has_every_name_once_and_config_knows_each_in_one_place():
     assert sum(len(place) for place in places) == len(set().union(*places))  # keiner an zwei Stellen
     assert set().union(*places) == set(names)
     assert not {row.name for row in TYPOS} & set(names)
+    # Gelesen werden genau die fünf, die bleiben.
+    assert {row.name for row in TABLE if row.fates[KINDS.index("eigen")] is Fate.READ} == set(
+        config.ENVIRONMENT
+    )
+    assert len(config.ENVIRONMENT) == 5
 
 
 @pytest.mark.parametrize(
@@ -386,9 +392,6 @@ def test_a_value_that_does_not_fit_is_named_but_never_quoted(name, installed, la
     value = f"{MARK}-{'x' * 32} ä {MARK}"
     started = launch([], {name: value}, quick=True)
     assert MARK not in "\n".join(started.lines) and "x" * 32 not in "\n".join(started.lines)
-    if name in ("STOWLY_PASSWORD", "STOWLY_HA_TOKEN"):
-        assert (started.code, started.lines) == (QUICK, ())  # jeder Wert taugt
-        return
     assert (started.code, len(started.lines)) == (CONFIG_FAILURE, 1)
     assert started.lines[0].startswith(f"{CONFIG_ERROR}{name}: ")
 

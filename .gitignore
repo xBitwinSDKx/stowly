@@ -27,7 +27,6 @@ web/coverage/
 # Zugangsdaten und lokale Einstellungen
 .env
 .env.*
-!.env.example
 
 # Zertifikate und Schlüssel (Pi)
 *.key

@@ -905,8 +905,8 @@ describe("Geräte und Sicherung (brauchen den Server)", () => {
   });
 
   it("legt auf Knopfdruck eine Sicherung in den Ordner und lädt sie als Blob", async () => {
-    const { core, server } = await household();
-    server.backupEnvRecipients = ["age1wd93f5pmu4q002srqcx02vjwhex9ka0drhg73kaawz9nnp4rcetqpndxjq"];
+    const { core } = await household();
+    await core.serverConfig.update({ backup_recipients: ["age1wd93f5pmu4q002srqcx02vjwhex9ka0drhg73kaawz9nnp4rcetqpndxjq"], current_password: FAKE_PASSWORD });
     const file = await core.backup.run();
     expect(file.name).toMatch(/^stowly-\d{4}-\d{2}-\d{2}-\d{4}\.sqlite3\.gz\.age$/);
     const blob = await core.backup.file(file.name);

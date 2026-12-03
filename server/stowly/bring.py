@@ -2,8 +2,8 @@
 
 Ein eigener Hintergrund-Ablauf nach dem Muster von ``off.OffWorker``: eine asyncio-Aufgabe im
 ``lifespan`` der App, mit eingereichter Uhr (``off.Clock``) und ``run_once()`` für Tests. Er läuft
-immer, wie ``updates.UpdateChecker``: Vor jedem Lauf liest er die wirksame Einrichtung
-(``haconfig.effective``: Umgebung oder App). Ohne Einrichtung ruht er mit dem Zustand ``off``, bis
+immer, wie ``updates.UpdateChecker``: Vor jedem Lauf liest er die wirksame Einrichtung aus der App
+(``haconfig.effective``). Ohne Einrichtung ruht er mit dem Zustand ``off``, bis
 ``reconfigure`` ihn weckt. Er läuft alle zwei Minuten, nach einem Sync, der die Einkaufsliste geändert
 hat (``changed``, frühestens 5 Sekunden nach der letzten solchen Änderung), und dann, wenn der nächste
 offene Eintrag zwei Minuten offen ist.

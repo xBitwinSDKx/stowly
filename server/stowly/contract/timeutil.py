@@ -13,7 +13,7 @@ from stowly.contract.ids import exact
 # Gültig sind die Jahre 0001 bis 9999; das Jahr 0000 kennt der Kalender des Servers nicht.
 TIMESTAMP_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$"
 DATE_PATTERN = r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
-# Uhrzeit ohne Datum, "HH:MM" von 00:00 bis 23:59 (Einstellung notify_time, STOWLY_BACKUP_TIME).
+# Uhrzeit ohne Datum, "HH:MM" von 00:00 bis 23:59 (Einstellung notify_time, Uhrzeit der Sicherung).
 TIME_OF_DAY_PATTERN = r"^([01][0-9]|2[0-3]):[0-5][0-9]$"
 # Ein Kalendermonat "YYYY-MM" (Statistik).
 MONTH_PATTERN = r"^[0-9]{4}-(0[1-9]|1[0-2])$"

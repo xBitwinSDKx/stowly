@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
-from support import EAN_A, EAN_B, Device, ServerClock
+from support import EAN_A, EAN_B, Device, ServerClock, store_ha
 
 from stowly.api import stats as endpoint
 from stowly.app import create_app
@@ -339,7 +339,8 @@ def test_an_invalid_period_is_400(make_device, today, query, locs):
 
 def test_only_a_device_token_opens_the_statistics(settings, monkeypatch):
     sensor = "s" * 40
-    with TestClient(create_app(dataclasses.replace(settings, ha_summary_token=sensor))) as client:
+    store_ha(settings, sensor=sensor)
+    with TestClient(create_app(settings)) as client:
         assert client.get("/api/stats").status_code == 401
         response = client.get("/api/stats", headers={"Authorization": f"Bearer {sensor}"})
         assert response.status_code == 401

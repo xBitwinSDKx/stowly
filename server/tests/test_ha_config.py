@@ -1,7 +1,7 @@
 """Home Assistant aus der App: ``GET`` und ``PATCH /api/server-config/ha`` und der Sensor-Token
 (stowly/haconfig.py; docs/plan-einrichtung-b.md, 3).
 
-Die Umgebung geht vor (Adresse, Token und Liste als Gruppe; der Sensor-Token für sich), der Token gilt nur
+Alles kommt aus der App: Adresse, Token und Liste als Gruppe, der Sensor-Token für sich. Der Token gilt nur
 für seine Adresse, Merker ohne Datei heißen „fehlt nach dem Zurückspielen", und alles wirkt ohne Neustart:
 der Sensor bei der nächsten Anfrage, der Abgleich nach ``reconfigure`` (test_bring_reconfigure.py).
 """
@@ -15,7 +15,7 @@ import httpx2
 import pytest
 from fastapi.testclient import TestClient
 from ha_fake import BASE, ENTITY, TOKEN, FakeHA
-from support import Device, events_of
+from support import Device, events_of, store_ha
 
 from stowly import db, haconfig, serverconfig, wizard
 from stowly.app import create_app
@@ -216,38 +216,6 @@ def test_what_the_contract_refuses_is_422(client, device, body):
     assert response.status_code == 422, response.text
 
 
-def test_the_environment_goes_first_as_a_group(settings, ha):
-    env = dataclasses.replace(settings, ha_url=BASE, ha_token=TOKEN, ha_todo_entity=ENTITY)
-    with TestClient(create_app(env, ha_transport=httpx2.MockTransport(ha))) as client:
-        device = Device(client, "Handy")
-        result = get(client, device)
-        assert result == {
-            **EMPTY,
-            "source": "env",
-            "url": BASE,
-            "entity": ENTITY,
-            "token_set": True,
-            "configured": True,
-        }
-        for body in ({"url": "http://192.168.1.10:8123"}, {"entity": "todo.zuhause"}, {"token": None}):
-            response = patch(client, device, **body)
-            assert response.status_code == 409, body
-            assert response.json()["error"]["message"] == haconfig.FROM_ENVIRONMENT
-        assert saved(client, device) == result  # ohne Felder ändert sich nichts, auch kein 409
-
-    # Schon eine der drei Variablen sperrt die Gruppe; was fehlt, nennt problem.
-    half = dataclasses.replace(settings, ha_todo_entity=ENTITY)
-    with TestClient(create_app(half, ha_transport=httpx2.MockTransport(ha))) as client:
-        device = Device(client, "Handy")
-        result = get(client, device)
-        assert (result["source"], result["configured"], result["problem"]) == (
-            "env",
-            False,
-            "STOWLY_HA_URL und STOWLY_HA_TOKEN fehlen.",
-        )
-        assert patch(client, device, url=BASE, token=TOKEN).status_code == 409
-
-
 def test_the_ca_of_the_environment_counts_for_the_app_too(settings, tmp_path, ha):
     ca = tmp_path / "ha-ca.pem"
     ca.write_text("egal", encoding="utf-8")  # Settings prüft die Datei nur in from_env
@@ -383,19 +351,6 @@ def test_the_sensor_token_works_without_a_restart(client, device, settings):
     )  # erzeugt, ersetzt, entfernt; das zweite Entfernen ändert nichts
 
 
-def test_the_sensor_token_of_the_environment_goes_first(settings, ha):
-    env_token = "s" * 40
-    env = dataclasses.replace(settings, ha_summary_token=env_token)
-    with TestClient(create_app(env, ha_transport=httpx2.MockTransport(ha))) as client:
-        device = Device(client, "Handy")
-        for method in ("POST", "GET", "DELETE"):
-            response = client.request(method, "/api/server-config/ha/sensor-token", headers=device.headers)
-            assert response.status_code == 409, method
-            assert response.json()["error"]["message"] == haconfig.SENSOR_FROM_ENVIRONMENT
-        assert get(client, device)["sensor"] == {"source": "env", "set": True, "set_at": None}
-        assert client.get(SUMMARY, headers={"Authorization": f"Bearer {env_token}"}).status_code == 200
-
-
 def test_a_stored_sensor_token_that_does_not_fit_counts_as_none(client, device, settings):
     store = SecretStore(settings.secrets_dir)
     for record in ({"token": "kurz"}, {"token": "mit leer " * 8}, {"token": 7}, {"anders": "x" * 64}):
@@ -461,16 +416,15 @@ def test_forbidden_addresses(text, message):
 
 
 def test_the_effective_values_never_show_a_token(settings):
-    env = dataclasses.replace(
-        settings, ha_url=BASE, ha_token=TOKEN, ha_todo_entity=ENTITY, ha_summary_token="s" * 40
-    )
-    create_app(env)
-    con = db.connect(env.database_path)
+    store_ha(settings, url=BASE, token=TOKEN, entity=ENTITY, sensor="s" * 40)
+    create_app(settings)
+    con = db.connect(settings.database_path)
     try:
-        current = haconfig.effective(env, con)
-        ready = wizard.ready(env, con)
+        current = haconfig.effective(settings, con)
+        ready = wizard.ready(settings, con)
     finally:
         con.close()
+    assert current.sensor_token == "s" * 40 and current.configured
     assert TOKEN not in repr(current) and "s" * 40 not in repr(current)
     assert TOKEN not in str(current.fingerprint)
     assert ready["home_assistant"] is True

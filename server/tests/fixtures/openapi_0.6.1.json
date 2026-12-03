@@ -1,0 +1,7814 @@
+{
+ "components": {
+  "schemas": {
+   "AddressSource": {
+    "enum": [
+     "learned",
+     "manual"
+    ],
+    "type": "string"
+   },
+   "AiCheck": {
+    "additionalProperties": false,
+    "properties": {
+     "message": {
+      "maxLength": 300,
+      "type": "string"
+     },
+     "model": {
+      "$ref": "#/components/schemas/AiModel"
+     },
+     "state": {
+      "$ref": "#/components/schemas/AiCheckState"
+     }
+    },
+    "required": [
+     "state",
+     "message",
+     "model"
+    ],
+    "type": "object"
+   },
+   "AiCheckInput": {
+    "additionalProperties": false,
+    "properties": {
+     "key": {
+      "maxLength": 300,
+      "minLength": 1,
+      "type": "string"
+     },
+     "model": {
+      "$ref": "#/components/schemas/AiModel"
+     }
+    },
+    "type": "object"
+   },
+   "AiCheckState": {
+    "enum": [
+     "ok",
+     "key_rejected",
+     "forbidden",
+     "model_unavailable",
+     "busy",
+     "unreachable",
+     "error"
+    ],
+    "type": "string"
+   },
+   "AiConfig": {
+    "additionalProperties": false,
+    "properties": {
+     "configured": {
+      "type": "boolean"
+     },
+     "daily_limit": {
+      "type": "integer"
+     },
+     "key_set": {
+      "type": "boolean"
+     },
+     "key_set_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "model": {
+      "$ref": "#/components/schemas/AiModel"
+     },
+     "model_source": {
+      "$ref": "#/components/schemas/ConfigSource"
+     },
+     "problem": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "source": {
+      "$ref": "#/components/schemas/ConfigSource"
+     },
+     "used_today": {
+      "minimum": 0.0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "source",
+     "key_set",
+     "key_set_at",
+     "model",
+     "model_source",
+     "configured",
+     "problem",
+     "used_today",
+     "daily_limit"
+    ],
+    "type": "object"
+   },
+   "AiConfigChanges": {
+    "additionalProperties": false,
+    "properties": {
+     "key": {
+      "anyOf": [
+       {
+        "maxLength": 300,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "model": {
+      "$ref": "#/components/schemas/AiModel"
+     }
+    },
+    "type": "object"
+   },
+   "AiModel": {
+    "enum": [
+     "claude-opus-5-5",
+     "claude-sonnet-5-5",
+     "claude-haiku-5-5"
+    ],
+    "type": "string"
+   },
+   "BackupConfig": {
+    "additionalProperties": false,
+    "properties": {
+     "enabled": {
+      "type": "boolean"
+     },
+     "enabled_source": {
+      "$ref": "#/components/schemas/ConfigSource"
+     },
+     "folder": {
+      "type": "string"
+     },
+     "folder_hint": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "folder_problem": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "folder_source": {
+      "$ref": "#/components/schemas/BackupFolderSource"
+     },
+     "recipients": {
+      "items": {
+       "$ref": "#/components/schemas/BackupRecipientInfo"
+      },
+      "type": "array"
+     },
+     "recipients_source": {
+      "$ref": "#/components/schemas/ConfigSource"
+     },
+     "time": {
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+      "type": "string"
+     },
+     "time_source": {
+      "$ref": "#/components/schemas/ConfigSource"
+     }
+    },
+    "required": [
+     "enabled",
+     "enabled_source",
+     "recipients",
+     "recipients_source",
+     "time",
+     "time_source",
+     "folder",
+     "folder_source",
+     "folder_problem",
+     "folder_hint"
+    ],
+    "type": "object"
+   },
+   "BackupFile": {
+    "additionalProperties": false,
+    "properties": {
+     "created_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "size": {
+      "minimum": 0.0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "name",
+     "size",
+     "created_at"
+    ],
+    "type": "object"
+   },
+   "BackupFolderSource": {
+    "enum": [
+     "env",
+     "mounted",
+     "data"
+    ],
+    "type": "string"
+   },
+   "BackupRecipientInfo": {
+    "additionalProperties": false,
+    "properties": {
+     "added_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "key": {
+      "type": "string"
+     },
+     "short": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "key",
+     "short",
+     "added_at"
+    ],
+    "type": "object"
+   },
+   "BackupStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "configured": {
+      "type": "boolean"
+     },
+     "files": {
+      "items": {
+       "$ref": "#/components/schemas/BackupFile"
+      },
+      "type": "array"
+     },
+     "folder": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "last_error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "last_error_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "last_file": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "last_ok_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "last_size": {
+      "anyOf": [
+       {
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "next_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "problem": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "recipients": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "time": {
+      "anyOf": [
+       {
+        "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "warning": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "configured",
+     "folder",
+     "files",
+     "problem",
+     "time",
+     "recipients",
+     "last_ok_at",
+     "last_file",
+     "last_size",
+     "last_error",
+     "last_error_at",
+     "next_at",
+     "warning"
+    ],
+    "type": "object"
+   },
+   "CaInfo": {
+    "additionalProperties": false,
+    "properties": {
+     "created_by_stowly": {
+      "type": "boolean"
+     },
+     "fingerprint_sha256": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "name_constraints": {
+      "type": "boolean"
+     },
+     "not_after": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "fingerprint_sha256",
+     "not_after",
+     "created_by_stowly",
+     "name_constraints"
+    ],
+    "type": "object"
+   },
+   "CertificateInfo": {
+    "additionalProperties": false,
+    "properties": {
+     "addresses": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "not_after": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "addresses",
+     "not_after"
+    ],
+    "type": "object"
+   },
+   "Changes": {
+    "additionalProperties": false,
+    "properties": {
+     "label_templates": {
+      "items": {
+       "$ref": "#/components/schemas/LabelTemplate"
+      },
+      "type": "array"
+     },
+     "packages": {
+      "items": {
+       "$ref": "#/components/schemas/Package"
+      },
+      "type": "array"
+     },
+     "print_jobs": {
+      "items": {
+       "$ref": "#/components/schemas/PrintJob"
+      },
+      "type": "array"
+     },
+     "printer_status": {
+      "items": {
+       "$ref": "#/components/schemas/PrinterStatus"
+      },
+      "type": "array"
+     },
+     "printers": {
+      "items": {
+       "$ref": "#/components/schemas/Printer"
+      },
+      "type": "array"
+     },
+     "products": {
+      "items": {
+       "$ref": "#/components/schemas/Product"
+      },
+      "type": "array"
+     },
+     "settings": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/HouseholdSettings"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "shopping_items": {
+      "items": {
+       "$ref": "#/components/schemas/ShoppingItem"
+      },
+      "type": "array"
+     },
+     "zones": {
+      "items": {
+       "$ref": "#/components/schemas/Zone"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "products",
+     "zones",
+     "packages",
+     "printers",
+     "printer_status",
+     "print_jobs",
+     "label_templates",
+     "shopping_items",
+     "settings"
+    ],
+    "type": "object"
+   },
+   "CmdPackageCreate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "best_before": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "package_id": {
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+      "type": "string"
+     },
+     "product_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "package.create",
+      "type": "string"
+     },
+     "zone_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "package_id",
+     "product_id",
+     "zone_id"
+    ],
+    "type": "object"
+   },
+   "CmdPackageRemove": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "package_id": {
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+      "type": "string"
+     },
+     "reason": {
+      "$ref": "#/components/schemas/RemovalReason"
+     },
+     "type": {
+      "const": "package.remove",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "package_id",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "CmdPackageRestore": {
+    "additionalProperties": false,
+    "properties": {
+     "apply_displaced": {
+      "default": false,
+      "type": "boolean"
+     },
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "package_id": {
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "package.restore",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "package_id"
+    ],
+    "type": "object"
+   },
+   "CmdPackageUpdate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "changes": {
+      "$ref": "#/components/schemas/PackageChanges"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "package_id": {
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "package.update",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "package_id",
+     "changes"
+    ],
+    "type": "object"
+   },
+   "CmdPrintReport": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "boot_id": {
+      "anyOf": [
+       {
+        "maxLength": 80,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "error": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "job_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "state": {
+      "$ref": "#/components/schemas/PrintJobState"
+     },
+     "type": {
+      "const": "print.report",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "job_id",
+     "state"
+    ],
+    "type": "object"
+   },
+   "CmdPrintRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "job_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "kind": {
+      "$ref": "#/components/schemas/PrintJobKind"
+     },
+     "package_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "print.request",
+      "type": "string"
+     },
+     "zone_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "job_id",
+     "kind"
+    ],
+    "type": "object"
+   },
+   "CmdPrinterCreate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "connection": {
+      "$ref": "#/components/schemas/PrinterConnection"
+     },
+     "direct": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DirectPrinterConfig"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "printer_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "server": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ServerPrinterConfig"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "printer.create",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "printer_id",
+     "name",
+     "connection"
+    ],
+    "type": "object"
+   },
+   "CmdPrinterDelete": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "printer_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "printer.delete",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "printer_id"
+    ],
+    "type": "object"
+   },
+   "CmdPrinterReport": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "boot_id": {
+      "anyOf": [
+       {
+        "maxLength": 80,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "host": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/HostHealth"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "printer_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "status": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DriverStatus"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "type": {
+      "const": "printer.report",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "printer_id"
+    ],
+    "type": "object"
+   },
+   "CmdPrinterUpdate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "changes": {
+      "$ref": "#/components/schemas/PrinterChanges"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "printer_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "printer.update",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "printer_id",
+     "changes"
+    ],
+    "type": "object"
+   },
+   "CmdProductAddBarcode": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "barcode": {
+      "pattern": "^([0-9]{8}|[0-9]{13})$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "product_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "product.add_barcode",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "product_id",
+     "barcode"
+    ],
+    "type": "object"
+   },
+   "CmdProductCreate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "barcodes": {
+      "items": {
+       "pattern": "^([0-9]{8}|[0-9]{13})$",
+       "type": "string"
+      },
+      "maxItems": 20,
+      "type": "array"
+     },
+     "brand": {
+      "default": "",
+      "maxLength": 80,
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "min_stock": {
+      "anyOf": [
+       {
+        "maximum": 999,
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "name": {
+      "default": "",
+      "maxLength": 120,
+      "type": "string"
+     },
+     "product_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "quantity": {
+      "default": "",
+      "maxLength": 40,
+      "type": "string"
+     },
+     "type": {
+      "const": "product.create",
+      "type": "string"
+     },
+     "warn_days": {
+      "anyOf": [
+       {
+        "maximum": 3650,
+        "minimum": 0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "product_id"
+    ],
+    "type": "object"
+   },
+   "CmdProductMerge": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "source_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "target_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "product.merge",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "source_id",
+     "target_id"
+    ],
+    "type": "object"
+   },
+   "CmdProductRemoveBarcode": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "barcode": {
+      "pattern": "^([0-9]{8}|[0-9]{13})$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "product_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "product.remove_barcode",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "product_id",
+     "barcode"
+    ],
+    "type": "object"
+   },
+   "CmdProductUpdate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "changes": {
+      "$ref": "#/components/schemas/ProductChanges"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "product_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "product.update",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "product_id",
+     "changes"
+    ],
+    "type": "object"
+   },
+   "CmdSettingsUpdate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "changes": {
+      "$ref": "#/components/schemas/SettingsChanges"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "settings.update",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "changes"
+    ],
+    "type": "object"
+   },
+   "CmdShoppingItemCreate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "item_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "product_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "quantity": {
+      "anyOf": [
+       {
+        "maximum": 999,
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "text": {
+      "default": "",
+      "maxLength": 120,
+      "type": "string"
+     },
+     "type": {
+      "const": "shopping_item.create",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "item_id"
+    ],
+    "type": "object"
+   },
+   "CmdShoppingItemDelete": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "item_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "shopping_item.delete",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "item_id"
+    ],
+    "type": "object"
+   },
+   "CmdShoppingItemUpdate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "changes": {
+      "$ref": "#/components/schemas/ShoppingItemChanges"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "item_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "shopping_item.update",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "item_id",
+     "changes"
+    ],
+    "type": "object"
+   },
+   "CmdZoneCreate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "color": {
+      "anyOf": [
+       {
+        "maxLength": 16,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "icon": {
+      "default": "box",
+      "maxLength": 32,
+      "minLength": 1,
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "sort": {
+      "default": 0,
+      "type": "integer"
+     },
+     "type": {
+      "const": "zone.create",
+      "type": "string"
+     },
+     "zone_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "zone_id",
+     "name"
+    ],
+    "type": "object"
+   },
+   "CmdZoneDelete": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "move_to": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "zone.delete",
+      "type": "string"
+     },
+     "zone_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "zone_id",
+     "move_to"
+    ],
+    "type": "object"
+   },
+   "CmdZoneUpdate": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "changes": {
+      "$ref": "#/components/schemas/ZoneChanges"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "type": {
+      "const": "zone.update",
+      "type": "string"
+     },
+     "zone_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "type",
+     "zone_id",
+     "changes"
+    ],
+    "type": "object"
+   },
+   "Command": {
+    "discriminator": {
+     "mapping": {
+      "package.create": "#/components/schemas/CmdPackageCreate",
+      "package.remove": "#/components/schemas/CmdPackageRemove",
+      "package.restore": "#/components/schemas/CmdPackageRestore",
+      "package.update": "#/components/schemas/CmdPackageUpdate",
+      "print.report": "#/components/schemas/CmdPrintReport",
+      "print.request": "#/components/schemas/CmdPrintRequest",
+      "printer.create": "#/components/schemas/CmdPrinterCreate",
+      "printer.delete": "#/components/schemas/CmdPrinterDelete",
+      "printer.report": "#/components/schemas/CmdPrinterReport",
+      "printer.update": "#/components/schemas/CmdPrinterUpdate",
+      "product.add_barcode": "#/components/schemas/CmdProductAddBarcode",
+      "product.create": "#/components/schemas/CmdProductCreate",
+      "product.merge": "#/components/schemas/CmdProductMerge",
+      "product.remove_barcode": "#/components/schemas/CmdProductRemoveBarcode",
+      "product.update": "#/components/schemas/CmdProductUpdate",
+      "settings.update": "#/components/schemas/CmdSettingsUpdate",
+      "shopping_item.create": "#/components/schemas/CmdShoppingItemCreate",
+      "shopping_item.delete": "#/components/schemas/CmdShoppingItemDelete",
+      "shopping_item.update": "#/components/schemas/CmdShoppingItemUpdate",
+      "zone.create": "#/components/schemas/CmdZoneCreate",
+      "zone.delete": "#/components/schemas/CmdZoneDelete",
+      "zone.update": "#/components/schemas/CmdZoneUpdate"
+     },
+     "propertyName": "type"
+    },
+    "oneOf": [
+     {
+      "$ref": "#/components/schemas/CmdProductCreate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdProductUpdate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdProductAddBarcode"
+     },
+     {
+      "$ref": "#/components/schemas/CmdProductRemoveBarcode"
+     },
+     {
+      "$ref": "#/components/schemas/CmdProductMerge"
+     },
+     {
+      "$ref": "#/components/schemas/CmdPackageCreate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdPackageUpdate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdPackageRemove"
+     },
+     {
+      "$ref": "#/components/schemas/CmdPackageRestore"
+     },
+     {
+      "$ref": "#/components/schemas/CmdZoneCreate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdZoneUpdate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdZoneDelete"
+     },
+     {
+      "$ref": "#/components/schemas/CmdSettingsUpdate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdPrinterCreate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdPrinterUpdate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdPrinterDelete"
+     },
+     {
+      "$ref": "#/components/schemas/CmdPrinterReport"
+     },
+     {
+      "$ref": "#/components/schemas/CmdPrintRequest"
+     },
+     {
+      "$ref": "#/components/schemas/CmdPrintReport"
+     },
+     {
+      "$ref": "#/components/schemas/CmdShoppingItemCreate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdShoppingItemUpdate"
+     },
+     {
+      "$ref": "#/components/schemas/CmdShoppingItemDelete"
+     }
+    ]
+   },
+   "CommandResult": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/RejectCode"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "duplicate": {
+      "type": "boolean"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "message": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "status": {
+      "$ref": "#/components/schemas/CommandStatus"
+     }
+    },
+    "required": [
+     "id",
+     "status",
+     "code",
+     "message",
+     "duplicate"
+    ],
+    "type": "object"
+   },
+   "CommandStatus": {
+    "enum": [
+     "applied",
+     "displaced",
+     "rejected"
+    ],
+    "type": "string"
+   },
+   "ConfigSource": {
+    "enum": [
+     "env",
+     "app",
+     "default"
+    ],
+    "type": "string"
+   },
+   "CookFailure": {
+    "enum": [
+     "refused",
+     "key_rejected",
+     "forbidden",
+     "billing",
+     "model_unavailable",
+     "busy",
+     "unavailable",
+     "unreachable",
+     "timeout",
+     "incomplete",
+     "error"
+    ],
+    "type": "string"
+   },
+   "CookIdea": {
+    "additionalProperties": false,
+    "properties": {
+     "minutes": {
+      "anyOf": [
+       {
+        "maximum": 600.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "missing": {
+      "items": {
+       "maxLength": 60,
+       "type": "string"
+      },
+      "maxItems": 12,
+      "type": "array"
+     },
+     "search": {
+      "maxLength": 60,
+      "type": "string"
+     },
+     "steps": {
+      "items": {
+       "maxLength": 300,
+       "type": "string"
+      },
+      "maxItems": 10,
+      "type": "array"
+     },
+     "summary": {
+      "maxLength": 300,
+      "type": "string"
+     },
+     "title": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "uses": {
+      "items": {
+       "$ref": "#/components/schemas/CookUse"
+      },
+      "maxItems": 10,
+      "type": "array"
+     }
+    },
+    "required": [
+     "title",
+     "summary",
+     "minutes",
+     "uses",
+     "missing",
+     "steps",
+     "search"
+    ],
+    "type": "object"
+   },
+   "CookIdeas": {
+    "additionalProperties": false,
+    "properties": {
+     "fallback": {
+      "type": "boolean"
+     },
+     "ideas": {
+      "items": {
+       "$ref": "#/components/schemas/CookIdea"
+      },
+      "maxItems": 3,
+      "minItems": 1,
+      "type": "array"
+     },
+     "model": {
+      "maxLength": 100,
+      "type": "string"
+     },
+     "stock_count": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "truncated": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "ideas",
+     "model",
+     "fallback",
+     "stock_count",
+     "truncated"
+    ],
+    "type": "object"
+   },
+   "CookIdeasInput": {
+    "additionalProperties": false,
+    "properties": {
+     "focus": {
+      "items": {
+       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+       "type": "string"
+      },
+      "maxItems": 5,
+      "type": "array"
+     },
+     "wish": {
+      "default": "",
+      "maxLength": 200,
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "CookJob": {
+    "additionalProperties": false,
+    "properties": {
+     "daily_limit": {
+      "type": "integer"
+     },
+     "finished_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+     },
+     "problem": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/CookProblem"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "result": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/CookIdeas"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "started_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "state": {
+      "$ref": "#/components/schemas/CookJobState"
+     },
+     "used_today": {
+      "minimum": 0.0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "id",
+     "state",
+     "started_at",
+     "finished_at",
+     "result",
+     "problem",
+     "used_today",
+     "daily_limit"
+    ],
+    "type": "object"
+   },
+   "CookJobState": {
+    "enum": [
+     "running",
+     "done",
+     "failed"
+    ],
+    "type": "string"
+   },
+   "CookProblem": {
+    "additionalProperties": false,
+    "properties": {
+     "category": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "message": {
+      "maxLength": 300,
+      "type": "string"
+     },
+     "reason": {
+      "$ref": "#/components/schemas/CookFailure"
+     },
+     "retry_after_s": {
+      "anyOf": [
+       {
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "reason",
+     "message",
+     "retry_after_s",
+     "category"
+    ],
+    "type": "object"
+   },
+   "CookUse": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "maxLength": 120,
+      "type": "string"
+     },
+     "product_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "product_id",
+     "name"
+    ],
+    "type": "object"
+   },
+   "Device": {
+    "additionalProperties": false,
+    "properties": {
+     "created_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "current": {
+      "type": "boolean"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "last_seen_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "revoked_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "created_at",
+     "last_seen_at",
+     "revoked_at",
+     "current"
+    ],
+    "type": "object"
+   },
+   "DeviceList": {
+    "additionalProperties": false,
+    "properties": {
+     "devices": {
+      "items": {
+       "$ref": "#/components/schemas/Device"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "devices"
+    ],
+    "type": "object"
+   },
+   "DeviceUpdate": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "DirectPrinterConfig": {
+    "additionalProperties": false,
+    "properties": {
+     "printer": {
+      "anyOf": [
+       {
+        "maxLength": 60,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "token": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "urls": {
+      "items": {
+       "maxLength": 200,
+       "type": "string"
+      },
+      "maxItems": 4,
+      "minItems": 1,
+      "type": "array"
+     }
+    },
+    "required": [
+     "urls",
+     "token",
+     "printer"
+    ],
+    "type": "object"
+   },
+   "DisplacedChange": {
+    "additionalProperties": false,
+    "properties": {
+     "field": {
+      "$ref": "#/components/schemas/PackageField"
+     },
+     "value": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "field",
+     "value"
+    ],
+    "type": "object"
+   },
+   "DisplacedEdit": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "changes": {
+      "items": {
+       "$ref": "#/components/schemas/DisplacedChange"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "at",
+     "changes"
+    ],
+    "type": "object"
+   },
+   "DriverStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "errors": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "media_detected": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "reachable": {
+      "type": "boolean"
+     },
+     "ready": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "reachable",
+     "ready",
+     "media_detected",
+     "errors"
+    ],
+    "type": "object"
+   },
+   "ErrorBody": {
+    "additionalProperties": false,
+    "properties": {
+     "error": {
+      "$ref": "#/components/schemas/ErrorInfo"
+     }
+    },
+    "required": [
+     "error"
+    ],
+    "type": "object"
+   },
+   "ErrorCode": {
+    "enum": [
+     "invalid_request",
+     "unauthorized",
+     "invalid_password",
+     "rate_limited",
+     "not_configured",
+     "not_found",
+     "conflict",
+     "protocol_mismatch",
+     "payload_too_large",
+     "not_implemented",
+     "internal"
+    ],
+    "type": "string"
+   },
+   "ErrorInfo": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "$ref": "#/components/schemas/ErrorCode"
+     },
+     "details": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "message": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "message",
+     "details"
+    ],
+    "type": "object"
+   },
+   "EventPage": {
+    "additionalProperties": false,
+    "properties": {
+     "events": {
+      "items": {
+       "$ref": "#/components/schemas/EventRecord"
+      },
+      "type": "array"
+     },
+     "next_before": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "events",
+     "next_before"
+    ],
+    "type": "object"
+   },
+   "EventRecord": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "command_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "data": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "device_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "entity": {
+      "type": "string"
+     },
+     "entity_id": {
+      "type": "string"
+     },
+     "id": {
+      "type": "integer"
+     },
+     "recorded_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "type": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "at",
+     "recorded_at",
+     "device_id",
+     "command_id",
+     "type",
+     "entity",
+     "entity_id",
+     "data"
+    ],
+    "type": "object"
+   },
+   "HaCheck": {
+    "additionalProperties": false,
+    "properties": {
+     "entity_found": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "ha_version": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "lists": {
+      "items": {
+       "$ref": "#/components/schemas/HaTodoList"
+      },
+      "type": "array"
+     },
+     "location_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "message": {
+      "type": "string"
+     },
+     "state": {
+      "$ref": "#/components/schemas/HaCheckState"
+     }
+    },
+    "required": [
+     "state",
+     "message",
+     "ha_version",
+     "location_name",
+     "lists",
+     "entity_found"
+    ],
+    "type": "object"
+   },
+   "HaCheckInput": {
+    "additionalProperties": false,
+    "properties": {
+     "token": {
+      "maxLength": 2000,
+      "minLength": 1,
+      "type": "string"
+     },
+     "url": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "HaCheckState": {
+    "enum": [
+     "ok",
+     "token_needed",
+     "unauthorized",
+     "not_ha",
+     "unreachable",
+     "error"
+    ],
+    "type": "string"
+   },
+   "HaConfig": {
+    "additionalProperties": false,
+    "properties": {
+     "ca": {
+      "type": "boolean"
+     },
+     "configured": {
+      "type": "boolean"
+     },
+     "entity": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "problem": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "sensor": {
+      "$ref": "#/components/schemas/HaSensorConfig"
+     },
+     "source": {
+      "$ref": "#/components/schemas/ConfigSource"
+     },
+     "token_set": {
+      "type": "boolean"
+     },
+     "token_set_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "source",
+     "url",
+     "entity",
+     "token_set",
+     "token_set_at",
+     "ca",
+     "configured",
+     "problem",
+     "sensor"
+    ],
+    "type": "object"
+   },
+   "HaConfigChanges": {
+    "additionalProperties": false,
+    "properties": {
+     "entity": {
+      "anyOf": [
+       {
+        "maxLength": 255,
+        "pattern": "^todo\\.[a-z0-9_]+$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "token": {
+      "anyOf": [
+       {
+        "maxLength": 2000,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "url": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "HaSensorConfig": {
+    "additionalProperties": false,
+    "properties": {
+     "set": {
+      "type": "boolean"
+     },
+     "set_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "source": {
+      "$ref": "#/components/schemas/ConfigSource"
+     }
+    },
+    "required": [
+     "source",
+     "set",
+     "set_at"
+    ],
+    "type": "object"
+   },
+   "HaSensorToken": {
+    "additionalProperties": false,
+    "properties": {
+     "token": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "token"
+    ],
+    "type": "object"
+   },
+   "HaState": {
+    "enum": [
+     "off",
+     "pending",
+     "ok",
+     "unauthorized",
+     "not_found",
+     "unavailable",
+     "unreachable",
+     "error"
+    ],
+    "type": "string"
+   },
+   "HaStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "configured": {
+      "type": "boolean"
+     },
+     "entity": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "last_error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "last_error_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "last_ok_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "linked": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "problem": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "sensor": {
+      "type": "boolean"
+     },
+     "state": {
+      "$ref": "#/components/schemas/HaState"
+     }
+    },
+    "required": [
+     "configured",
+     "problem",
+     "entity",
+     "state",
+     "last_ok_at",
+     "last_error",
+     "last_error_at",
+     "linked",
+     "sensor"
+    ],
+    "type": "object"
+   },
+   "HaStock": {
+    "additionalProperties": false,
+    "properties": {
+     "product_count": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "state": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "truncated": {
+      "type": "boolean"
+     },
+     "updated_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "zones": {
+      "items": {
+       "$ref": "#/components/schemas/HaStockZone"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "state",
+     "product_count",
+     "zones",
+     "truncated",
+     "updated_at"
+    ],
+    "type": "object"
+   },
+   "HaStockProduct": {
+    "additionalProperties": false,
+    "properties": {
+     "best_before": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "count": {
+      "minimum": 1.0,
+      "type": "integer"
+     },
+     "days": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "mhd": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "name": {
+      "maxLength": 60,
+      "type": "string"
+     },
+     "state": {
+      "enum": [
+       "none",
+       "ok",
+       "soon",
+       "expired"
+      ],
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "count",
+     "best_before",
+     "mhd",
+     "days",
+     "state"
+    ],
+    "type": "object"
+   },
+   "HaStockZone": {
+    "additionalProperties": false,
+    "properties": {
+     "count": {
+      "minimum": 1.0,
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     },
+     "products": {
+      "items": {
+       "$ref": "#/components/schemas/HaStockProduct"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "name",
+     "count",
+     "products"
+    ],
+    "type": "object"
+   },
+   "HaSummary": {
+    "additionalProperties": false,
+    "properties": {
+     "expired": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "expired_list": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "message": {
+      "maxLength": 255,
+      "type": "string"
+     },
+     "next": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/HaSummaryNext"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "shopping": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "shopping_list": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "soon_list": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "state": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "today": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "total": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "updated_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "state",
+     "today",
+     "expired",
+     "total",
+     "next",
+     "shopping",
+     "soon_list",
+     "expired_list",
+     "shopping_list",
+     "message",
+     "updated_at"
+    ],
+    "type": "object"
+   },
+   "HaSummaryNext": {
+    "additionalProperties": false,
+    "properties": {
+     "best_before": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "type": "string"
+     },
+     "count": {
+      "minimum": 1.0,
+      "type": "integer"
+     },
+     "days": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "name": {
+      "type": "string"
+     },
+     "zone": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "name",
+     "best_before",
+     "days",
+     "count",
+     "zone"
+    ],
+    "type": "object"
+   },
+   "HaTodoList": {
+    "additionalProperties": false,
+    "properties": {
+     "entity_id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "open": {
+      "anyOf": [
+       {
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "entity_id",
+     "name",
+     "open"
+    ],
+    "type": "object"
+   },
+   "HostHealth": {
+    "additionalProperties": false,
+    "properties": {
+     "memory_available_mb": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "overlay_used_pct": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "storage_errors": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "storage_read_only": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "temperature_c": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "throttled": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "undervoltage": {
+      "anyOf": [
+       {
+        "type": "boolean"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "uptime_s": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "HouseholdSettings": {
+    "additionalProperties": false,
+    "properties": {
+     "default_printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "notify_time": {
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+      "type": "string"
+     },
+     "primary_zone_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "trash_retention_days": {
+      "maximum": 3650.0,
+      "minimum": 1.0,
+      "type": "integer"
+     },
+     "updated_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "warn_days": {
+      "maximum": 3650.0,
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "zone_mode": {
+      "$ref": "#/components/schemas/ZoneMode"
+     }
+    },
+    "required": [
+     "zone_mode",
+     "primary_zone_id",
+     "warn_days",
+     "trash_retention_days",
+     "default_printer_id",
+     "notify_time",
+     "updated_at"
+    ],
+    "type": "object"
+   },
+   "HttpsStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "addresses": {
+      "items": {
+       "$ref": "#/components/schemas/SetupAddress"
+      },
+      "type": "array"
+     },
+     "ca": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/CaInfo"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "certificate": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/CertificateInfo"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "http_port": {
+      "anyOf": [
+       {
+        "maximum": 65535.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "listening": {
+      "type": "boolean"
+     },
+     "origins": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "port": {
+      "anyOf": [
+       {
+        "maximum": 65535.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "port_source": {
+      "$ref": "#/components/schemas/PortSource"
+     },
+     "problem": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "seen_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "via_https": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "enabled",
+     "listening",
+     "problem",
+     "port",
+     "port_source",
+     "http_port",
+     "addresses",
+     "origins",
+     "seen_at",
+     "via_https",
+     "ca",
+     "certificate"
+    ],
+    "type": "object"
+   },
+   "IdPoolGrant": {
+    "additionalProperties": false,
+    "properties": {
+     "grant": {
+      "items": {
+       "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "target": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "grant",
+     "target"
+    ],
+    "type": "object"
+   },
+   "IdPoolState": {
+    "additionalProperties": false,
+    "properties": {
+     "have": {
+      "minimum": 0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "have"
+    ],
+    "type": "object"
+   },
+   "IntegrationStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "backup": {
+      "$ref": "#/components/schemas/BackupStatus"
+     },
+     "ha": {
+      "$ref": "#/components/schemas/HaStatus"
+     },
+     "push": {
+      "$ref": "#/components/schemas/PushStatus"
+     },
+     "timezone": {
+      "type": "string"
+     },
+     "update": {
+      "$ref": "#/components/schemas/UpdateStatus"
+     }
+    },
+    "required": [
+     "timezone",
+     "backup",
+     "ha",
+     "push",
+     "update"
+    ],
+    "type": "object"
+   },
+   "LabelDateStyle": {
+    "enum": [
+     "long",
+     "short"
+    ],
+    "type": "string"
+   },
+   "LabelDesign": {
+    "additionalProperties": false,
+    "properties": {
+     "package": {
+      "$ref": "#/components/schemas/LabelLayout"
+     },
+     "paper": {
+      "maxLength": 20,
+      "type": "string"
+     },
+     "zone": {
+      "$ref": "#/components/schemas/LabelLayout"
+     }
+    },
+    "required": [
+     "paper",
+     "package",
+     "zone"
+    ],
+    "type": "object"
+   },
+   "LabelDesignState": {
+    "additionalProperties": false,
+    "properties": {
+     "design": {
+      "$ref": "#/components/schemas/LabelDesign"
+     },
+     "is_default": {
+      "type": "boolean"
+     },
+     "papers": {
+      "items": {
+       "$ref": "#/components/schemas/LabelPaper"
+      },
+      "type": "array"
+     },
+     "templates": {
+      "$ref": "#/components/schemas/LabelTemplateHashes"
+     },
+     "updated_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "design",
+     "is_default",
+     "updated_at",
+     "templates",
+     "papers"
+    ],
+    "type": "object"
+   },
+   "LabelField": {
+    "additionalProperties": false,
+    "properties": {
+     "field": {
+      "$ref": "#/components/schemas/LabelFieldName"
+     },
+     "lines": {
+      "anyOf": [
+       {
+        "maximum": 3.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "size": {
+      "$ref": "#/components/schemas/LabelSize"
+     }
+    },
+    "required": [
+     "field",
+     "size"
+    ],
+    "type": "object"
+   },
+   "LabelFieldName": {
+    "enum": [
+     "title",
+     "subtitle",
+     "quantity",
+     "brand",
+     "best_before",
+     "stored",
+     "id",
+     "zone",
+     "text"
+    ],
+    "type": "string"
+   },
+   "LabelKind": {
+    "enum": [
+     "package",
+     "zone"
+    ],
+    "type": "string"
+   },
+   "LabelLayout": {
+    "additionalProperties": false,
+    "properties": {
+     "date": {
+      "$ref": "#/components/schemas/LabelDateStyle"
+     },
+     "divider": {
+      "type": "boolean"
+     },
+     "fields": {
+      "items": {
+       "$ref": "#/components/schemas/LabelField"
+      },
+      "maxItems": 9,
+      "type": "array"
+     },
+     "length_mm": {
+      "anyOf": [
+       {
+        "maximum": 100.0,
+        "minimum": 25.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "qr": {
+      "$ref": "#/components/schemas/LabelQr"
+     },
+     "text": {
+      "maxLength": 40,
+      "type": "string"
+     }
+    },
+    "required": [
+     "length_mm",
+     "qr",
+     "fields",
+     "date",
+     "text",
+     "divider"
+    ],
+    "type": "object"
+   },
+   "LabelPaper": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "kind": {
+      "$ref": "#/components/schemas/PaperKind"
+     },
+     "length_mm": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "name": {
+      "type": "string"
+     },
+     "printable_length_px": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printable_width_px": {
+      "type": "integer"
+     },
+     "width_mm": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "id",
+     "kind",
+     "name",
+     "width_mm",
+     "length_mm",
+     "printable_width_px",
+     "printable_length_px"
+    ],
+    "type": "object"
+   },
+   "LabelPreview": {
+    "additionalProperties": false,
+    "properties": {
+     "height_px": {
+      "type": "integer"
+     },
+     "notes": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "png": {
+      "type": "string"
+     },
+     "width_px": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "png",
+     "width_px",
+     "height_px",
+     "notes"
+    ],
+    "type": "object"
+   },
+   "LabelPreviewInput": {
+    "additionalProperties": false,
+    "properties": {
+     "data": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "maxLength": 500,
+         "type": "string"
+        },
+        "maxProperties": 32,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "kind": {
+      "$ref": "#/components/schemas/LabelKind"
+     },
+     "layout": {
+      "$ref": "#/components/schemas/LabelLayout"
+     },
+     "paper": {
+      "maxLength": 20,
+      "type": "string"
+     }
+    },
+    "required": [
+     "kind",
+     "paper",
+     "layout"
+    ],
+    "type": "object"
+   },
+   "LabelQr": {
+    "additionalProperties": false,
+    "properties": {
+     "side": {
+      "$ref": "#/components/schemas/LabelQrSide"
+     },
+     "size": {
+      "$ref": "#/components/schemas/LabelSize"
+     }
+    },
+    "required": [
+     "side",
+     "size"
+    ],
+    "type": "object"
+   },
+   "LabelQrSide": {
+    "enum": [
+     "left",
+     "right"
+    ],
+    "type": "string"
+   },
+   "LabelSize": {
+    "enum": [
+     "s",
+     "m",
+     "l"
+    ],
+    "type": "string"
+   },
+   "LabelTemplate": {
+    "additionalProperties": false,
+    "properties": {
+     "body": {
+      "additionalProperties": true,
+      "type": "object"
+     },
+     "hash": {
+      "type": "string"
+     },
+     "key": {
+      "$ref": "#/components/schemas/PrintJobKind"
+     },
+     "updated_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "key",
+     "hash",
+     "body",
+     "updated_at"
+    ],
+    "type": "object"
+   },
+   "LabelTemplateHashes": {
+    "additionalProperties": false,
+    "properties": {
+     "package": {
+      "type": "string"
+     },
+     "zone": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "package",
+     "zone"
+    ],
+    "type": "object"
+   },
+   "LoginRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "device_name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "password": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "password",
+     "device_name"
+    ],
+    "type": "object"
+   },
+   "LoginResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "device": {
+      "$ref": "#/components/schemas/Device"
+     },
+     "token": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "token",
+     "device"
+    ],
+    "type": "object"
+   },
+   "LookupResult": {
+    "additionalProperties": false,
+    "properties": {
+     "barcode": {
+      "pattern": "^([0-9]{8}|[0-9]{13})$",
+      "type": "string"
+     },
+     "brand": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "fetched_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "image_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "name": {
+      "maxLength": 120,
+      "type": "string"
+     },
+     "quantity": {
+      "maxLength": 40,
+      "type": "string"
+     },
+     "state": {
+      "$ref": "#/components/schemas/LookupResultState"
+     },
+     "throttled": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "barcode",
+     "state",
+     "name",
+     "brand",
+     "quantity",
+     "image_id",
+     "fetched_at",
+     "throttled"
+    ],
+    "type": "object"
+   },
+   "LookupResultState": {
+    "enum": [
+     "found",
+     "not_found",
+     "pending",
+     "skipped",
+     "disabled"
+    ],
+    "type": "string"
+   },
+   "LookupState": {
+    "enum": [
+     "none",
+     "pending",
+     "found",
+     "not_found"
+    ],
+    "type": "string"
+   },
+   "Package": {
+    "additionalProperties": false,
+    "properties": {
+     "best_before": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "created_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "displaced": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DisplacedEdit"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+      "type": "string"
+     },
+     "product_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "removal_reason": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/RemovalReason"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "removed_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "updated_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "zone_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "product_id",
+     "zone_id",
+     "best_before",
+     "created_at",
+     "updated_at",
+     "removed_at",
+     "removal_reason",
+     "displaced"
+    ],
+    "type": "object"
+   },
+   "PackageChanges": {
+    "additionalProperties": false,
+    "properties": {
+     "best_before": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "product_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "zone_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "PackageField": {
+    "enum": [
+     "best_before",
+     "zone_id",
+     "product_id"
+    ],
+    "type": "string"
+   },
+   "PackageLabelData": {
+    "additionalProperties": false,
+    "properties": {
+     "best_before": {
+      "type": "string"
+     },
+     "best_before_short": {
+      "type": "string"
+     },
+     "brand": {
+      "type": "string"
+     },
+     "id": {
+      "type": "string"
+     },
+     "qr": {
+      "type": "string"
+     },
+     "quantity": {
+      "type": "string"
+     },
+     "stored": {
+      "type": "string"
+     },
+     "stored_short": {
+      "type": "string"
+     },
+     "subtitle": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     },
+     "zone": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "qr",
+     "id",
+     "title",
+     "subtitle",
+     "best_before",
+     "stored",
+     "zone",
+     "brand",
+     "quantity",
+     "best_before_short",
+     "stored_short"
+    ],
+    "type": "object"
+   },
+   "PairedPrinter": {
+    "additionalProperties": false,
+    "properties": {
+     "hostname": {
+      "type": "string"
+     },
+     "model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "not_after": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "printer_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "printer_id",
+     "hostname",
+     "not_after",
+     "version",
+     "model"
+    ],
+    "type": "object"
+   },
+   "PaperKind": {
+    "enum": [
+     "endless",
+     "die_cut"
+    ],
+    "type": "string"
+   },
+   "PasswordChangeInput": {
+    "additionalProperties": false,
+    "properties": {
+     "current_password": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "new_password": {
+      "maxLength": 200,
+      "minLength": 8,
+      "type": "string"
+     }
+    },
+    "required": [
+     "current_password",
+     "new_password"
+    ],
+    "type": "object"
+   },
+   "PasswordSource": {
+    "enum": [
+     "env",
+     "app"
+    ],
+    "type": "string"
+   },
+   "PiInfo": {
+    "additionalProperties": false,
+    "properties": {
+     "addresses": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "hostname": {
+      "type": "string"
+     },
+     "model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "not_after": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printer_found": {
+      "type": "boolean"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "hostname",
+     "addresses",
+     "model",
+     "printer_found",
+     "version",
+     "not_after"
+    ],
+    "type": "object"
+   },
+   "PiPairInput": {
+    "additionalProperties": false,
+    "properties": {
+     "addresses": {
+      "items": {
+       "maxLength": 15,
+       "minLength": 7,
+       "type": "string"
+      },
+      "maxItems": 8,
+      "minItems": 1,
+      "type": "array"
+     },
+     "code": {
+      "maxLength": 20,
+      "minLength": 8,
+      "type": "string"
+     },
+     "csr": {
+      "maxLength": 8192,
+      "minLength": 1,
+      "type": "string"
+     },
+     "hostname": {
+      "maxLength": 63,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
+      "type": "string"
+     },
+     "model": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printer_found": {
+      "type": "boolean"
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "token": {
+      "maxLength": 200,
+      "minLength": 16,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "type": "string"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "code",
+     "hostname",
+     "addresses",
+     "csr",
+     "token",
+     "printer_found"
+    ],
+    "type": "object"
+   },
+   "PiPairResult": {
+    "additionalProperties": false,
+    "properties": {
+     "ca": {
+      "type": "string"
+     },
+     "certificate": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "not_after": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "origins": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "printer_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "urls": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "printer_id",
+     "name",
+     "certificate",
+     "ca",
+     "origins",
+     "urls",
+     "not_after"
+    ],
+    "type": "object"
+   },
+   "PiPairStartInput": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "maxLength": 20,
+      "minLength": 8,
+      "type": "string"
+     },
+     "hostname": {
+      "maxLength": 63,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$",
+      "type": "string"
+     },
+     "version": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "code",
+     "hostname"
+    ],
+    "type": "object"
+   },
+   "PiPairing": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "command": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "expires_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "pi": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/PiInfo"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "state": {
+      "$ref": "#/components/schemas/PiPairingState"
+     }
+    },
+    "required": [
+     "id",
+     "state",
+     "code",
+     "command",
+     "expires_at",
+     "printer_id",
+     "pi"
+    ],
+    "type": "object"
+   },
+   "PiPairingInput": {
+    "additionalProperties": false,
+    "properties": {
+     "origin": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "origin"
+    ],
+    "type": "object"
+   },
+   "PiPairingState": {
+    "enum": [
+     "waiting",
+     "installing",
+     "paired",
+     "expired",
+     "cancelled"
+    ],
+    "type": "string"
+   },
+   "PortSource": {
+    "enum": [
+     "default",
+     "learned",
+     "manual"
+    ],
+    "type": "string"
+   },
+   "PrintJob": {
+    "additionalProperties": false,
+    "properties": {
+     "boot_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "created_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "device_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "kind": {
+      "$ref": "#/components/schemas/PrintJobKind"
+     },
+     "package_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "state": {
+      "$ref": "#/components/schemas/PrintJobState"
+     },
+     "updated_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "zone_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "kind",
+     "package_id",
+     "zone_id",
+     "printer_id",
+     "state",
+     "error",
+     "boot_id",
+     "device_id",
+     "created_at",
+     "updated_at"
+    ],
+    "type": "object"
+   },
+   "PrintJobKind": {
+    "enum": [
+     "package",
+     "zone"
+    ],
+    "type": "string"
+   },
+   "PrintJobState": {
+    "enum": [
+     "pending",
+     "queued",
+     "printing",
+     "printed",
+     "sent",
+     "failed",
+     "unknown",
+     "cancelled"
+    ],
+    "type": "string"
+   },
+   "Printer": {
+    "additionalProperties": false,
+    "properties": {
+     "connection": {
+      "$ref": "#/components/schemas/PrinterConnection"
+     },
+     "created_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "deleted_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "direct": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DirectPrinterConfig"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "server": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ServerPrinterConfig"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "updated_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "connection",
+     "server",
+     "direct",
+     "created_at",
+     "updated_at",
+     "deleted_at"
+    ],
+    "type": "object"
+   },
+   "PrinterCapabilities": {
+    "additionalProperties": false,
+    "properties": {
+     "colors": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "confirms_print": {
+      "type": "boolean"
+     },
+     "cutter": {
+      "type": "boolean"
+     },
+     "dpi": {
+      "type": "integer"
+     },
+     "media": {
+      "$ref": "#/components/schemas/PrinterMedia"
+     },
+     "status_query": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "dpi",
+     "media",
+     "cutter",
+     "colors",
+     "status_query",
+     "confirms_print"
+    ],
+    "type": "object"
+   },
+   "PrinterChanges": {
+    "additionalProperties": false,
+    "properties": {
+     "direct": {
+      "$ref": "#/components/schemas/DirectPrinterConfig"
+     },
+     "name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "server": {
+      "$ref": "#/components/schemas/ServerPrinterConfig"
+     }
+    },
+    "type": "object"
+   },
+   "PrinterConnection": {
+    "enum": [
+     "server",
+     "direct"
+    ],
+    "type": "string"
+   },
+   "PrinterDriver": {
+    "enum": [
+     "brother_ql",
+     "image"
+    ],
+    "type": "string"
+   },
+   "PrinterMedia": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "kind": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "length_mm": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printable_length_px": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printable_px": {
+      "type": "integer"
+     },
+     "width_mm": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "width_mm",
+     "length_mm",
+     "printable_px"
+    ],
+    "type": "object"
+   },
+   "PrinterStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "boot_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "host": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/HostHealth"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "observed_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "printer_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "status": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/DriverStatus"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "printer_id",
+     "observed_at",
+     "boot_id",
+     "status",
+     "host"
+    ],
+    "type": "object"
+   },
+   "Product": {
+    "additionalProperties": false,
+    "properties": {
+     "barcodes": {
+      "items": {
+       "pattern": "^([0-9]{8}|[0-9]{13})$",
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "brand": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "created_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "deleted_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "image": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "lookup": {
+      "$ref": "#/components/schemas/LookupState"
+     },
+     "merged_into": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "min_stock": {
+      "anyOf": [
+       {
+        "maximum": 999.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "name": {
+      "maxLength": 120,
+      "type": "string"
+     },
+     "quantity": {
+      "maxLength": 40,
+      "type": "string"
+     },
+     "updated_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "warn_days": {
+      "anyOf": [
+       {
+        "maximum": 3650.0,
+        "minimum": 0.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "brand",
+     "quantity",
+     "image",
+     "warn_days",
+     "min_stock",
+     "lookup",
+     "barcodes",
+     "created_at",
+     "updated_at",
+     "deleted_at",
+     "merged_into"
+    ],
+    "type": "object"
+   },
+   "ProductChanges": {
+    "additionalProperties": false,
+    "properties": {
+     "brand": {
+      "maxLength": 80,
+      "type": "string"
+     },
+     "min_stock": {
+      "anyOf": [
+       {
+        "maximum": 999,
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "name": {
+      "maxLength": 120,
+      "type": "string"
+     },
+     "quantity": {
+      "maxLength": 40,
+      "type": "string"
+     },
+     "warn_days": {
+      "anyOf": [
+       {
+        "maximum": 3650,
+        "minimum": 0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "ProductImageInput": {
+    "additionalProperties": false,
+    "properties": {
+     "image_id": {
+      "anyOf": [
+       {
+        "maxLength": 100,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "image_id"
+    ],
+    "type": "object"
+   },
+   "PushConfig": {
+    "additionalProperties": false,
+    "properties": {
+     "contact": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "source": {
+      "$ref": "#/components/schemas/ConfigSource"
+     }
+    },
+    "required": [
+     "contact",
+     "source"
+    ],
+    "type": "object"
+   },
+   "PushKey": {
+    "additionalProperties": false,
+    "properties": {
+     "public_key": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "public_key"
+    ],
+    "type": "object"
+   },
+   "PushStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "configured": {
+      "type": "boolean"
+     },
+     "last_error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "last_run_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "last_sent_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "problem": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "subscriptions": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "this_device": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "configured",
+     "problem",
+     "subscriptions",
+     "this_device",
+     "last_run_at",
+     "last_sent_at",
+     "last_error"
+    ],
+    "type": "object"
+   },
+   "PushSubscriptionInput": {
+    "additionalProperties": false,
+    "properties": {
+     "endpoint": {
+      "maxLength": 1024,
+      "minLength": 1,
+      "type": "string"
+     },
+     "keys": {
+      "$ref": "#/components/schemas/PushSubscriptionKeys"
+     },
+     "origin": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "endpoint",
+     "keys",
+     "origin"
+    ],
+    "type": "object"
+   },
+   "PushSubscriptionKeys": {
+    "additionalProperties": false,
+    "properties": {
+     "auth": {
+      "maxLength": 40,
+      "minLength": 1,
+      "type": "string"
+     },
+     "p256dh": {
+      "maxLength": 120,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "required": [
+     "p256dh",
+     "auth"
+    ],
+    "type": "object"
+   },
+   "PushTestResult": {
+    "additionalProperties": false,
+    "properties": {
+     "http_status": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "message": {
+      "type": "string"
+     },
+     "status": {
+      "$ref": "#/components/schemas/PushTestStatus"
+     }
+    },
+    "required": [
+     "status",
+     "http_status",
+     "message"
+    ],
+    "type": "object"
+   },
+   "PushTestStatus": {
+    "enum": [
+     "sent",
+     "gone",
+     "rejected",
+     "failed"
+    ],
+    "type": "string"
+   },
+   "RejectCode": {
+    "enum": [
+     "invalid",
+     "not_found",
+     "id_conflict",
+     "last_zone",
+     "internal"
+    ],
+    "type": "string"
+   },
+   "RemovalReason": {
+    "enum": [
+     "consumed",
+     "discarded",
+     "mistake"
+    ],
+    "type": "string"
+   },
+   "RestoreApplied": {
+    "additionalProperties": false,
+    "properties": {
+     "login": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/LoginResponse"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "login"
+    ],
+    "type": "object"
+   },
+   "RestoreApplyInput": {
+    "additionalProperties": false,
+    "properties": {
+     "device_name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "password": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "restore_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "restore_id",
+     "password"
+    ],
+    "type": "object"
+   },
+   "RestoreCheckInput": {
+    "additionalProperties": false,
+    "properties": {
+     "identity": {
+      "anyOf": [
+       {
+        "maxLength": 4096,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "upload_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "upload_id"
+    ],
+    "type": "object"
+   },
+   "RestoreCounts": {
+    "additionalProperties": false,
+    "properties": {
+     "items": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "products": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "shopping": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "zones": {
+      "minimum": 0.0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "products",
+     "items",
+     "zones",
+     "shopping"
+    ],
+    "type": "object"
+   },
+   "RestoreKind": {
+    "enum": [
+     "age",
+     "gzip",
+     "sqlite"
+    ],
+    "type": "string"
+   },
+   "RestorePreview": {
+    "additionalProperties": false,
+    "properties": {
+     "counts": {
+      "$ref": "#/components/schemas/RestoreCounts"
+     },
+     "current_schema_version": {
+      "minimum": 1.0,
+      "type": "integer"
+     },
+     "devices": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "expires_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "has_password": {
+      "type": "boolean"
+     },
+     "kind": {
+      "$ref": "#/components/schemas/RestoreKind"
+     },
+     "last_activity_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "restore_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+     },
+     "schema_version": {
+      "minimum": 1.0,
+      "type": "integer"
+     }
+    },
+    "required": [
+     "restore_id",
+     "expires_at",
+     "kind",
+     "schema_version",
+     "current_schema_version",
+     "last_activity_at",
+     "has_password",
+     "devices",
+     "counts"
+    ],
+    "type": "object"
+   },
+   "RestoreState": {
+    "enum": [
+     "idle",
+     "pending",
+     "done",
+     "undone",
+     "failed"
+    ],
+    "type": "string"
+   },
+   "RestoreStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "message": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "state": {
+      "$ref": "#/components/schemas/RestoreState"
+     },
+     "undo_until": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "state",
+     "at",
+     "message",
+     "undo_until"
+    ],
+    "type": "object"
+   },
+   "RestoreUpload": {
+    "additionalProperties": false,
+    "properties": {
+     "kind": {
+      "$ref": "#/components/schemas/RestoreKind"
+     },
+     "size": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "upload_id": {
+      "pattern": "^[0-9a-f]{32}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "upload_id",
+     "kind",
+     "size"
+    ],
+    "type": "object"
+   },
+   "ServerConfig": {
+    "additionalProperties": false,
+    "properties": {
+     "backup": {
+      "$ref": "#/components/schemas/BackupConfig"
+     },
+     "push": {
+      "$ref": "#/components/schemas/PushConfig"
+     },
+     "update": {
+      "$ref": "#/components/schemas/UpdateConfig"
+     }
+    },
+    "required": [
+     "push",
+     "update",
+     "backup"
+    ],
+    "type": "object"
+   },
+   "ServerConfigChanges": {
+    "additionalProperties": false,
+    "properties": {
+     "backup_enabled": {
+      "type": "boolean"
+     },
+     "backup_recipients": {
+      "items": {
+       "maxLength": 100,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 10,
+      "type": "array"
+     },
+     "backup_time": {
+      "anyOf": [
+       {
+        "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "current_password": {
+      "maxLength": 200,
+      "minLength": 1,
+      "type": "string"
+     },
+     "push_contact": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "update_enabled": {
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "ServerHealth": {
+    "additionalProperties": false,
+    "properties": {
+     "app": {
+      "const": "stowly",
+      "type": "string"
+     },
+     "configured": {
+      "type": "boolean"
+     },
+     "protocol": {
+      "type": "integer"
+     },
+     "status": {
+      "const": "ok",
+      "type": "string"
+     },
+     "time": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "version": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "app",
+     "status",
+     "version",
+     "protocol",
+     "time",
+     "configured"
+    ],
+    "type": "object"
+   },
+   "ServerPrinterConfig": {
+    "additionalProperties": false,
+    "properties": {
+     "address": {
+      "anyOf": [
+       {
+        "maxLength": 200,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "driver": {
+      "$ref": "#/components/schemas/PrinterDriver"
+     },
+     "media": {
+      "maxLength": 40,
+      "type": "string"
+     },
+     "model": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "driver",
+     "model",
+     "address",
+     "media"
+    ],
+    "type": "object"
+   },
+   "ServiceHealth": {
+    "additionalProperties": false,
+    "properties": {
+     "app": {
+      "type": "string"
+     },
+     "boot_id": {
+      "type": "string"
+     },
+     "host": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/HostHealth"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printers": {
+      "items": {
+       "$ref": "#/components/schemas/ServicePrinter"
+      },
+      "type": "array"
+     },
+     "proof": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "protocol": {
+      "type": "integer"
+     },
+     "template_schemas": {
+      "items": {
+       "type": "integer"
+      },
+      "type": "array"
+     },
+     "uptime_s": {
+      "type": "number"
+     },
+     "version": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "app",
+     "version",
+     "protocol",
+     "boot_id",
+     "uptime_s",
+     "proof",
+     "host",
+     "printers"
+    ],
+    "type": "object"
+   },
+   "ServiceJob": {
+    "additionalProperties": false,
+    "properties": {
+     "boot_id": {
+      "type": "string"
+     },
+     "error": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ServiceJobError"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "type": "string"
+     },
+     "position": {
+      "anyOf": [
+       {
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printer": {
+      "type": "string"
+     },
+     "state": {
+      "$ref": "#/components/schemas/ServiceJobState"
+     }
+    },
+    "required": [
+     "id",
+     "state",
+     "printer",
+     "boot_id",
+     "error",
+     "position"
+    ],
+    "type": "object"
+   },
+   "ServiceJobError": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "type": "string"
+     },
+     "message": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "code",
+     "message"
+    ],
+    "type": "object"
+   },
+   "ServiceJobRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "copies": {
+      "default": 1,
+      "type": "integer"
+     },
+     "cut": {
+      "default": true,
+      "type": "boolean"
+     },
+     "data": {
+      "anyOf": [
+       {
+        "additionalProperties": {
+         "type": "string"
+        },
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "expect_boot_id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "png": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "printer": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "template": {
+      "anyOf": [
+       {
+        "additionalProperties": true,
+        "type": "object"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "ServiceJobState": {
+    "enum": [
+     "queued",
+     "printing",
+     "printed",
+     "sent",
+     "failed",
+     "unknown"
+    ],
+    "type": "string"
+   },
+   "ServicePaper": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "kind": {
+      "type": "string"
+     },
+     "length_mm": {
+      "anyOf": [
+       {
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "width_mm": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "id",
+     "kind",
+     "width_mm",
+     "length_mm"
+    ],
+    "type": "object"
+   },
+   "ServicePrinter": {
+    "additionalProperties": false,
+    "properties": {
+     "capabilities": {
+      "$ref": "#/components/schemas/PrinterCapabilities"
+     },
+     "driver": {
+      "type": "string"
+     },
+     "loaded": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/ServicePaper"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "model": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "name": {
+      "type": "string"
+     },
+     "status": {
+      "$ref": "#/components/schemas/DriverStatus"
+     }
+    },
+    "required": [
+     "name",
+     "driver",
+     "model",
+     "capabilities",
+     "status"
+    ],
+    "type": "object"
+   },
+   "SettingsChanges": {
+    "additionalProperties": false,
+    "properties": {
+     "default_printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "notify_time": {
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+      "type": "string"
+     },
+     "primary_zone_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "trash_retention_days": {
+      "maximum": 3650,
+      "minimum": 1,
+      "type": "integer"
+     },
+     "warn_days": {
+      "maximum": 3650,
+      "minimum": 0,
+      "type": "integer"
+     },
+     "zone_mode": {
+      "$ref": "#/components/schemas/ZoneMode"
+     }
+    },
+    "type": "object"
+   },
+   "SetupAddress": {
+    "additionalProperties": false,
+    "properties": {
+     "address": {
+      "type": "string"
+     },
+     "in_certificate": {
+      "type": "boolean"
+     },
+     "source": {
+      "$ref": "#/components/schemas/AddressSource"
+     }
+    },
+    "required": [
+     "address",
+     "source",
+     "in_certificate"
+    ],
+    "type": "object"
+   },
+   "SetupChanges": {
+    "additionalProperties": false,
+    "properties": {
+     "addresses": {
+      "items": {
+       "maxLength": 253,
+       "minLength": 1,
+       "type": "string"
+      },
+      "maxItems": 10,
+      "type": "array"
+     },
+     "finished": {
+      "type": "boolean"
+     },
+     "https_port": {
+      "anyOf": [
+       {
+        "maximum": 65535.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "step": {
+      "$ref": "#/components/schemas/SetupStepChange"
+     }
+    },
+    "type": "object"
+   },
+   "SetupPasswordInput": {
+    "additionalProperties": false,
+    "properties": {
+     "device_name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "password": {
+      "maxLength": 200,
+      "minLength": 8,
+      "type": "string"
+     }
+    },
+    "required": [
+     "password",
+     "device_name"
+    ],
+    "type": "object"
+   },
+   "SetupStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "finished_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "https": {
+      "$ref": "#/components/schemas/HttpsStatus"
+     },
+     "paired_printers": {
+      "items": {
+       "$ref": "#/components/schemas/PairedPrinter"
+      },
+      "type": "array"
+     },
+     "password_source": {
+      "$ref": "#/components/schemas/PasswordSource"
+     },
+     "steps": {
+      "items": {
+       "$ref": "#/components/schemas/SetupStep"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "password_source",
+     "steps",
+     "finished_at",
+     "paired_printers",
+     "https"
+    ],
+    "type": "object"
+   },
+   "SetupStep": {
+    "additionalProperties": false,
+    "properties": {
+     "changed_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "$ref": "#/components/schemas/SetupStepId"
+     },
+     "ready": {
+      "type": "boolean"
+     },
+     "state": {
+      "$ref": "#/components/schemas/SetupStepState"
+     }
+    },
+    "required": [
+     "id",
+     "state",
+     "ready",
+     "changed_at"
+    ],
+    "type": "object"
+   },
+   "SetupStepChange": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "$ref": "#/components/schemas/SetupStepId"
+     },
+     "state": {
+      "$ref": "#/components/schemas/SetupStepState"
+     }
+    },
+    "required": [
+     "id",
+     "state"
+    ],
+    "type": "object"
+   },
+   "SetupStepId": {
+    "enum": [
+     "https",
+     "printer",
+     "backup",
+     "updates",
+     "notifications",
+     "home_assistant"
+    ],
+    "type": "string"
+   },
+   "SetupStepState": {
+    "enum": [
+     "open",
+     "done",
+     "skipped"
+    ],
+    "type": "string"
+   },
+   "ShoppingItem": {
+    "additionalProperties": false,
+    "properties": {
+     "created_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "deleted_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "done_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "origin": {
+      "$ref": "#/components/schemas/ShoppingOrigin"
+     },
+     "product_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "quantity": {
+      "anyOf": [
+       {
+        "maximum": 999.0,
+        "minimum": 1.0,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "text": {
+      "maxLength": 120,
+      "type": "string"
+     },
+     "updated_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "product_id",
+     "text",
+     "quantity",
+     "origin",
+     "done_at",
+     "deleted_at",
+     "created_at",
+     "updated_at"
+    ],
+    "type": "object"
+   },
+   "ShoppingItemChanges": {
+    "additionalProperties": false,
+    "properties": {
+     "done": {
+      "type": "boolean"
+     },
+     "quantity": {
+      "anyOf": [
+       {
+        "maximum": 999,
+        "minimum": 1,
+        "type": "integer"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "text": {
+      "maxLength": 120,
+      "minLength": 1,
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "ShoppingOrigin": {
+    "enum": [
+     "manual",
+     "min_stock"
+    ],
+    "type": "string"
+   },
+   "Stats": {
+    "additionalProperties": false,
+    "properties": {
+     "consumed": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "discarded": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "discarded_share": {
+      "anyOf": [
+       {
+        "maximum": 1.0,
+        "minimum": 0.0,
+        "type": "number"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "end": {
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+      "type": "string"
+     },
+     "months": {
+      "items": {
+       "$ref": "#/components/schemas/StatsMonth"
+      },
+      "type": "array"
+     },
+     "start": {
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+      "type": "string"
+     },
+     "timezone": {
+      "type": "string"
+     },
+     "top_discarded": {
+      "items": {
+       "$ref": "#/components/schemas/StatsProduct"
+      },
+      "type": "array"
+     },
+     "zones": {
+      "items": {
+       "$ref": "#/components/schemas/StatsZone"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "start",
+     "end",
+     "months",
+     "consumed",
+     "discarded",
+     "discarded_share",
+     "top_discarded",
+     "zones",
+     "timezone"
+    ],
+    "type": "object"
+   },
+   "StatsMonth": {
+    "additionalProperties": false,
+    "properties": {
+     "consumed": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "discarded": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "month": {
+      "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "month",
+     "consumed",
+     "discarded"
+    ],
+    "type": "object"
+   },
+   "StatsProduct": {
+    "additionalProperties": false,
+    "properties": {
+     "barcode": {
+      "anyOf": [
+       {
+        "pattern": "^([0-9]{8}|[0-9]{13})$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "discarded": {
+      "minimum": 1.0,
+      "type": "integer"
+     },
+     "name": {
+      "maxLength": 120,
+      "type": "string"
+     },
+     "product_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "product_id",
+     "name",
+     "barcode",
+     "discarded"
+    ],
+    "type": "object"
+   },
+   "StatsZone": {
+    "additionalProperties": false,
+    "properties": {
+     "consumed": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "discarded": {
+      "minimum": 0.0,
+      "type": "integer"
+     },
+     "name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "zone_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "zone_id",
+     "name",
+     "consumed",
+     "discarded"
+    ],
+    "type": "object"
+   },
+   "SyncRequest": {
+    "additionalProperties": false,
+    "properties": {
+     "app_version": {
+      "anyOf": [
+       {
+        "maxLength": 40,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "commands": {
+      "items": {
+       "$ref": "#/components/schemas/Command"
+      },
+      "maxItems": 500,
+      "type": "array"
+     },
+     "cursor": {
+      "minimum": 0,
+      "type": "integer"
+     },
+     "dataset_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "id_pool": {
+      "$ref": "#/components/schemas/IdPoolState"
+     },
+     "protocol": {
+      "type": "integer"
+     },
+     "sent_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "protocol",
+     "dataset_id",
+     "cursor",
+     "sent_at",
+     "commands",
+     "id_pool"
+    ],
+    "type": "object"
+   },
+   "SyncResponse": {
+    "additionalProperties": false,
+    "properties": {
+     "changes": {
+      "$ref": "#/components/schemas/Changes"
+     },
+     "cursor": {
+      "type": "integer"
+     },
+     "dataset_id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "has_more": {
+      "type": "boolean"
+     },
+     "id_pool": {
+      "$ref": "#/components/schemas/IdPoolGrant"
+     },
+     "lookup_enabled": {
+      "type": "boolean"
+     },
+     "protocol": {
+      "type": "integer"
+     },
+     "reset": {
+      "type": "boolean"
+     },
+     "results": {
+      "items": {
+       "$ref": "#/components/schemas/CommandResult"
+      },
+      "type": "array"
+     },
+     "server_time": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "protocol",
+     "dataset_id",
+     "server_time",
+     "results",
+     "reset",
+     "changes",
+     "cursor",
+     "has_more",
+     "id_pool",
+     "lookup_enabled"
+    ],
+    "type": "object"
+   },
+   "UpdateConfig": {
+    "additionalProperties": false,
+    "properties": {
+     "available": {
+      "type": "boolean"
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "repo": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "source": {
+      "$ref": "#/components/schemas/ConfigSource"
+     }
+    },
+    "required": [
+     "enabled",
+     "repo",
+     "source",
+     "available"
+    ],
+    "type": "object"
+   },
+   "UpdateInstallInput": {
+    "additionalProperties": false,
+    "properties": {
+     "version": {
+      "maxLength": 40,
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "version"
+    ],
+    "type": "object"
+   },
+   "UpdateState": {
+    "enum": [
+     "idle",
+     "requested",
+     "installing",
+     "done",
+     "failed"
+    ],
+    "type": "string"
+   },
+   "UpdateStatus": {
+    "additionalProperties": false,
+    "properties": {
+     "available": {
+      "type": "boolean"
+     },
+     "check_error": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "checked_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "configured": {
+      "type": "boolean"
+     },
+     "current": {
+      "type": "string"
+     },
+     "latest": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "latest_name": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "notes": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "published_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "repo": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "state": {
+      "$ref": "#/components/schemas/UpdateState"
+     },
+     "state_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "state_message": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "state_version": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "updater_command": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "updater_kind": {
+      "anyOf": [
+       {
+        "$ref": "#/components/schemas/UpdaterKind"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "updater_ready": {
+      "type": "boolean"
+     },
+     "updater_seen_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "updater_version": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "url": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     }
+    },
+    "required": [
+     "configured",
+     "repo",
+     "current",
+     "latest",
+     "latest_name",
+     "notes",
+     "published_at",
+     "url",
+     "available",
+     "checked_at",
+     "check_error",
+     "updater_ready",
+     "updater_seen_at",
+     "updater_kind",
+     "updater_version",
+     "updater_command",
+     "state",
+     "state_version",
+     "state_at",
+     "state_message"
+    ],
+    "type": "object"
+   },
+   "UpdaterKind": {
+    "enum": [
+     "script",
+     "container"
+    ],
+    "type": "string"
+   },
+   "Zone": {
+    "additionalProperties": false,
+    "properties": {
+     "color": {
+      "anyOf": [
+       {
+        "maxLength": 16,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "created_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     },
+     "deleted_at": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "icon": {
+      "maxLength": 32,
+      "minLength": 1,
+      "type": "string"
+     },
+     "id": {
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+      "type": "string"
+     },
+     "moved_to": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "sort": {
+      "type": "integer"
+     },
+     "updated_at": {
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "icon",
+     "color",
+     "sort",
+     "printer_id",
+     "created_at",
+     "updated_at",
+     "deleted_at",
+     "moved_to"
+    ],
+    "type": "object"
+   },
+   "ZoneChanges": {
+    "additionalProperties": false,
+    "properties": {
+     "color": {
+      "anyOf": [
+       {
+        "maxLength": 16,
+        "minLength": 1,
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "icon": {
+      "maxLength": 32,
+      "minLength": 1,
+      "type": "string"
+     },
+     "name": {
+      "maxLength": 60,
+      "minLength": 1,
+      "type": "string"
+     },
+     "printer_id": {
+      "anyOf": [
+       {
+        "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+        "type": "string"
+       },
+       {
+        "type": "null"
+       }
+      ]
+     },
+     "sort": {
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "ZoneLabelData": {
+    "additionalProperties": false,
+    "properties": {
+     "qr": {
+      "type": "string"
+     },
+     "subtitle": {
+      "type": "string"
+     },
+     "title": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "qr",
+     "title",
+     "subtitle"
+    ],
+    "type": "object"
+   },
+   "ZoneMode": {
+    "enum": [
+     "primary",
+     "equal"
+    ],
+    "type": "string"
+   }
+  }
+ },
+ "info": {
+  "version": "0.6.1"
+ },
+ "openapi": "3.1.0",
+ "paths": {
+  "/api/auth/login": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LoginRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LoginResponse"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/auth/logout": {
+   "post": {
+    "responses": {
+     "204": {}
+    }
+   }
+  },
+  "/api/auth/password": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PasswordChangeInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "204": {}
+    }
+   }
+  },
+  "/api/backup/files/{name}": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "name",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/octet-stream": {}
+      }
+     }
+    }
+   }
+  },
+  "/api/backup/run": {
+   "post": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/BackupFile"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/cook/ideas": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/CookIdeasInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CookJob"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/cook/ideas/{job_id}": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "job_id",
+      "required": true,
+      "schema": {
+       "pattern": "^[0-9a-f]{32}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/CookJob"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/DeviceList"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/devices/{device_id}": {
+   "delete": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "device_id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "204": {}
+    }
+   },
+   "patch": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "device_id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/DeviceUpdate"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Device"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/events": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "before",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "minimum": 1,
+         "type": "integer"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     {
+      "in": "query",
+      "name": "limit",
+      "required": false,
+      "schema": {
+       "default": 100,
+       "maximum": 500,
+       "minimum": 1,
+       "type": "integer"
+      }
+     },
+     {
+      "in": "query",
+      "name": "entity",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 40,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     },
+     {
+      "in": "query",
+      "name": "entity_id",
+      "required": false,
+      "schema": {
+       "anyOf": [
+        {
+         "maxLength": 80,
+         "type": "string"
+        },
+        {
+         "type": "null"
+        }
+       ]
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/EventPage"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/ha/stock": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HaStock"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/ha/summary": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HaSummary"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/health": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ServerHealth"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/images/{image_id}": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "image_id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "image/jpeg": {},
+       "image/png": {},
+       "image/webp": {}
+      }
+     }
+    }
+   }
+  },
+  "/api/integrations": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/IntegrationStatus"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/labels/design": {
+   "delete": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LabelDesignState"
+        }
+       }
+      }
+     }
+    }
+   },
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LabelDesignState"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LabelDesign"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LabelDesignState"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/labels/preview": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/LabelPreviewInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LabelPreview"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/lookup/{barcode}": {
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "barcode",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "wait",
+      "required": false,
+      "schema": {
+       "default": 4,
+       "maximum": 8,
+       "minimum": 0,
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LookupResult"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/lookup/{barcode}/refresh": {
+   "post": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "barcode",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "wait",
+      "required": false,
+      "schema": {
+       "default": 4,
+       "maximum": 8,
+       "minimum": 0,
+       "type": "integer"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LookupResult"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/pi/bundle.tar.gz": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/gzip": {}
+      }
+     }
+    }
+   }
+  },
+  "/api/pi/install.sh": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "text/x-shellscript": {}
+      }
+     }
+    }
+   }
+  },
+  "/api/pi/pair": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PiPairInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PiPairResult"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/pi/pair/start": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PiPairStartInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "204": {}
+    }
+   }
+  },
+  "/api/pi/pairings": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PiPairingInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PiPairing"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/pi/pairings/{pairing_id}": {
+   "delete": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "pairing_id",
+      "required": true,
+      "schema": {
+       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "204": {}
+    }
+   },
+   "get": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "pairing_id",
+      "required": true,
+      "schema": {
+       "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PiPairing"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/products/{product_id}/image": {
+   "put": {
+    "parameters": [
+     {
+      "in": "path",
+      "name": "product_id",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ProductImageInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Product"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/push/key": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PushKey"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/push/subscription": {
+   "delete": {
+    "responses": {
+     "204": {}
+    }
+   },
+   "put": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/PushSubscriptionInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "204": {}
+    }
+   }
+  },
+  "/api/push/test": {
+   "post": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/PushTestResult"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/restore": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RestoreStatus"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/restore/apply": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RestoreApplyInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RestoreApplied"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/restore/check": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/RestoreCheckInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RestorePreview"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/restore/previous": {
+   "delete": {
+    "responses": {
+     "204": {}
+    }
+   }
+  },
+  "/api/restore/undo": {
+   "post": {
+    "responses": {
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RestoreApplied"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/restore/upload": {
+   "put": {
+    "requestBody": {
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "format": "binary",
+        "type": "string"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/RestoreUpload"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/server-config": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ServerConfig"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/ServerConfigChanges"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/ServerConfig"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/server-config/ai": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AiConfig"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AiConfigChanges"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AiConfig"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/server-config/ai/check": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/AiCheckInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/AiCheck"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/server-config/ha": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HaConfig"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/HaConfigChanges"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HaConfig"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/server-config/ha/check": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/HaCheckInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HaCheck"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/server-config/ha/sensor-token": {
+   "delete": {
+    "responses": {
+     "204": {}
+    }
+   },
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HaSensorToken"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "responses": {
+     "201": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/HaSensorToken"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/setup": {
+   "get": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupStatus"
+        }
+       }
+      }
+     }
+    }
+   },
+   "patch": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupChanges"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SetupStatus"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/setup/ca.crt": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "download",
+      "required": false,
+      "schema": {
+       "default": false,
+       "type": "boolean"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/pkix-cert": {},
+       "application/x-x509-ca-cert": {}
+      }
+     }
+    }
+   }
+  },
+  "/api/setup/password": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SetupPasswordInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/LoginResponse"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/stats": {
+   "get": {
+    "parameters": [
+     {
+      "in": "query",
+      "name": "start",
+      "required": false,
+      "schema": {
+       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+       "type": "string"
+      }
+     },
+     {
+      "in": "query",
+      "name": "end",
+      "required": false,
+      "schema": {
+       "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$",
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Stats"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/sync": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/SyncRequest"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SyncResponse"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/update/check": {
+   "post": {
+    "responses": {
+     "200": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/UpdateStatus"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/api/update/install": {
+   "post": {
+    "requestBody": {
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/UpdateInstallInput"
+       }
+      }
+     },
+     "required": true
+    },
+    "responses": {
+     "202": {
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/UpdateStatus"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}
