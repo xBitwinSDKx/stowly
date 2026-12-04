@@ -444,12 +444,12 @@ Automatisch geprüft: alle Suiten und der Image-Test in GitHub Actions. Bei jede
 - [ ] **88.** `env | grep _IMAGE_TAG`: erwartet eine Zeile, die auf `=0.6.1` endet. Endet sie auf `=0.4.0`, hängen alte Werte am Container; das hält 0.7.0 aus.
 - [ ] **89.** `id -u`: erwartet `10001`. Bei `0` braucht `--set-password` später SSH und `docker exec -it -u stowly` ([`betrieb.md`](betrieb.md), 19.2).
 
-**Stand TT.MM.JJJJ:** offen.
+**Stand 04.12.2026:** nicht gemeldet; der Anwender hat gleich aktualisiert (91 bis 96).
 
 **Vorabversion:**
 - [ ] **90.** `v0.7.0-rc.1` kommt erst, wenn der Image-Test grün ist; das eigene Stowly bietet sie nicht an. Freiwillig ein Testcontainer damit per Mausklick (leerer Ordner, Ports 8020 und 8444). Dort „Nach neuen Versionen suchen“ aus lassen und den Befehl für den Updater nicht ausführen: Er ersetzte den Updater des echten Stowly, denn der heißt immer `stowly-updater`.
 
-**Stand TT.MM.JJJJ:** offen.
+**Stand 04.12.2026:** `v0.7.0-rc.1` auf `97fec08`, nachdem der volle Lauf auf dem Arbeitszweig grün war (Tests #31: alle sieben Stufen, 192 Prüfungen); im Release-Lauf #24 war der Image-Test (Stufen 1 bis 3 und 5) ebenfalls grün. Den Testcontainer hat der Anwender übersprungen. `v0.7.0` kam am selben Tag auf denselben Commit (Release #25); seitdem zeigt `latest` auf ghcr.io und Docker Hub auf 0.7.0.
 
 **Am NAS, nach `v0.7.0`.** Unverzichtbar sind 91 bis 94, gleich nacheinander; 95 und 96 dürfen ein paar Tage warten.
 - [ ] **91.** „Jetzt sichern“ und die Sicherung herunterladen.
@@ -459,9 +459,9 @@ Automatisch geprüft: alle Suiten und der Image-Test in GitHub Actions. Bei jede
 - [ ] **95.** Den Updater erneuern: den neuen Befehl aus Einrichtung → „Updates“ einmal über den Aufgabenplaner ausführen. Erwartet unter Einrichtung → „Updates“ „Updater-Container bereit“; der Hinweis „Der Updater ist älter als Stowly“ verschwindet nach etwa einer halben Minute von selbst, auch auf der offenen Seite (die Version steht als `version=0.7.0` in `update/updater` im Datenordner). Nimmt DSM den Befehl nicht an, hilft der Befehl mit Image-Namen aus [`betrieb.md`](betrieb.md), 19.3.
 - [ ] **96.** Im Terminal des Containers `env | grep -o '^STOWLY_[A-Z_]*'`: erwartet keine Namen, oder nur den aus 88 (`…_IMAGE_TAG`), wenn er dort auf `=0.4.0` endete; die Klonregel des Updaters lässt ihn stehen. Dazu nachsehen, ob das Protokoll des Containers „Ohne Wirkung, nichts zu tun“ nennt: Was dort steht, ist harmlos, auch weitere Namen, solange kein „Konfigurationsfehler“ erscheint. Die Umgebung nur unter Details ansehen, nie über „Bearbeiten“.
 
-**Stand TT.MM.JJJJ:** offen.
+**Stand 04.12.2026:** Das Update per Knopf von 0.6.1 auf 0.7.0 ist durch, laut Anwender („Update ist durch“). 91, 93 und 94 hat er nicht einzeln gemeldet; 95 und 96 sind offen.
 
 **Rückweg von Hand,** nur wenn 0.7.0 nicht läuft:
 - [ ] **97.** 0.7.0 bringt keine Migration, und das Image 0.6.1 liegt noch am NAS. Den Container von 0.7.0 anhalten und in DSM einen aus `xbitwinsdkx/stowly:0.6.1` anlegen, mit demselben Ordner und denselben Ports. Erwartet: Stowly 0.6.1 mit den Daten von eben.
 
-**Stand TT.MM.JJJJ:** offen.
+**Stand 04.12.2026:** nicht nötig, 0.7.0 läuft.
