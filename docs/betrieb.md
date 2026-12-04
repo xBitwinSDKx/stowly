@@ -130,7 +130,7 @@ Hinweise:
 >
 > Die `.env` braucht es danach nicht mehr; sie enthält Passwort und Tokens, also löschen, ebenso den Ordner `updater/`.
 >
-> **Eigene Umgebungsvariablen.** Mit einer gestrichenen startet 0.7.0 nicht und nennt sie. Das gilt ebenso für eigene Variablen an einem Container per Mausklick in DSM (Abschnitt 19): Dort läuft nach einem Update per Knopf dann 0.6.1 weiter, und den Grund zeigt `update/log` im Datenordner (am NAS in der File Station). Vorher also (in DSM erst „Jetzt sichern“ und `latest` neu laden, Abschnitt 19) die Zeile löschen, neu starten und den Wert in der App eintragen:
+> **Eigene Umgebungsvariablen.** Mit einer gestrichenen startet 0.7.0 nicht und nennt sie. Das gilt ebenso für eigene Variablen an einem Container per Mausklick in DSM (Abschnitt 19): Dort läuft nach einem Update per Knopf dann 0.6.1 weiter, und den Grund zeigt `update/log` im Datenordner (am NAS in der File Station). Vorher also (in DSM: erst in der App „Jetzt sichern“ und unter Registrierung `latest` neu laden, Abschnitt 19) die Zeile löschen, neu starten und den Wert in der App eintragen:
 >
 > | Variable | Wohin |
 > |---|---|
@@ -657,7 +657,7 @@ Jede Antwort der Web-App trägt eine Content-Security-Policy (Kopfzeile `Content
 | `off` | keine Policy |
 | etwas anderes | genau dieser Wert ersetzt die Vorgabe |
 
-In der Compose-Datei steht ein eigener Wert als ganze Zeile in doppelten Anführungszeichen, denn die Policy enthält `: ` und `;`, etwa `- "STOWLY_CSP=default-src 'self'; img-src 'self' blob: data:"`. In DSM kommt der Wert ohne Anführungszeichen unter „Umgebung“ des Containers (vorher „Jetzt sichern“ und `latest` neu laden, Abschnitt 19).
+In der Compose-Datei steht ein eigener Wert als ganze Zeile in doppelten Anführungszeichen, denn die Policy enthält `: ` und `;`, etwa `- "STOWLY_CSP=default-src 'self'; img-src 'self' blob: data:"`. In DSM kommt der Wert ohne Anführungszeichen unter „Umgebung“ des Containers (vorher in der App „Jetzt sichern“ und unter Registrierung `latest` neu laden, Abschnitt 19).
 
 Die Vorgabe ist vorsichtig gewählt, damit nichts bricht:
 
@@ -1015,7 +1015,7 @@ Je Zone eine Tabelle, darin nach MHD; abgelaufene Daten rot, bald fällige orang
 
 Der einfachste Weg auf einer Synology: den Container in der Docker-Oberfläche anlegen, alles Weitere führt die App. Beschrieben für DSM 6.2 (Paket „Docker"); in DSM 7 heißt das Paket „Container Manager", die Schritte sind ähnlich.
 
-**Vor jedem „Bearbeiten“ in DSM** (etwa für einen zweiten Ordner, 19.4) in der App „Jetzt sichern“ (wenn Stowly läuft) und unter **Registrierung** das Image `xbitwinsdkx/stowly` mit dem Tag `latest` neu laden. Ist `latest` neuer als die laufende Version, bringt das Bearbeiten womöglich gleich dieses Update mit, am Updater vorbei: ohne seine Kopie der Datenbank und ohne seinen Rückweg. Den Updater dann erneuern, sobald Einrichtung → Updates ihn als älter meldet (19.3). Der Updater lädt nur feste Versionen; das `latest` auf dem NAS bleibt deshalb auf dem Stand des letzten Downloads unter **Registrierung**. DSM legt den Container beim Bearbeiten womöglich aus diesem alten Image neu an. Kennt dieses Image die Datenbank noch nicht, startet Stowly nicht (Log: „Die Datenbank hat Schema-Version …“); sonst läuft still die ältere Version, und Einstellungen → „Aktualisierung“ nennt sie als „Installierte Version“. Die Daten bleiben in beiden Fällen unversehrt. Ein bloßer Neustart nimmt wieder dasselbe alte Image. Abhilfe: `latest` neu laden, dann den Container anhalten, **Bearbeiten** → **Übernehmen** und wieder starten. Notfalls den Container löschen (der Ordner mit den Daten bleibt) und wie in 19.1 aus dem eben neu geladenen `latest` neu anlegen, mit denselben Ordnern, Ports und Variablen aus Abschnitt 3 (vor dem Löschen unter **Details** ablesen). Der Updater findet den neuen Container von selbst.
+**Vor jedem „Bearbeiten“ in DSM** (etwa für einen zweiten Ordner, 19.4) in der App „Jetzt sichern“ (wenn Stowly läuft) und unter **Registrierung** das Image `xbitwinsdkx/stowly` mit dem Tag `latest` neu laden. Ist `latest` neuer als die laufende Version, bringt das Bearbeiten womöglich gleich dieses Update mit, am Updater vorbei: ohne seine Kopie der Datenbank und ohne seinen Rückweg. Den Updater dann erneuern, sobald Einrichtung → Updates ihn als älter meldet (19.3). Der Updater lädt nur feste Versionen; das `latest` auf dem NAS bleibt deshalb auf dem Stand des letzten Downloads unter **Registrierung**. DSM legt den Container beim Bearbeiten womöglich aus diesem alten Image neu an. Kennt dieses Image die Datenbank noch nicht, startet Stowly nicht (Log: „Die Datenbank hat Schema-Version …“); sonst läuft still die ältere Version, und Einstellungen → „Aktualisierung“ nennt sie als „Installierte Version“. Die Daten bleiben in beiden Fällen unversehrt. Ein bloßer Neustart nimmt wieder dasselbe alte Image. Abhilfe: in der App „Jetzt sichern“ (wenn Stowly läuft) und `latest` neu laden, dann den Container anhalten, **Bearbeiten** → **Übernehmen** und wieder starten. Notfalls den Container löschen (der Ordner mit den Daten bleibt) und wie in 19.1 aus dem eben neu geladenen `latest` neu anlegen, mit denselben Ordnern, Ports und Variablen aus Abschnitt 3 (vor dem Löschen unter **Details** ablesen). Der Updater findet den neuen Container von selbst.
 
 ### 19.1 Container anlegen
 
