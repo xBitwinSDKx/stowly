@@ -459,7 +459,7 @@ Automatisch geprüft: alle Suiten und der Image-Test in GitHub Actions. Bei jede
 - [ ] **95.** Den Updater erneuern: den neuen Befehl aus Einrichtung → „Updates“ einmal über den Aufgabenplaner ausführen. Erwartet unter Einrichtung → „Updates“ „Updater-Container bereit“; der Hinweis „Der Updater ist älter als Stowly“ verschwindet nach etwa einer halben Minute von selbst, auch auf der offenen Seite (die Version steht als `version=0.7.0` in `update/updater` im Datenordner). Nimmt DSM den Befehl nicht an, hilft der Befehl mit Image-Namen aus [`betrieb.md`](betrieb.md), 19.3.
 - [ ] **96.** Im Terminal des Containers `env | grep -o '^STOWLY_[A-Z_]*'`: erwartet keine Namen, oder nur den aus 88 (`…_IMAGE_TAG`), wenn er dort auf `=0.4.0` endete; die Klonregel des Updaters lässt ihn stehen. Dazu nachsehen, ob das Protokoll des Containers „Ohne Wirkung, nichts zu tun“ nennt: Was dort steht, ist harmlos, auch weitere Namen, solange kein „Konfigurationsfehler“ erscheint. Die Umgebung nur unter Details ansehen, nie über „Bearbeiten“.
 
-**Stand 04.12.2026:** Das Update per Knopf von 0.6.1 auf 0.7.0 ist durch, laut Anwender („Update ist durch“). 91, 93 und 94 hat er nicht einzeln gemeldet; 95 und 96 sind offen.
+**Stand 04.12.2026:** Das Update per Knopf von 0.6.1 auf 0.7.0 ist durch, laut Anwender („Update ist durch“). 94 (`latest` neu geladen) hat er am 05.12. bestätigt; 91 und 93 hat er nicht einzeln gemeldet. 95 und 96 sind offen.
 
 **Rückweg von Hand,** nur wenn 0.7.0 nicht läuft:
 - [ ] **97.** 0.7.0 bringt keine Migration, und das Image 0.6.1 liegt noch am NAS. Den Container von 0.7.0 anhalten und in DSM einen aus `xbitwinsdkx/stowly:0.6.1` anlegen, mit demselben Ordner und denselben Ports. Erwartet: Stowly 0.6.1 mit den Daten von eben.
