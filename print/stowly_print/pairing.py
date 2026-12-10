@@ -103,14 +103,16 @@ SERVER = re.compile(r"(https?)://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::([0-9]{1
 # --- Drucker am USB ------------------------------------------------------------------------------
 
 BROTHER_VENDOR = "04f9"
-# idProduct -> Modell, wie es die Brother-Bibliothek nennt. Geprüft gegen usb.ids; am Gerät gesehen
-# sind bisher nur 2028 (QL-570) und 209b (QL-800).
+# idProduct -> Modell, wie es die Brother-Bibliothek nennt. Geprüft gegen usb.ids, 20c0 (QL-600) auch
+# gegen Brothers Raster-Referenz für QL-600/710W/720NW (Anhang A); am Gerät gesehen sind bisher nur
+# 2028 (QL-570) und 209b (QL-800).
 BROTHER_MODELS = {
     "2015": "QL-500",
     "2016": "QL-550",
     "2027": "QL-560",
     "2028": "QL-570",
     "2029": "QL-580N",
+    "20c0": "QL-600",
     "201b": "QL-650TD",
     "2020": "QL-1050",
     "202a": "QL-1060N",
@@ -129,6 +131,11 @@ MASS_STORAGE_CLASS = "08"
 EDITOR_LITE_HINT = (
     'Der Drucker steckt im Editor-Lite-Modus (grüne Lampe „Editor Lite"). Bitte die Taste halten, '
     "bis die Lampe aus ist; erst dann druckt er."
+)
+
+UNKNOWN_MODEL_HINT = (
+    "Ein Brother mit unbekannter Produktnummer {product} hängt am USB; der Druckdienst nimmt ihn als {model}. "
+    "Ist es ein anderes Modell: in {config} bei model eintragen, dann sudo systemctl restart stowly-print."
 )
 
 # Für eine neue Konfiguration (wie pi/install.sh ohne --pair).
@@ -817,10 +824,11 @@ def pair(
     printers = find_printers(paths.sysfs)
     first = printers[0] if printers else None
     detected = first.model if first is not None else None
+    unknown_product = None
     if first is not None and first.editor_lite:
         notes.append(EDITOR_LITE_HINT)
     elif first is not None and first.model is None:
-        notes.append(f"Ein Brother mit unbekannter Produktnummer {first.product} hängt am USB.")
+        unknown_product = first.product
 
     if addresses is None:
         found = pi_addresses(source_address(server), interface_addresses())
@@ -886,6 +894,8 @@ def pair(
                     model=model,
                     address=address,
                 )
+                if unknown_product is not None:
+                    notes.append(unknown_model_hint(unknown_product, config, paths.config))
                 text = config_text(config, paths.config.parent)
                 state = {
                     "server": server.url,
@@ -915,6 +925,14 @@ def pair(
         token_new=token_new,
         notes=notes,
     )
+
+
+def unknown_model_hint(product: str, config: ServiceConfig, path: Path) -> str:
+    """Der Hinweis zu einem Brother, den ``BROTHER_MODELS`` nicht kennt: welches Modell gilt, wie man es ändert."""
+    model = next((printer.model for printer in config.printers if printer.driver == "brother_ql"), None)
+    if model is None:
+        return f"Ein Brother mit unbekannter Produktnummer {product} hängt am USB."
+    return UNKNOWN_MODEL_HINT.format(product=product, model=model, config=path)
 
 
 # --- Dateien schreiben ---------------------------------------------------------------------------

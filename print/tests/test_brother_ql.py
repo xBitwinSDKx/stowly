@@ -47,6 +47,7 @@ INVALIDATE = b"\x00" * 400
 INVALIDATE_QL570 = b"\x00" * 200  # die älteren Modelle leeren den Puffer mit 200 Nullen
 STATUS_REQUEST = b"\x1b\x69\x53"
 QL570 = 0x32  # Modellcode in der Statusmeldung
+QL600 = 0x47  # laut Brother (Raster-Referenz QL-600/710W/720NW); am Gerät noch nicht gesehen
 
 
 def reference_label() -> Image.Image:
@@ -391,6 +392,47 @@ def test_raster_stream_matches_the_stored_reference(update_references):
     assert data == path.read_bytes()
     # Dasselbe für die Geräte mit Netzwerk: Ohne Komprimierung unterscheidet sich der Strom nicht.
     assert BrotherQLDriver(model="QL-820NWB", address="tcp://192.168.1.60").raster(reference_label()) == data
+
+
+@needs_library
+def test_the_ql600_gets_the_stream_of_the_ql570_and_switches_to_raster_mode():
+    # Der QL-600 versteht ESC i a (Rastermodus); sonst gleicht sein Strom dem des QL-570:
+    # 200 Nullen, unkomprimierte Zeilen zu 90 Byte, derselbe Schnitt.
+    label = reference_label()
+    ql570 = BrotherQLDriver(model="QL-570", address=USB).raster(label)
+    ql600 = BrotherQLDriver(model="QL-600", address=USB).raster(label)
+    raster_mode = b"\x1b\x69\x61\x01"
+    start = len(INVALIDATE_QL570) + 2  # die Nullen und ESC @
+    assert ql600 == raster_mode + ql570[:start] + raster_mode + ql570[start:]
+    parts = split_stream(ql600)
+    assert parts["order"][:5] == ["mode", "invalidate", "init", "mode", "status request"]
+    assert (parts["mode"], parts["invalidate"]) == (0x01, len(INVALIDATE_QL570))
+    assert {len(row) for row in parts["rows"]} == {90}
+
+
+@needs_library
+def test_a_ql600_answers_and_prints_over_usb():
+    # So meldet sich der QL-600 laut Brother: Modellcode 0x47, Endlosrolle als 0x4A.
+    def ql600(**fields) -> bytes:
+        return frame(model=QL600, media_type=0x4A, **fields)
+
+    label = reference_label()
+    device = FakeUsb(
+        ql600(),
+        ql600(),
+        ql600()
+        + ql600(status_type=STATUS_PHASE_CHANGE, phase=1)
+        + ql600(status_type=STATUS_COMPLETED, phase=1)
+        + ql600(status_type=STATUS_PHASE_CHANGE, phase=0),
+    )
+    driver = usb_driver(device, model="QL-600")
+    status = driver.status()
+    assert (status.reachable, status.ready, status.media_detected, status.errors) == (True, True, True, [])
+    assert driver.loaded is not None and driver.loaded.id == "62"
+    assert driver.print(label) == PrintOutcome.PRINTED
+    assert driver.last_error is None
+    status_query = INVALIDATE_QL570 + STATUS_REQUEST
+    assert device.written == [status_query, status_query, driver.raster(label)]
 
 
 # --- Statusmeldung -----------------------------------------------------------------------
@@ -996,7 +1038,7 @@ def test_status_over_tcp_knows_which_papers_the_model_cannot_print(listener):
 
 
 @needs_library
-@pytest.mark.parametrize("model", ["QL-570", "QL-800"])
+@pytest.mark.parametrize("model", ["QL-570", "QL-600", "QL-800"])
 @pytest.mark.parametrize(
     ("paper_id", "length_mm", "size", "media", "margin", "offset_r"),
     [

@@ -105,12 +105,16 @@ def test_the_alphabet_is_crockford_base32():
 def test_the_model_table_uses_the_names_of_the_brother_library():
     assert pairing.BROTHER_MODELS["2028"] == "QL-570"
     assert pairing.BROTHER_MODELS["209b"] == "QL-800"
-    assert len(pairing.BROTHER_MODELS) == 17
+    assert pairing.BROTHER_MODELS["20c0"] == "QL-600"
+    assert len(pairing.BROTHER_MODELS) == 18
     assert all(len(key) == 4 and key == key.lower() for key in pairing.BROTHER_MODELS)
     assert all(int(key, 16) for key in pairing.BROTHER_MODELS)
     models = pytest.importorskip("brother_ql.models")
     known = {model.identifier for model in models.ALL_MODELS}
     assert set(pairing.BROTHER_MODELS.values()) <= known
+    # Jedes Modell der Bibliothek erkennt das Koppeln; QL-1100NWB ist ein Name der Bibliothek ohne
+    # eigenes Gerät in usb.ids. Kommt mit einer neuen Bibliothek ein Modell dazu, fällt es hier auf.
+    assert known - set(pairing.BROTHER_MODELS.values()) == {"QL-1100NWB"}
 
 
 def usb_device(root: Path, name: str, vendor: str, product: str, *interface_classes: str) -> None:
@@ -131,11 +135,13 @@ def test_brother_printers_are_found_in_sysfs(tmp_path):
     usb_device(tmp_path, "1-2", "04f9", "2028", "07")
     usb_device(tmp_path, "1-3", "04F9", "209B", "08")  # QL-800 im Editor-Lite-Modus
     usb_device(tmp_path, "1-4", "04f9", "20ff", "07")
+    usb_device(tmp_path, "1-5", "04f9", "20c0", "07")  # QL-600, ohne Editor-Lite-Modus
     (tmp_path / "1-2.1.0").mkdir()  # Schnittstelle als eigener Eintrag (ohne idVendor), wie 1-2:1.0
     assert pairing.find_printers(tmp_path) == [
         pairing.UsbPrinter(product="2028", model="QL-570", editor_lite=False),
         pairing.UsbPrinter(product="209b", model="QL-800", editor_lite=True),
         pairing.UsbPrinter(product="20ff", model=None, editor_lite=False),
+        pairing.UsbPrinter(product="20c0", model="QL-600", editor_lite=False),
     ]
     assert pairing.find_printers(tmp_path / "fehlt") == []
 
@@ -800,6 +806,29 @@ def test_editor_lite_and_a_missing_printer_are_reported(paths, tmp_path):
     assert outcome.model == "QL-800" and outcome.notes == [pairing.EDITOR_LITE_HINT]
     nothing = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=tmp_path / "leer"), model="QL-700")
     assert (nothing.printer_found, nothing.model) == (False, "QL-700")
+
+
+def test_a_swapped_printer_is_recognised_when_pairing_again(paths, tmp_path):
+    assert run_pair(FakeStowly(), paths).model == "QL-570"
+    usb = tmp_path / "sys-ql600"
+    usb_device(usb, "1-1", "04f9", "20c0", "07")  # QL-600 statt QL-570 am USB
+    stowly = FakeStowly()
+    again = run_pair(stowly, dataclasses.replace(paths, sysfs=usb))
+    assert (again.model, again.notes, stowly.requests[-1][1]["model"]) == ("QL-600", [], "QL-600")
+    assert load_config(paths.config).printers[0].model == "QL-600"
+
+
+def test_an_unknown_brother_keeps_the_model_and_the_hint_says_how_to_change_it(paths, tmp_path):
+    run_pair(FakeStowly(), paths)
+    usb = tmp_path / "sys-neu"
+    usb_device(usb, "1-1", "04f9", "20ff", "07")
+    again = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb))
+    assert again.model is None
+    assert again.notes == [
+        pairing.UNKNOWN_MODEL_HINT.format(product="20ff", model="QL-570", config=paths.config)
+    ]
+    assert "QL-570" in again.notes[0] and str(paths.config) in again.notes[0]
+    assert load_config(paths.config).printers[0].model == "QL-570"
 
 
 def test_openssl_makes_a_p256_key_and_a_request(tmp_path):

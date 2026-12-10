@@ -15,6 +15,7 @@ Der Pi steht beim Etikettendrucker und nimmt Etiketten direkt vom Handy an, übe
 > - der Schreibschutz
 > - der Pi Zero
 > - der QL-800
+> - der QL-600
 >
 > Bitte beim Aufsetzen die [Prüfliste](#prüfliste-am-gerät) abhaken und Abweichungen melden.
 
@@ -39,7 +40,7 @@ Die Skripte werden mit `sudo bash pi/…` aufgerufen; sie brauchen dafür kein A
 | Netzteil 5 V, mindestens 2,5 A, Micro-USB | Der Zero kann Unterspannung nicht melden; ein schwaches Netzteil zeigt sich nur in seltsamen Fehlern |
 | microSD-Karte, 16 bis 32 GB, „High Endurance" oder A1 | |
 | USB-OTG-Adapter (Micro-USB-Stecker auf USB-A-Buchse) | für das Druckerkabel |
-| Brother QL-800 (USB) | alternativ QL-820NWBc; den kann auch der Server über das Netz ansprechen. Der ältere **QL-570** (nur USB) geht ebenso, am Pi 5 geprüft. |
+| Brother QL-800 (USB) | alternativ QL-820NWBc; den kann auch der Server über das Netz ansprechen. Der ältere **QL-570** (nur USB) geht ebenso, am Pi 5 geprüft; der **QL-600** (nur USB) auch, am Gerät noch nicht geprüft. |
 | Endlosrollen 62 mm: DK-22205 (Papier, Regal), DK-22212 (Folie, Gefrierschrank) | Etiketten werden auf 29 mm geschnitten. Seit 0.5.0 gehen auch andere Brother-Rollen bis 62 mm, endlos und gestanzt; das Papier wählt der Haushalt in der App (Drucker → „Etiketten gestalten“) |
 | zum Einrichten: Rechner mit SD-Kartenleser und Raspberry Pi Imager, Heim-WLAN mit Internet | nur für die Installation |
 
@@ -76,7 +77,7 @@ Stowly signiert nur eine Adresse, unter der es den Pi geprüft hat: Während des
 
 Was `install.sh --pair` darüber hinaus tut: Es installiert nur fehlende Pakete (auch beim Weg von Hand), die Brother-Bibliothek nur, wenn die festgelegten Versionen fehlen, und wartet, falls beim ersten Start noch ein anderes apt läuft. Die Kopplung selbst erledigt `/opt/stowly-print/venv/bin/python -m stowly_print pair --server <Adresse> --code <CODE>`, die Probe danach `… -m stowly_print selftest` (HTTP, HTTPS gegen `ca.crt`, Testetikett; `--no-test-print` ohne Druck). Beide lassen sich auch von Hand aufrufen.
 
-**Neu koppeln** mit demselben Befehl und einem neuen Code, etwa bei neuer IP-Adresse oder bevor das Zertifikat nach 825 Tagen abläuft; die App warnt 60 Tage vorher. Token und Drucker bleiben. Ist der Pi schon Access Point (Abschnitt 6), erreicht er Stowly nicht: vorher `sudo bash /opt/stowly-print/pi/access-point.sh --remove`.
+**Neu koppeln** mit demselben Befehl und einem neuen Code, etwa bei neuer IP-Adresse, nach einem Druckertausch oder bevor das Zertifikat nach 825 Tagen abläuft; die App warnt 60 Tage vorher. Token und Drucker bleiben. Das Modell trägt das Koppeln neu ein, wenn es den Drucker am USB erkennt; der neue muss dafür eingeschaltet am Pi hängen. Ist der Pi schon Access Point (Abschnitt 6), erreicht er Stowly nicht: vorher `sudo bash /opt/stowly-print/pi/access-point.sh --remove`.
 
 Der Access Point (Abschnitt 6), der WLAN-QR-Code (8) und der Schreibschutz (9) gehen nach dem Koppeln wie unten beschrieben; die Skripte liegen dann unter `/opt/stowly-print/pi/`. Die Abschnitte 2 bis 5 und 7 sind der Weg von Hand, für Stowly hinter einem eigenen Reverse Proxy oder zum Nachvollziehen.
 
@@ -148,7 +149,7 @@ sudo bash pi/install.sh --origin https://stowly.home --cert pi.crt --key pi.key
 ```
 
 - `--origin` ist die Adresse, unter der die App läuft (ohne Pfad), etwa `https://stowly.home` oder `https://<rechner>.<tailnet>.ts.net`; mehrfach möglich. Nur von diesen Ursprüngen darf die App den Pi direkt ansprechen.
-- `--model` (Vorgabe `QL-800`; auch `QL-810W`, `QL-820NWB`, `QL-570` und die übrigen der Brother-Bibliothek) und `--address` (Vorgabe `usb://04f9` = der erste Brother am USB) nur, wenn es nicht der QL-800 am USB ist.
+- `--model` (Vorgabe `QL-800`; auch `QL-810W`, `QL-820NWB`, `QL-570`, `QL-600` und die übrigen der Brother-Bibliothek) und `--address` (Vorgabe `usb://04f9` = der erste Brother am USB) nur, wenn es nicht der QL-800 am USB ist.
 - `sudo` fragt beim Benutzer aus dem Imager nach dessen Passwort. Wer den Pi von einem anderen Rechner aus einrichtet, startet den Befehl per `ssh -t …`, damit die Frage dort ankommt.
 - Das Skript sagt vor jedem Schritt, was es tut, und bricht bei einem Fehler ab: Systempakete (`python3-pil`, `python3-usb`, `python3-segno`, `python3-starlette`, `python3-uvicorn`, `python3-venv`, `python3-setuptools`, `fonts-dejavu-core`, `libusb-1.0-0`, `hostapd`, `dnsmasq`, `qrencode`, dazu `overlayroot` für den Schreibschutz am Ende), Benutzer `stowly-print` in der Gruppe `plugdev`, Programm in `/opt/stowly-print` (venv mit den Systempaketen, kein FastAPI, kein pydantic), die Brother-Bibliothek von PyPI auf Version und Prüfsumme festgelegt, udev-Regel, Konfiguration, Journal nur im Arbeitsspeicher (höchstens 16 MB), Systemdienst mit `Restart=always`, zuletzt eine Probe.
 - Gebaut wird mit `python3-setuptools` aus Debian, ohne eigene Bau-Umgebung: das Programm und `packbits` (gibt es nur als Quellpaket). So lädt pip nichts, was nicht in `print/requirements-brother.txt` mit Prüfsumme steht.
@@ -159,7 +160,8 @@ sudo bash pi/install.sh --origin https://stowly.home --cert pi.crt --key pi.key
 
 - **Editor-Lite-Modus aus:** Beim QL-800 leuchtet sonst die grüne Lampe „Editor Lite", und der Drucker meldet sich als USB-Speicher statt als Drucker. Die Taste gedrückt halten, bis die Lampe aus ist.
 - Rolle einlegen (62 mm endlos), Drucker per USB-Kabel und OTG-Adapter an die **Daten-Buchse** des Pi (beim Zero die mittlere, „USB", nicht „PWR"), Drucker einschalten.
-- `lsusb` zeigt eine Zeile mit `04f9:` (beim QL-800 `04f9:209b`, beim QL-570 `04f9:2028`). Der QL-570 hat keinen Editor-Lite-Modus.
+- `lsusb` zeigt eine Zeile mit `04f9:` (beim QL-800 `04f9:209b`, beim QL-570 `04f9:2028`, beim QL-600 `04f9:20c0`). QL-570 und QL-600 haben keinen Editor-Lite-Modus.
+- **QL-600:** Er kann sich nach einer Weile ohne Druck selbst ausschalten (Auto Power Off). Dann fehlt er bei `lsusb`, und die App zeigt ihn als nicht verbunden, bis jemand die Ein-Taste drückt. Abstellen lässt sich das mit Brothers „Printer Setting Tool“ an einem PC, an dem der Drucker per USB hängt.
 - `curl -s http://127.0.0.1:8080/v1/health` zeigt beim Drucker `"reachable":true,"ready":true`. Sonst [Fehlersuche](#fehlersuche).
 
 **Probedruck** ohne App (druckt ein Etikett „Probedruck"):
@@ -259,7 +261,7 @@ Der Pi hat kein Internet; neue Dateien kommen über sein WLAN.
 | `[[printers]]` | Drucker in fester Reihenfolge; **der erste ist der Standarddrucker** | mindestens einer |
 | … `name` | Name im Druckdienst (Buchstaben, Ziffern, `-`, `_`, `.`) | Pflicht |
 | … `driver` | `brother_ql` oder `image` | Pflicht |
-| … `model` | Brother: `QL-800`, `QL-810W`, `QL-820NWB` (auch `QL-820NWBc`) und die übrigen der Bibliothek | – |
+| … `model` | Brother: `QL-800`, `QL-810W`, `QL-820NWB` (auch `QL-820NWBc`), `QL-570`, `QL-600` und die übrigen der Bibliothek | – |
 | … `address` | `usb://04f9`, `usb://04f9:209b`, `usb://04f9:209b/<Seriennummer>` oder `tcp://192.168.1.60:9100` | – |
 | … `media` | Vorgabe-Rolle für Vorlagen ohne Papier (die mitgelieferten). Seit 0.5.0 nennt jede Vorlage aus der Gestaltung ihr Papier, und der Druckdienst druckt genau dafür; `media` ist nur noch die Vorgabe | `62` |
 | … `directory` | nur `image`: wohin die PNG-Dateien kommen | Pflicht bei `image` |
@@ -273,8 +275,9 @@ Unbrauchbare Angaben zu einem Drucker (unbekanntes Modell, falsche Adresse, fehl
 | Läuft der Dienst? | `systemctl status stowly-print`; Meldungen: `journalctl -u stowly-print -e` (Tokens stehen nie darin) |
 | Antwortet er? | auf dem Pi `curl -s http://127.0.0.1:8080/v1/health`; vom Handy im WLAN des Pi `http://10.71.83.1:8080/v1/health` |
 | HTTPS? | von einem Laptop im WLAN des Pi: `curl --cacert stowly-ca.crt https://10.71.83.1:8443/v1/health`; Laufzeit: `sudo openssl x509 -in /etc/stowly-print/tls/pi.crt -noout -dates` |
-| Drucker meldet `offline` | nicht am USB gefunden: eingeschaltet? Editor-Lite-Modus aus? Kabel an der Daten-Buchse? `lsusb` |
+| Drucker meldet `offline` | nicht am USB gefunden: eingeschaltet (der QL-600 schaltet sich womöglich selbst aus)? Editor-Lite-Modus aus? Kabel an der Daten-Buchse? `lsusb`. Nach einem Druckertausch: Eine Adresse mit Produktnummer (`usb://04f9:2028`) passt nur auf das alte Modell; `usb://04f9` eintragen |
 | Drucker meldet `config` | Modell, Adresse oder Rolle passen nicht, oder die Brother-Bibliothek fehlt; Grund im Journal |
+| Anderer Drucker am Pi, etwa QL-600 statt QL-570 | neu koppeln: Das Koppeln erkennt das Modell am USB. Ohne neues Koppeln: `sudo nano /etc/stowly-print/stowly-print.toml`, bei `model` das Modell eintragen, dann `sudo systemctl restart stowly-print`; bei eingeschaltetem Schreibschutz vorher `overlay.sh off` und neu starten (Abschnitt 9). `curl -s http://127.0.0.1:8080/v1/health` zeigt danach das Modell |
 | `no_media`, `cover_open`, `media_mismatch` | Rolle leer, Deckel offen, andere Rolle eingelegt als das Etikett braucht (seit 0.5.0 mit Satz, etwa „Eingelegt: 62 mm endlos; das Etikett braucht 29 × 90 mm gestanzt.“; es geht nichts an den Drucker) |
 | App zeigt den Drucker als „blockiert" | Ursprung der App fehlt in `origins` |
 | App zeigt „nicht erreichbar", Browser aber geht | Zertifikat (Handy vertraut der Zertifizierungsstelle nicht, iPhone: volles Vertrauen fehlt, abgelaufen) oder Android ohne „Verbunden bleiben" |
@@ -359,6 +362,8 @@ Die Skripte sind gegen die Quellen geprüft (Paketlisten von Debian, Raspbian un
 | Q6 | Während eines Drucks das USB-Kabel ziehen | Auftrag endet `unknown` (`interrupted`); nach dem Wiedereinstecken druckt nichts nach |
 | Q7 | 20 Etiketten hintereinander (App: 20 Packungen einlagern) | alle in Reihenfolge, keines doppelt; `/v1/health` bleibt währenddessen erreichbar |
 | Q8 | Drucker aus und wieder ein, dann Probedruck | druckt ohne Neustart des Dienstes (sonst bitte melden) |
+| Q9 | QL-600 statt QL-570 anschließen und einschalten, `lsusb -d 04f9:`; dann neu koppeln, Probedruck aus der App | `04f9:20c0`; die Kopplung meldet „Am USB erkannt: Brother QL-600.“, das Testetikett kommt; die App zeigt „Gekoppelt: QL-600 am Pi …“; `/v1/health` zeigt `"model":"QL-600"` und `"ready":true`; der Probedruck endet „gedruckt“ |
+| Q10 | QL-600 über eine Stunde ohne Druck stehen lassen, dann `lsusb -d 04f9:` | steht er noch da, bleibt er an. Fehlt er, hat er sich selbst ausgeschaltet (Auto Power Off): `offline`, bis jemand die Ein-Taste drückt; bitte melden |
 
 ### R. Access Point und Handys
 

@@ -465,3 +465,12 @@ Automatisch geprüft: alle Suiten und der Image-Test in GitHub Actions. Bei jede
 - [ ] **97.** 0.7.0 bringt keine Migration, und das Image 0.6.1 liegt noch am NAS. Den Container von 0.7.0 anhalten und in DSM einen aus `xbitwinsdkx/stowly:0.6.1` anlegen, mit demselben Ordner und denselben Ports. Erwartet: Stowly 0.6.1 mit den Daten von eben.
 
 **Stand 04.12.2026:** nicht nötig, 0.7.0 läuft.
+
+## AA. Brother QL-600 am Pi
+
+Automatisch geprüft: Das Koppeln erkennt die Produktnummer 20c0 als QL-600 und trägt ihn statt des alten Modells ein. Ein Brother mit unbekannter Nummer behält das Modell, und der Hinweis sagt, wo man es ändert. Der Treiber schickt dem QL-600 den Datenstrom des QL-570 samt Umschaltung in den Rastermodus und liest seine Statusmeldung. Am Gerät ist der QL-600 noch nicht geprüft; seine Produktnummer und Statusmeldung stammen aus Brothers Unterlagen.
+
+- [ ] **98.** QL-600 an den Pi, einschalten, `lsusb -d 04f9:`: erwartet `04f9:20c0` (Q9). Fehlt die Zeile: Ein-Taste, Kabel, Buchse.
+- [ ] **99.** Mit der Version, die ihn erkennt, den Pi neu koppeln (Drucker → „Raspberry Pi koppeln“, „Vorhandenen Drucker übernehmen“; das sudo-Passwort tippt der Anwender). Erwartet: „Am USB erkannt: Brother QL-600.“, das Testetikett kommt, die App zeigt „Gekoppelt: QL-600 am Pi …“ (Q9).
+- [ ] **100.** Probedruck aus der App: endet „gedruckt“; die Karte nennt die Rolle (62 mm endlos).
+- [ ] **101.** Nach über einer Stunde ohne Druck noch einmal `lsusb -d 04f9:` (Q10). Fehlt er, hat er sich selbst ausgeschaltet; dann vor dem Drucken die Ein-Taste drücken oder die Abschaltung mit Brothers „Printer Setting Tool“ am PC abstellen.

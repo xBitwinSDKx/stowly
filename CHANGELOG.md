@@ -2,6 +2,15 @@
 
 Jede Version, die auf GitHub erscheint, steht hier. Der Abschnitt einer Version wird zum Text ihres Releases; die App zeigt ihn unter Einstellungen → Aktualisierung. Muss beim Umstieg etwas von Hand geschehen (Compose-Datei, Umgebungsvariablen, der Updater), steht es unter „Von Hand“.
 
+## 0.7.1
+
+Von Hand: Wer am Pi einen QL-600 oder einen anderen Brother-Drucker anschließt, koppelt den Pi danach neu (Drucker → „Raspberry Pi koppeln“, „Vorhandenen Drucker übernehmen“). Erst das bringt den neuen Druckdienst auf den Pi. Sonst nichts.
+
+Brother QL-600 am Raspberry Pi.
+
+- **QL-600:** Das Koppeln erkennt ihn am USB und trägt ihn als Modell ein. Bisher blieb das alte Modell stehen, und die Kopplung meldete nur eine unbekannte Produktnummer. Am Gerät ist der QL-600 noch nicht geprüft.
+- **Unbekannter Brother:** Der Hinweis beim Koppeln nennt jetzt, als welches Modell der Druckdienst ihn nimmt und wo man das ändert.
+
 ## 0.7.0
 
 Von Hand, je nachdem, wie Stowly läuft:
