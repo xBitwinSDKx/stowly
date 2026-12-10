@@ -12,7 +12,7 @@ import { App } from "@/app/App";
 import { renderApp } from "@/app/render.test-setup";
 import { resetSetupAutoOpen, SETUP_DONE_FLAG, SETUP_LATER_FLAG } from "@/app/setupAutoOpen";
 import { certificateWarningTitle, piCertificateWarning } from "@/features/printers/model";
-import { countdownText, pairedText, PAIRING_POLL_MS } from "@/features/printers/PairPi";
+import { countdownText, NO_PRINTER_TEXT, pairedText, PAIRING_POLL_MS } from "@/features/printers/PairPi";
 import { setupProgressText } from "@/features/settings/SetupSection";
 import { UPDATE_POLL_MS } from "@/features/settings/UpdateSection";
 import { createMockCore, LiveValue, MOCK_PASSWORD, MOCK_UPDATER_COMMAND, MockScanPage, PRINTER_IDS, type MockCore } from "@/mock";
@@ -628,6 +628,7 @@ describe("Drucker", () => {
     core.control.completePairing();
     await act(() => vi.advanceTimersByTimeAsync(PAIRING_POLL_MS));
     expect(await screen.findByText("Gekoppelt: QL-570 am Pi stowly-pi (192.168.1.20)")).toBeInTheDocument();
+    expect(screen.queryByText(NO_PRINTER_TEXT)).not.toBeInTheDocument();
     expect(await screen.findByText("Ist jetzt Standarddrucker.")).toBeInTheDocument();
     const printer = core.data.printers.get()?.find((candidate) => candidate.connection === "direct");
     expect(core.data.settings.get()?.default_printer_id).toBe(printer?.id);
@@ -654,6 +655,24 @@ describe("Drucker", () => {
     const verdict = await screen.findByText("Der Pi antwortet, der Drucker nicht.");
     expect(verdict.closest("[role=status]")).toHaveTextContent("Drucker einschalten.USB-Kabel an Drucker und Pi prüfen.Dann noch einmal „Verbindung prüfen“.");
     expect(screen.queryByText("Drucker bereit.")).not.toBeInTheDocument();
+  });
+
+  it("rät nach einer Kopplung ohne Drucker am USB, ihn einzuschalten und noch einmal zu koppeln", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const core = await openStep({ scenarios: ["setup-open", "empty"] }, "printer");
+    // Der Pi fand am USB keinen Drucker, etwa einen QL-600, der sich selbst ausgeschaltet hatte.
+    const pairing = core.printers.pairing.bind(core.printers);
+    vi.spyOn(core.printers, "pairing").mockImplementation(async (id) => {
+      const answer = await pairing(id);
+      return answer.pi ? { ...answer, pi: { ...answer.pi, model: null, printer_found: false } } : answer;
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Code erzeugen" }));
+    await screen.findByRole("group", { name: "Befehl für den Pi" });
+    core.control.completePairing();
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_POLL_MS));
+    expect(await screen.findByText("Gekoppelt: Drucker am Pi stowly-pi (192.168.1.20)")).toBeInTheDocument();
+    expect(screen.getByText(NO_PRINTER_TEXT)).toBeInTheDocument();
+    expect(NO_PRINTER_TEXT).toMatch(/einschalten und den Pi noch einmal koppeln/);
   });
 
   it("fragt nur bei sichtbarer Seite nach und gleich wieder, sobald sie sichtbar wird", async () => {

@@ -24,6 +24,7 @@ import tomllib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -806,6 +807,43 @@ def test_editor_lite_and_a_missing_printer_are_reported(paths, tmp_path):
     assert outcome.model == "QL-800" and outcome.notes == [pairing.EDITOR_LITE_HINT]
     nothing = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=tmp_path / "leer"), model="QL-700")
     assert (nothing.printer_found, nothing.model) == (False, "QL-700")
+    assert nothing.notes == [pairing.NO_PRINTER_HINT.format(model="QL-700")]
+    unknown = tmp_path / "sys-lite-neu"
+    usb_device(unknown, "1-1", "04f9", "20ee", "08")  # Editor Lite mit unbekannter Nummer: nur dieser Hinweis
+    assert run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=unknown)).notes == [
+        pairing.EDITOR_LITE_HINT
+    ]
+
+
+def test_a_first_pairing_without_a_printer_names_the_default_model(paths, tmp_path):
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=tmp_path / "leer"))
+    assert outcome.notes == [pairing.NO_PRINTER_HINT.format(model=pairing.DEFAULT_MODEL)]
+    assert load_config(paths.config).printers[0].model == pairing.DEFAULT_MODEL == "QL-800"
+
+
+def test_pairing_again_with_the_printer_off_keeps_the_model_and_says_so(paths, tmp_path):
+    run_pair(FakeStowly(), paths)
+    # Der neue Drucker hat sich selbst ausgeschaltet (Auto Power Off): Am USB hängt nichts.
+    again = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=tmp_path / "leer"))
+    assert (again.printer_found, again.model) == (False, None)
+    assert again.notes == [pairing.NO_PRINTER_HINT.format(model="QL-570")]
+    assert load_config(paths.config).printers[0].model == "QL-570"
+
+
+def test_without_a_brother_at_the_usb_in_the_configuration_there_is_no_hint(paths, tmp_path):
+    # Nur ein Bild-Treiber, oder der erste Brother hängt im Netz: Neu koppeln erkennt dafür nichts.
+    paths.config.parent.mkdir(parents=True)
+    keller, bild, netz = full_config(tmp_path).printers
+    for printers in ((bild,), (netz, keller)):
+        previous = dataclasses.replace(
+            full_config(tmp_path), token="mein-eigenes-token-0123456789", printers=printers
+        )
+        paths.config.write_text(dump_config(previous), encoding="utf-8")
+        again = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=tmp_path / "leer"))
+        assert (again.printer_found, again.notes) == (False, [])
+        assert [printer.model for printer in load_config(paths.config).printers] == [
+            printer.model for printer in printers
+        ]
 
 
 def test_a_swapped_printer_is_recognised_when_pairing_again(paths, tmp_path):
@@ -829,6 +867,33 @@ def test_an_unknown_brother_keeps_the_model_and_the_hint_says_how_to_change_it(p
     ]
     assert "QL-570" in again.notes[0] and str(paths.config) in again.notes[0]
     assert load_config(paths.config).printers[0].model == "QL-570"
+    # Mit --model gilt das Modell von Hand, und der Hinweis nennt genau das.
+    by_hand = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb), model="QL-700")
+    assert by_hand.notes == [
+        pairing.UNKNOWN_MODEL_HINT.format(product="20ff", model="QL-700", config=paths.config)
+    ]
+    assert load_config(paths.config).printers[0].model == "QL-700"
+
+
+def test_the_hints_name_the_model_of_the_first_brother_printer_if_it_is_at_the_usb():
+    image = PrinterConfig(name="bild", driver="image")
+    usb = PrinterConfig(name="keller", driver="brother_ql", model="QL-570", address="USB://04f9:2028")
+    network = PrinterConfig(
+        name="netz", driver="brother_ql", model="QL-820NWB", address="tcp://192.168.1.60:9100"
+    )
+    path = Path("stowly-print.toml")
+    assert pairing.usb_brother_model(SimpleNamespace(printers=[image])) is None
+    assert pairing.usb_brother_model(SimpleNamespace(printers=[image, usb, network])) == "QL-570"
+    # Das Koppeln passt den ersten Brother an und erkennt nur Drucker am USB: Hängt der im Netz, gilt keiner.
+    assert pairing.usb_brother_model(SimpleNamespace(printers=[network, usb])) is None
+    without_address = PrinterConfig(name="k", driver="brother_ql", model="QL-570")
+    assert pairing.usb_brother_model(SimpleNamespace(printers=[without_address])) is None
+    assert pairing.unknown_model_hint("20ff", SimpleNamespace(printers=[network]), path) == (
+        "Ein Brother mit unbekannter Produktnummer 20ff hängt am USB."
+    )
+    assert pairing.unknown_model_hint("20ff", SimpleNamespace(printers=[image, usb]), path) == (
+        pairing.UNKNOWN_MODEL_HINT.format(product="20ff", model="QL-570", config=path)
+    )
 
 
 def test_openssl_makes_a_p256_key_and_a_request(tmp_path):

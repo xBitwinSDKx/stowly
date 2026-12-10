@@ -4,12 +4,12 @@ Jede Version, die auf GitHub erscheint, steht hier. Der Abschnitt einer Version 
 
 ## 0.7.1
 
-Von Hand: Wer am Pi einen QL-600 oder einen anderen Brother-Drucker anschließt, koppelt den Pi danach neu (Drucker → „Raspberry Pi koppeln“, „Vorhandenen Drucker übernehmen“). Erst das bringt den neuen Druckdienst auf den Pi. Sonst nichts.
+Von Hand: Hängt am Pi ein QL-600 oder seit dem letzten Koppeln ein anderes Brother-Modell: erst Stowly auf 0.7.1 aktualisieren, dann den Drucker einschalten und den Pi neu koppeln (Drucker → „Raspberry Pi koppeln“, dann „Vorhandenen Drucker übernehmen“). Dabei holt der Pi den neuen Druckdienst vom laufenden Stowly. Sonst nichts. Wer von 0.6.x kommt, braucht zusätzlich die Schritte „Von Hand“ von 0.7.0 (Release 0.7.0 auf GitHub).
 
 Brother QL-600 am Raspberry Pi.
 
 - **QL-600:** Das Koppeln erkennt ihn am USB und trägt ihn als Modell ein. Bisher blieb das alte Modell stehen, und die Kopplung meldete nur eine unbekannte Produktnummer. Am Gerät ist der QL-600 noch nicht geprüft.
-- **Unbekannter Brother:** Der Hinweis beim Koppeln nennt jetzt, als welches Modell der Druckdienst ihn nimmt und wo man das ändert.
+- **Hinweise beim Koppeln:** Bei einem Brother mit unbekannter Produktnummer nennt der Pi das Modell, mit dem der Druckdienst druckt, und wo man es ändert. Hängt kein Drucker am USB, nennt er das eingetragene Modell, und die App rät, den Drucker einzuschalten und noch einmal zu koppeln.
 
 ## 0.7.0
 

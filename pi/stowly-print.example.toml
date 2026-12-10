@@ -33,7 +33,7 @@ key = "/etc/stowly-print/tls/pi.key"
 [[printers]]
 name = "keller"
 driver = "brother_ql"
-model = "QL-800"               # QL-800, QL-810W, QL-820NWB (auch QL-820NWBc)
+model = "QL-800"               # QL-800, QL-810W, QL-820NWB (auch QL-820NWBc), QL-570, QL-600 u. a.
 address = "usb://04f9"          # erster Brother am USB; genauer: usb://04f9:209b
 media = "62"                    # 62-mm-Endlosrolle
 

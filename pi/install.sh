@@ -74,8 +74,10 @@ Aufruf: sudo bash pi/install.sh [Angaben]
   --origin URL         Ursprung der App, die direkt drucken darf, z. B. https://stowly.home
                        (mehrfach möglich; von Hand nur beim ersten Lauf, danach in der
                        Konfiguration; mit --pair zusätzlich zu denen von Stowly)
-  --model NAME         Modell des Druckers (Vorgabe QL-800; auch QL-810W, QL-820NWB; mit --pair
-                       nur, wenn am USB keiner erkannt wird)
+  --model NAME         Modell des Druckers (Vorgabe QL-800; auch QL-810W, QL-820NWB, QL-570,
+                       QL-600 und die übrigen der Brother-Bibliothek; ohne --pair nur beim
+                       ersten Lauf, danach in der Konfiguration; mit --pair nur, wenn am USB
+                       keiner erkannt wird)
   --address ADRESSE    Adresse des Druckers (Vorgabe usb://04f9 = erster Brother am USB;
                        genauer usb://04f9:209b, im Netz tcp://192.168.1.60:9100)
   --cert DATEI         Zertifikat für HTTPS (aus pi/make-cert.sh), zusammen mit --key

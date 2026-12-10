@@ -26,6 +26,9 @@ export function pairedText(pi: PiInfo): string {
   return `Gekoppelt: ${pi.model ?? "Drucker"} am Pi ${pi.hostname}${address ? ` (${address})` : ""}`;
 }
 
+/** Fand der Pi beim Koppeln keinen Drucker am USB (etwa einen QL-600, der sich selbst ausgeschaltet hatte), gilt das alte Modell weiter. */
+export const NO_PRINTER_TEXT = "Am Pi hing beim Koppeln kein Etikettendrucker am USB. Soll dort einer hängen: ihn anschließen, einschalten und den Pi noch einmal koppeln (Drucker → „Raspberry Pi koppeln“); nur dabei erkennt der Pi das Modell.";
+
 type ProbeState = { status: "busy" } | { status: "done"; probe: PrinterProbe } | { status: "failed"; message: string };
 
 export interface PairPiProps {
@@ -197,7 +200,7 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
           <>
             <Notice tone="success" role="status" icon={<CircleCheckIcon />} title={pairing.pi ? pairedText(pairing.pi) : "Gekoppelt"}>
               {madeDefault ? <p>Ist jetzt Standarddrucker.</p> : null}
-              {pairing.pi && !pairing.pi.printer_found ? <p>Am Pi hing beim Koppeln kein Etikettendrucker: ihn per USB anschließen und einschalten.</p> : null}
+              {pairing.pi && !pairing.pi.printer_found ? <p>{NO_PRINTER_TEXT}</p> : null}
             </Notice>
             {!printer ? (
               <p className={styles.pairWaiting} role="status">
