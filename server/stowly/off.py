@@ -454,10 +454,10 @@ def settle(
         values: dict[str, Any] = {}
         for index, row in enumerate(found):
             filled: list[str] = []
-            for field in ("name", "brand", "quantity"):
-                if product[field] == "" and field not in values and row[field]:
-                    values[field] = row[field]
-                    filled.append(field)
+            for column in ("name", "brand", "quantity"):
+                if product[column] == "" and column not in values and row[column]:
+                    values[column] = row[column]
+                    filled.append(column)
             if product["image"] is None and "image" not in values:
                 stored = (fresh_images or {}).get(row["image_url"]) or _stored_image(con, row["image_url"])
                 if stored is not None:
