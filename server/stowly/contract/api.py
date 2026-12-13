@@ -1393,14 +1393,22 @@ class LabelLayout(Model):
         max_length=len(LabelFieldName),
         description=(
             "Die gedruckten Felder von oben nach unten, jedes höchstens einmal; was fehlt, ist aus. "
-            "Stehen id und stored direkt nacheinander, teilen sie sich die unterste Zeile."
+            "Stehen id und stored direkt nacheinander, teilen sie sich eine Zeile; bei qr.side = stacked "
+            "nur auf derselben Seite des QR-Codes und nur, wenn das Datum in seiner kleinsten Schrift neben "
+            "die ID passt, sonst stehen sie untereinander."
         ),
     )
     date: LabelDateStyle
     text: str = Field(
         max_length=LIMITS["label_text"], description="Eigener Text für das Feld text; darf leer sein."
     )
-    divider: bool = Field(description="Trennlinie über der untersten Zeile.")
+    divider: bool = Field(
+        description=(
+            "Trennlinie über der untersten Zeile. Bei qr.side = stacked über der untersten Zeile der Felder "
+            "unter dem QR-Code (ohne solche: der Felder darüber), nur wenn dort mindestens zwei Zeilen "
+            "stehen; nie direkt am QR-Code."
+        )
+    )
     turned: bool = Field(
         default=False,
         description=(

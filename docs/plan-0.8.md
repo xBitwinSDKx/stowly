@@ -235,7 +235,7 @@ Diese Punkte waren offen. Mit der Freigabe am 13.12.2026 gilt jeweils die Empfeh
 - **Einstellung:** im Dialog, nur im eigenen WLAN: „Reichweite: normal | mittel | gering“.
   - Der Helfer setzt dafür `iw dev wlan0 set txpower` auf `auto`, `fixed 1200` oder `fixed 600`, also auto, 12 oder 6 dBm. Die endgültigen Werte kommen aus der Messung.
   - Mehr als „normal“ gibt es nie. Bei brcmfmac schaltet ein fester hoher Wert womöglich die gesetzlichen Grenzen ab.
-  - Die Stufe steht in derselben Datei wie der Modus. Ein Drop-in für hostapd setzt sie nach jedem Start neu, denn der Treiber merkt sie sich nicht.
+  - Die Stufe steht in derselben Datei wie der Modus. Die eigene Unit `stowly-hostapd.service` setzt sie per `ExecStartPost` nach jedem Start neu, denn der Treiber merkt sie sich nicht. (Umgesetzt mit eigenen Units statt eines Drop-ins für `hostapd.service` von Debian: Debian maskiert hostapd, und sein dnsmasq ist ein DNS-Dienst.)
 - **Messung vor v0.8.0** am Pi Zero W, mit `iw dev wlan0 info` und der Signalstärke am Handy, je Stufe am selben Ort. Wirken die Stufen nicht, fällt die Auswahl vor dem Release wieder heraus.
 - **Abschnitt „Reichweite“ in `pi/README.md`:**
   - Mehr Reichweite geht per Software nicht, die Vorgabe ist schon die erlaubte Höchstleistung (100 mW bei 2,4 GHz).

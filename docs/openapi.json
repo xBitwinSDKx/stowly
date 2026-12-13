@@ -3524,11 +3524,11 @@
             "$ref": "#/components/schemas/LabelDateStyle"
           },
           "divider": {
-            "description": "Trennlinie über der untersten Zeile.",
+            "description": "Trennlinie über der untersten Zeile. Bei qr.side = stacked über der untersten Zeile der Felder unter dem QR-Code (ohne solche: der Felder darüber), nur wenn dort mindestens zwei Zeilen stehen; nie direkt am QR-Code.",
             "type": "boolean"
           },
           "fields": {
-            "description": "Die gedruckten Felder von oben nach unten, jedes höchstens einmal; was fehlt, ist aus. Stehen id und stored direkt nacheinander, teilen sie sich die unterste Zeile.",
+            "description": "Die gedruckten Felder von oben nach unten, jedes höchstens einmal; was fehlt, ist aus. Stehen id und stored direkt nacheinander, teilen sie sich eine Zeile; bei qr.side = stacked nur auf derselben Seite des QR-Codes und nur, wenn das Datum in seiner kleinsten Schrift neben die ID passt, sonst stehen sie untereinander.",
             "items": {
               "$ref": "#/components/schemas/LabelField"
             },
@@ -7753,7 +7753,7 @@
     },
     "/api/cook/ideas": {
       "post": {
-        "description": "Startet einen Auftrag (202), ``Cache-Control: no-store``.\n\nReihenfolge der Prüfungen: 422 bei falscher Eingabe; 503 ``not_configured`` ohne wirksamen Schlüssel\n(``details.reason``: ``missing`` oder ``lost``); 409 ``conflict``, wenn kein Produkt mit Namen im Bestand\nist; 429 ``rate_limited`` mit ``details.reason`` ``busy`` (schon ein Auftrag am Server), ``too_soon``\n(dieses Gerät vor weniger als ``AI_DEVICE_GAP_S``) oder ``daily_limit`` (``AI_DAILY_MAX`` erreicht),\njeweils mit ``retry_after_s``. Erst dann zählt die Anfrage für heute.",
+        "description": "Startet einen Auftrag (202), ``Cache-Control: no-store``.\n\nReihenfolge der Prüfungen: 422 bei falscher Eingabe; 503 ``not_configured`` mit ``details.reason``\n``disabled``, wenn die KI in den Einstellungen aus ist (seit 0.8.0), sonst ohne wirksamen Schlüssel\n(``details.reason``: ``missing`` oder ``lost``); 409 ``conflict``, wenn kein Produkt mit Namen im Bestand\nist; 429 ``rate_limited`` mit ``details.reason`` ``busy`` (schon ein Auftrag am Server), ``too_soon``\n(dieses Gerät vor weniger als ``AI_DEVICE_GAP_S``) oder ``daily_limit`` (``AI_DAILY_MAX`` erreicht),\njeweils mit ``retry_after_s``. Erst dann zählt die Anfrage für heute.",
         "operationId": "start_cook_ideas",
         "requestBody": {
           "content": {
@@ -9068,7 +9068,7 @@
     },
     "/api/server-config/ai/check": {
       "post": {
-        "description": "Prüft Schlüssel und Modell bei Anthropic (``GET /v1/models/{id}``; kostet keine Tokens).\n\nOhne Felder die wirksamen Werte. 422 bei einem Schlüssel in falscher Form; 429 ``rate_limited``, wenn\nschon eine Prüfung läuft oder die letzte weniger als 3 s her ist; 503 ``not_configured`` ohne Schlüssel.",
+        "description": "Prüft Schlüssel und Modell bei Anthropic (``GET /v1/models/{id}``; kostet keine Tokens).\n\nOhne Felder die wirksamen Werte. 422 bei einem Schlüssel in falscher Form. Seit 0.8.0 danach vor allem\nanderen 503 ``not_configured`` mit ``details.reason`` ``disabled``, wenn die KI in den Einstellungen aus\nist (``ai_enabled`` oder ``cook_enabled``), auch mit einem Schlüssel in der Anfrage; dann geht nichts an\nAnthropic. 429 ``rate_limited``, wenn schon eine Prüfung läuft oder die letzte weniger als 3 s her ist;\n503 ``not_configured`` ohne Schlüssel.",
         "operationId": "check_ai",
         "requestBody": {
           "content": {

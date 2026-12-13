@@ -39,7 +39,8 @@ def start_cook_ideas(
 ) -> CookJob:
     """Startet einen Auftrag (202), ``Cache-Control: no-store``.
 
-    Reihenfolge der Prüfungen: 422 bei falscher Eingabe; 503 ``not_configured`` ohne wirksamen Schlüssel
+    Reihenfolge der Prüfungen: 422 bei falscher Eingabe; 503 ``not_configured`` mit ``details.reason``
+    ``disabled``, wenn die KI in den Einstellungen aus ist (seit 0.8.0), sonst ohne wirksamen Schlüssel
     (``details.reason``: ``missing`` oder ``lost``); 409 ``conflict``, wenn kein Produkt mit Namen im Bestand
     ist; 429 ``rate_limited`` mit ``details.reason`` ``busy`` (schon ein Auftrag am Server), ``too_soon``
     (dieses Gerät vor weniger als ``AI_DEVICE_GAP_S``) oder ``daily_limit`` (``AI_DAILY_MAX`` erreicht),

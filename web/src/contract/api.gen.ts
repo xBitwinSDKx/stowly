@@ -1220,12 +1220,12 @@ export interface LabelLayout {
   /** Länge des Etiketts auf einer Endlosrolle; null bei gestanzten Etiketten. */
   length_mm: number | null;
   qr: LabelQr;
-  /** Die gedruckten Felder von oben nach unten, jedes höchstens einmal; was fehlt, ist aus. Stehen id und stored direkt nacheinander, teilen sie sich die unterste Zeile. */
+  /** Die gedruckten Felder von oben nach unten, jedes höchstens einmal; was fehlt, ist aus. Stehen id und stored direkt nacheinander, teilen sie sich eine Zeile; bei qr.side = stacked nur auf derselben Seite des QR-Codes und nur, wenn das Datum in seiner kleinsten Schrift neben die ID passt, sonst stehen sie untereinander. */
   fields: LabelField[];
   date: LabelDateStyle;
   /** Eigener Text für das Feld text; darf leer sein. */
   text: string;
-  /** Trennlinie über der untersten Zeile. */
+  /** Trennlinie über der untersten Zeile. Bei qr.side = stacked über der untersten Zeile der Felder unter dem QR-Code (ohne solche: der Felder darüber), nur wenn dort mindestens zwei Zeilen stehen; nie direkt am QR-Code. */
   divider: boolean;
   /** Seit 0.8.0: um 90° gedreht gegenüber der Lage, die das Papier vorgibt (ohne turned läuft die Schrift längs der längeren Seite). Meist ergibt das ein Hochformat, etwa 25,9 × 50 mm auf der 29-mm-Rolle bei 50 mm Länge. Die Vorlage hat dann immer Format 3 (docs/etiketten.md, 3.4); drucken kann sie nur ein Druckdienst, der 3 in template_schemas meldet. */
   turned?: boolean;

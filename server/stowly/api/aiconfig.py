@@ -66,14 +66,15 @@ async def check_ai(
 ) -> AiCheck:
     """Prüft Schlüssel und Modell bei Anthropic (``GET /v1/models/{id}``; kostet keine Tokens).
 
-    Ohne Felder die wirksamen Werte. 422 bei einem Schlüssel in falscher Form; 429 ``rate_limited``, wenn
-    schon eine Prüfung läuft oder die letzte weniger als 3 s her ist; 503 ``not_configured`` ohne Schlüssel.
+    Ohne Felder die wirksamen Werte. 422 bei einem Schlüssel in falscher Form. Seit 0.8.0 danach vor allem
+    anderen 503 ``not_configured`` mit ``details.reason`` ``disabled``, wenn die KI in den Einstellungen aus
+    ist (``ai_enabled`` oder ``cook_enabled``), auch mit einem Schlüssel in der Anfrage; dann geht nichts an
+    Anthropic. 429 ``rate_limited``, wenn schon eine Prüfung läuft oder die letzte weniger als 3 s her ist;
+    503 ``not_configured`` ohne Schlüssel.
     """
     settings = get_settings(request)
     current = await run_in_threadpool(aiconfig.effective, settings, con, _store(request))
-    # Seit 0.8.0 vor allem anderen, auch vor einem Schlüssel aus der Anfrage: Ist die KI in den Einstellungen
-    # aus, 503 not_configured mit details.reason disabled, und nichts geht an Anthropic. (Der Docstring oben
-    # ist Vertrag, docs/openapi.json; dort fehlt der Fall noch.)
+    # Seit 0.8.0 vor allem anderen, auch vor einem Schlüssel aus der Anfrage (siehe oben).
     aiconfig.refuse_when_off(current)
     key, model = aiconfig.check_target(current, body)
     client: Claude | None = getattr(request.app.state, "claude", None)
