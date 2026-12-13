@@ -17,13 +17,15 @@ Stufen (jede ist eine Funktion in ``STAGES``):
        und seine Probe), und mit den Zeilen der alten Vorlage .env.example; das Log nennt die Reste
     4  Verweigerter Start: Namen der Abbruch-Liste enden mit Exit-Code 2, ohne ihren Wert zu nennen, eine
        Installation ohne Web-App mit 3
-    5  Dein Weg, mit echten Teilen: ein Container wie aus DSM mit dem veröffentlichten 0.6.1, der Updater
-       aus dem Image 0.5.1 und ein Update auf den Kandidaten aus einer Registry im Lauf; danach der Updater
-       aus dem Befehl der App (sh und bash), ein zweites Update durch ihn und der Weg zurück auf 0.6.1
+    5  Dein Weg, mit echten Teilen: ein Container wie aus DSM mit der veröffentlichten Version, die beim
+       Anwender läuft (RUNNING_VERSION), der Updater aus dem Image 0.5.1 und ein Update auf den Kandidaten
+       aus einer Registry im Lauf; danach der Updater aus dem Befehl der App (sh und bash), ein zweites
+       Update durch ihn und der Weg zurück auf die Version von vorher
     6  Compose-Ziel: Der Updater neben einem Container aus Docker Compose läuft, meldet sich aber nicht
        bereit
     7  Gegenproben: zwei Updates, die scheitern müssen (ein Server nur an 127.0.0.1, ein Rest der
-       Abbruch-Liste am Container); 0.6.1 läuft danach wieder
+       Abbruch-Liste am Container), beide vom veröffentlichten 0.6.1 aus, das mit diesem Rest noch startet;
+       0.6.1 läuft danach wieder
 
 Der Befehl der App für den Updater ruft Docker unter /usr/local/bin/docker auf, wie auf dem NAS; dort muss
 es auch auf diesem Rechner liegen (im Workflow ein Link).
@@ -31,8 +33,8 @@ es auch auf diesem Rechner liegen (im Workflow ein Link).
 Was das Skript anlegt, löscht es am Ende wieder, auch nach einem Fehler: Container, ein Volume, ein Netz,
 Image-Namen, die Images, die es selbst gebaut hat, und seine Ordner. Es fasst nie etwas an, das es nicht
 selbst angelegt hat: Gibt es beim Start schon etwas unter einem seiner Namen oder auf einem seiner Ports,
-bricht es ab, ohne etwas zu löschen. Geladene Images (registry:2 und die beiden veröffentlichten von Stowly)
-bleiben liegen. Außerhalb von GitHub Actions läuft es nur mit ``--local``.
+bricht es ab, ohne etwas zu löschen. Geladene Images (registry:2 und die veröffentlichten von Stowly) bleiben
+liegen. Außerhalb von GitHub Actions läuft es nur mit ``--local``.
 
 Ausgabe: ein lesbares Log, dazu in GitHub Actions Annotationen, die GitHub auch ohne Anmeldung herausgibt:
 je gescheiterter Prüfung ein Fehler mit Erwartung, Befund und Diagnose, am Ende ein Hinweis mit den
@@ -78,11 +80,22 @@ TITLE = "Image-Test"
 # von Docker Hub lädt der Lauf darunter nie etwas.
 HUB = "xbitwinsdkx/stowly"
 PUBLISHED_IMAGE = f"{HUB}:latest"
-# Von hier kommen die veröffentlichten Images für Stufe 5. Der Lauf fragt ohne Anmeldung; gibt ghcr.io
-# eines so nicht heraus, kommt dasselbe von Docker Hub (ein Bau, zwei Orte: release.yml).
+# Von hier kommen die veröffentlichten Images für die Stufen 5 und 7. Der Lauf fragt ohne Anmeldung; gibt
+# ghcr.io eines so nicht heraus, kommt dasselbe von Docker Hub (ein Bau, zwei Orte: release.yml).
 RELEASED = "ghcr.io/xbitwinsdkx/stowly"
-OLD_VERSION = "0.6.1"  # läuft beim Anwender
-UPDATER_VERSION = "0.5.1"  # aus diesem Image stammt sein Updater
+# Läuft beim Anwender: Von hier startet Stufe 5, und dahin geht sie zurück. Nachziehen:
+# (a) erst, wenn das Release durch ist und der NAS die Version fährt, nie im Commit, der __version__ anhebt:
+#     Stufe 5 im Release lädt RUNNING_VERSION, bevor das neue Image auf ghcr.io liegt;
+# (b) mit ihr in server/tests/test_image_smoke.py ``Bench.remote`` bzw. ``released_image`` (mit
+#     git show vX.Y.Z:Dockerfile vergleichen) und die Erwartungen mit der Nummer (rote Tests zeigen sie);
+# (c) liegt zwischen OLD_VERSION und RUNNING_VERSION eine Migration oder eine andere Ablage der Daten, braucht
+#     Stufe 5 zusätzlich den Weg von OLD_VERSION. Heute haben beide Wege dieselben Eingaben (keine Migration
+#     seit 0006, derselbe Klon-Rumpf).
+RUNNING_VERSION = "0.7.1"
+# Die letzte Version mit der alten Umgebung: ENV im Image, die alte Probe, und die Werte der Abbruch-Liste
+# galten noch. Von ihr kommen die Reste (Stufen 1 und 3), und von hier startet Stufe 7.
+OLD_VERSION = "0.6.1"
+UPDATER_VERSION = "0.5.1"  # aus diesem Image stammt der Updater beim Anwender
 NEW_VERSION = "99.0.0"  # ausgedacht: Unter dieser Nummer liegt der Kandidat in der Registry des Laufs.
 NEXT_VERSION = "99.1.0"  # Stufe 5: noch einmal der Kandidat, für das zweite Update durch den neuen Updater
 DERIVED_VERSION = "99.2.0"  # Stufe 7: das abgeleitete Image, dessen Server nur an 127.0.0.1 lauscht
@@ -914,7 +927,8 @@ class Site:
 
     @property
     def repository(self) -> str:
-        """Unter diesem Namen liegen 0.6.1 und der Kandidat in der Registry des Laufs."""
+        """Unter diesem Namen liegen die veröffentlichte Version, von der ein Update ausgeht (Stufe 5
+        ``RUNNING_VERSION``, Stufe 7 ``OLD_VERSION``), und der Kandidat in der Registry des Laufs."""
         return f"{self.registry}/stowly"
 
     @property
@@ -1168,7 +1182,7 @@ def occupied(run: Run) -> list[str]:
     found += [f"Netz {name}" for name in sorted(run.networks() & {NETWORK})]
     names = {
         f"{site.repository}:{version}"
-        for version in (OLD_VERSION, NEW_VERSION, NEXT_VERSION, DERIVED_VERSION)
+        for version in (RUNNING_VERSION, OLD_VERSION, NEW_VERSION, NEXT_VERSION, DERIVED_VERSION)
     }
     if familiar(run.image) != PUBLISHED_IMAGE:
         names.add(PUBLISHED_IMAGE)
@@ -2376,7 +2390,8 @@ def numbers(version: str) -> tuple[int, ...]:
 
 def dsm_env(image: Mapping[str, Any]) -> list[str]:
     """Die Umgebung eines Containers, wie DSM sie aus seinem Profil zurückschreibt: jede Variable des Images
-    ausdrücklich gesetzt, mit dem einen Rest aus dem Container von 0.4.0."""
+    ausdrücklich gesetzt, mit dem einen Rest aus dem Container von 0.4.0. Setzt das Image diese Variable
+    nicht selbst (seit 0.7.0 nur noch die des Basis-Images), kommt der Rest dazu."""
     leftover = f"{LEFTOVER_NAME}={LEFTOVER_VALUE}"
     entries = [str(entry) for entry in dig(image, "Config", "Env") or []]
     if not any(entry.startswith(f"{LEFTOVER_NAME}=") for entry in entries):
@@ -2776,22 +2791,24 @@ def into_registry(run: Run, source: str, target: str) -> Done:
 
 @dataclass(frozen=True)
 class Released:
-    """Die veröffentlichten Images, lokal geladen: 0.6.1 und 0.5.1, aus dem der Updater beim Anwender stammt;
-    je die Beschreibung (``inspect``) und der Name, unter dem es lokal liegt."""
+    """Die veröffentlichten Images, lokal geladen: ``version``, von der das Update ausgeht (Stufe 5
+    ``RUNNING_VERSION``, Stufe 7 ``OLD_VERSION``), und 0.5.1, aus dem der Updater beim Anwender stammt; je die
+    Beschreibung (``inspect``) und der Name, unter dem es lokal liegt."""
 
+    version: str
     old: dict[str, Any]
     old_name: str
     updater: dict[str, Any]
     updater_name: str
 
 
-def load_released(run: Run, s: StageReport) -> Released | None:
-    """Lädt 0.6.1 und 0.5.1 (``pull_released``); ``None``, wenn eines von keiner Seite kam."""
-    old_name, old, old_trouble = pull_released(run, OLD_VERSION)
+def load_released(run: Run, s: StageReport, version: str) -> Released | None:
+    """Lädt ``version`` und 0.5.1 (``pull_released``); ``None``, wenn eines von keiner Seite kam."""
+    old_name, old, old_trouble = pull_released(run, version)
     updater_name, updater, updater_trouble = pull_released(run, UPDATER_VERSION)
     trouble = "; ".join([*old_trouble, *updater_trouble])
     if not s.expect(
-        f"veröffentlichte Images {OLD_VERSION} und {UPDATER_VERSION} geladen",
+        f"veröffentlichte Images {version} und {UPDATER_VERSION} geladen",
         old is not None and updater is not None,
         expected=f"docker pull endet mit 0 (von {RELEASED}, sonst von Docker Hub), beide Images liegen lokal",
         got=trouble,
@@ -2805,7 +2822,7 @@ def load_released(run: Run, s: StageReport) -> Released | None:
             f"{RELEASED} gab ein veröffentlichtes Image nicht heraus (der Lauf fragt ohne Anmeldung); "
             f"dasselbe kam von Docker Hub ({HUB}). {trouble}",
         )
-    return Released(old, old_name, updater, updater_name)
+    return Released(version, old, old_name, updater, updater_name)
 
 
 def image_user(image: Mapping[str, Any]) -> list[str]:
@@ -2817,30 +2834,32 @@ def image_user(image: Mapping[str, Any]) -> list[str]:
 def stage_update(run: Run, s: StageReport) -> None:
     """Stufe 5: der Weg des Anwenders, mit echten Teilen.
 
-    Ein Container wie aus DSM (veröffentlichtes 0.6.1, die Umgebung des Images ausdrücklich gesetzt, ein
-    Ordner des Rechners als /data), eingerichtet über die Schnittstelle, daneben der Updater aus dem Image
-    0.5.1, angelegt mit dem Befehl der App. Das Update holt den Kandidaten als 99.0.0 aus einer Registry im
-    Lauf. Danach muss alles Eingerichtete weiter gelten.
+    Ein Container wie aus DSM (die veröffentlichte Version, die beim Anwender läuft: ``RUNNING_VERSION``, die
+    Umgebung des Images ausdrücklich gesetzt, ein Ordner des Rechners als /data), eingerichtet über die
+    Schnittstelle, daneben der Updater aus dem Image 0.5.1, angelegt mit dem alten Befehl der App (fester
+    Image-Name). Das Update holt den Kandidaten als 99.0.0 aus einer Registry im Lauf. Danach muss alles
+    Eingerichtete weiter gelten.
 
     Dann der nächste Schritt des Anwenders: Den Befehl, den die App jetzt für den Updater zeigt, kopiert er in
     eine Shell (``updater_from_app``, mit sh und mit bash), und der neue Updater bringt ein zweites Update
-    (``second_update``). Zuletzt der Weg zurück von Hand auf 0.6.1 (``way_back``), immer wenn das erste Update
-    gelang: Das zweite braucht den Updater aus der App, der Weg zurück nur den Datenordner.
+    (``second_update``). Zuletzt der Weg zurück von Hand auf ``RUNNING_VERSION`` (``way_back``), immer wenn
+    das erste Update gelang: Das zweite braucht den Updater aus der App, der Weg zurück nur den Datenordner.
     """
     site = run.site
-    old_reference, new_reference = f"{site.repository}:{OLD_VERSION}", f"{site.repository}:{NEW_VERSION}"
+    old_version = RUNNING_VERSION
+    old_reference, new_reference = f"{site.repository}:{old_version}", f"{site.repository}:{NEW_VERSION}"
 
     if not start_registry(run, s):
         return
-    released = load_released(run, s)
+    released = load_released(run, s, old_version)
     if released is None:
         return
 
     seen = version_for_updater(released.old, old_reference)
     if not s.expect(
-        f"der Updater liest {OLD_VERSION} als laufende Version",
-        seen == OLD_VERSION and numbers(NEW_VERSION) > numbers(OLD_VERSION),
-        expected=f"Label {VERSION_LABEL} oder Tag nennen {OLD_VERSION}; {NEW_VERSION} ist neuer",
+        f"der Updater liest {old_version} als laufende Version",
+        seen == old_version and numbers(NEW_VERSION) > numbers(old_version),
+        expected=f"Label {VERSION_LABEL} oder Tag nennen {old_version}; {NEW_VERSION} ist neuer",
         got=f"Label {dig(released.old, 'Config', 'Labels', VERSION_LABEL)!r}, also {seen}",
     ):
         return
@@ -2853,9 +2872,9 @@ def stage_update(run: Run, s: StageReport) -> None:
     listed = run.http("GET", f"http://{site.registry}/v2/stowly/tags/list")
     tags = dig(listed.json(), "tags") or []
     if not s.expect(
-        f"{OLD_VERSION} und Kandidat (als {NEW_VERSION}) in der Registry",
-        local_only and {OLD_VERSION, NEW_VERSION} <= set(tags),
-        expected=f"docker tag und push enden mit 0, die Registry nennt {OLD_VERSION} und {NEW_VERSION}, und "
+        f"{old_version} und Kandidat (als {NEW_VERSION}) in der Registry",
+        local_only and {old_version, NEW_VERSION} <= set(tags),
+        expected=f"docker tag und push enden mit 0, die Registry nennt {old_version} und {NEW_VERSION}, und "
         "der Name des Kandidaten in der Registry fällt lokal wieder weg",
         got=run.text("\n".join(done.text for done in (pushed_old, pushed_new) if not done.ok), 4)
         or f"Die Registry nennt {tags} ({describe(listed)}); lokal "
@@ -2868,13 +2887,13 @@ def stage_update(run: Run, s: StageReport) -> None:
     old_id = start_like_dsm(run, s, "", released, data)
     if old_id is None:
         return
-    health = check_health(run, s, f"{OLD_VERSION}: /api/health über {site.http_port}")
+    health = check_health(run, s, f"{old_version}: /api/health über {site.http_port}")
     if health is None:
         return
     s.expect(
-        f"{OLD_VERSION} meldet sich, noch ohne Passwort",
-        health.get("version") == OLD_VERSION and health.get("configured") is False,
-        expected=f'"version": "{OLD_VERSION}" und "configured": false',
+        f"{old_version} meldet sich, noch ohne Passwort",
+        health.get("version") == old_version and health.get("configured") is False,
+        expected=f'"version": "{old_version}" und "configured": false',
         got=f"version {health.get('version')!r}, configured {health.get('configured')!r}",
     )
 
@@ -2884,7 +2903,7 @@ def stage_update(run: Run, s: StageReport) -> None:
     if installed is None:
         return
 
-    # Der Updater aus dem Image 0.5.1, mit dem Befehl der App.
+    # Der Updater aus dem Image 0.5.1, mit dem alten Befehl der App (fester Image-Name).
     if not start_updater(run, s, "", old_id, released, data):
         return
     updater_ready(run, s, "App zeigt „Updater bereit“", installed.token, UPDATER_VERSION)
@@ -2893,7 +2912,7 @@ def stage_update(run: Run, s: StageReport) -> None:
     if not request_update(run, s, "", user, NEW_VERSION):
         return
     if not expect_update(
-        run, s, data, "Update endet mit done", outcome="done", version=NEW_VERSION, before=OLD_VERSION
+        run, s, data, "Update endet mit done", outcome="done", version=NEW_VERSION, before=old_version
     ):
         return
     if after_update(run, s, installed, data, old_id):
@@ -2906,13 +2925,16 @@ def stage_update(run: Run, s: StageReport) -> None:
 def start_like_dsm(
     run: Run, s: StageReport, label: str, released: Released, data: Path, extra_env: Sequence[str] = ()
 ) -> str | None:
-    """Der Container wie aus DSM (``dsm_run_args``) mit 0.6.1 aus der Registry des Laufs: Von dort holt der
-    Updater auch die neue Version. Liefert seine ganze ID, wie die App sie in den Befehl für den Updater
-    schreibt; ``None``, wenn er nicht mit 0.6.1 läuft und healthy wird."""
+    """Der Container wie aus DSM (``dsm_run_args``) mit der veröffentlichten Version ``released.version`` aus
+    der Registry des Laufs: Von dort holt der Updater auch die neue Version. Liefert seine ganze ID, wie die
+    App sie in den Befehl für den Updater schreibt; ``None``, wenn er nicht mit dieser Version läuft und
+    healthy wird."""
     site = run.site
-    reference = f"{site.repository}:{OLD_VERSION}"
+    version = released.version
+    reference = f"{site.repository}:{version}"
     run.owned.add(run.owned.containers, SERVER, PREVIOUS)
-    count = len(dsm_env(released.old))
+    # Nur die Variablen des Images; den Rest nennt das Log getrennt (ab 0.7.0 setzt das Image ihn nicht).
+    count = len(dig(released.old, "Config", "Env") or [])
     started = run.docker(
         *dsm_run_args(released.old, reference, data, site, extra_env),
         show=f"run --detach --name {SERVER} --hostname {SERVER} --tty --interactive --network bridge "
@@ -2922,7 +2944,7 @@ def start_like_dsm(
     # Die ganze ID, wie die App sie in den Befehl für den Updater schreibt.
     old_id = str(dig(run.container(SERVER), "Id") or "") if started.ok else ""
     if not s.expect(
-        f"{label}Container wie aus DSM angelegt ({OLD_VERSION})",
+        f"{label}Container wie aus DSM angelegt ({version})",
         _CONTAINER_ID.fullmatch(old_id),
         expected=f"docker run endet mit 0, und es gibt den Container {SERVER}",
         got=f"Exit-Code {started.code}: {run.text(started.text, 3)}",
@@ -2933,12 +2955,12 @@ def start_like_dsm(
     if not runs_image(
         run,
         s,
-        f"{label}es läuft das veröffentlichte {OLD_VERSION} (Image-ID)",
+        f"{label}es läuft das veröffentlichte {version} (Image-ID)",
         released.old,
         released.old_name,
     ):
         return None
-    if not expect_healthy(run, s, f"{label}{OLD_VERSION} ist healthy"):
+    if not expect_healthy(run, s, f"{label}{version} ist healthy"):
         return None
     return old_id
 
@@ -2946,8 +2968,8 @@ def start_like_dsm(
 def start_updater(
     run: Run, s: StageReport, label: str, server_id: str, released: Released, data: Path
 ) -> bool:
-    """Legt den Updater aus dem Image 0.5.1 an, mit dem Befehl, den die App von 0.6.1 zeigt, und wartet, bis
-    er sich gemeldet hat (``update/updater``)."""
+    """Legt den Updater aus dem Image 0.5.1 an, mit dem Befehl, den die App bis 0.6.1 zeigte (so legte der
+    Anwender ihn an), und wartet, bis er sich gemeldet hat (``update/updater``)."""
     # Die App nennt das Image mit STOWLY_IMAGE_REF und STOWLY_IMAGE_TAG des Images, also unter seinem Namen
     # auf Docker Hub. Das von ghcr.io geladene Image bekommt lokal diesen Namen: So lädt nichts nach. Kam
     # es schon von Docker Hub, heißt es so.
@@ -2967,7 +2989,7 @@ def start_updater(
     started = run.docker(*updater_run_args(reference, server_id))
     info = run.container(UPDATER) if started.ok else None
     if not s.expect(
-        f"{label}Updater aus {UPDATER_VERSION} angelegt, mit dem Befehl der App",
+        f"{label}Updater aus {UPDATER_VERSION} angelegt, mit dem alten Befehl der App (fester Image-Name)",
         info is not None and info.get("Image") == updater_image.get("Id"),
         expected=f"docker run endet mit 0, der Container {UPDATER} läuft mit dem Image {UPDATER_VERSION}",
         got=f"Exit-Code {started.code}: {run.text(started.text, 3)}; Image {short(dig(info, 'Image'))}",
@@ -3288,10 +3310,12 @@ def second_update(run: Run, s: StageReport, installed: Installed, data: Path, se
 
 
 def way_back(run: Run, s: StageReport, released: Released, installed: Installed, data: Path) -> None:
-    """(e) Der Weg zurück von Hand: Der Container mit dem Kandidaten geht; an seine Stelle kommt einer aus dem
-    veröffentlichten 0.6.1, mit demselben Datenordner und denselben Ports, wie der Anwender ihn in DSM
-    anlegte. Er wird healthy, ist von außen erreichbar, und die Anmeldung gilt noch."""
-    label = f"zurück auf {OLD_VERSION}: "
+    """(e) Der Weg zurück von Hand: Der Container mit dem Kandidaten geht; an seine Stelle kommt einer aus der
+    veröffentlichten Version, von der das Update ausging (``released.version``), mit demselben Datenordner
+    und denselben Ports, wie der Anwender ihn in DSM anlegte. Er wird healthy, ist von außen erreichbar, und
+    die Anmeldung gilt noch."""
+    version = released.version
+    label = f"zurück auf {version}: "
     site = run.site
     removed = run.docker("rm", "--force", "--volumes", SERVER)
     started = Done(-1)
@@ -3303,14 +3327,14 @@ def way_back(run: Run, s: StageReport, released: Released, installed: Installed,
         )
     failed = started if removed.ok else removed
     if not s.expect(
-        f"{label}Container aus dem veröffentlichten {OLD_VERSION} angelegt",
+        f"{label}Container aus dem veröffentlichten {version} angelegt",
         removed.ok and started.ok,
         expected=f"docker rm -f {SERVER} und docker run enden mit 0",
         got=f"Exit-Code {failed.code}: {run.text(failed.text, 3)}",
         diagnosis=lambda: containers_report(run, SERVER),
     ):
         return
-    if not runs_image(run, s, f"{label}es läuft {OLD_VERSION} (Image-ID)", released.old, released.old_name):
+    if not runs_image(run, s, f"{label}es läuft {version} (Image-ID)", released.old, released.old_name):
         return
     if not expect_healthy(run, s, f"{label}healthy"):
         return
@@ -3455,16 +3479,19 @@ def stage_counter(run: Run, s: StageReport) -> None:
     Eine eigene Stufe und nicht ein Teil von Stufe 5: Jede Gegenprobe wartet, bis der Updater aufgibt (bis
     zu 180 Sekunden), und braucht einen eigenen Container wie aus DSM samt Updater. So bleibt Stufe 5 der
     Weg, der gelingen muss, und beide haben ihre Zeile im Hinweis am Ende.
+
+    Ausgangspunkt bleibt ``OLD_VERSION`` und nicht die Version beim Anwender (``RUNNING_VERSION``): Mit dem
+    Namen der Abbruch-Liste muss die alte Version noch starten. Das tut 0.6.1; 0.7.x verweigert den Start.
     """
     site = run.site
     if not start_registry(run, s):
         return
-    released = load_released(run, s)
+    released = load_released(run, s, OLD_VERSION)
     if released is None:
         return
-    pushed = into_registry(run, released.old_name, f"{site.repository}:{OLD_VERSION}")
+    pushed = into_registry(run, released.old_name, f"{site.repository}:{released.version}")
     if not s.expect(
-        f"{OLD_VERSION} in der Registry",
+        f"{released.version} in der Registry",
         pushed.ok,
         expected="docker tag und push enden mit 0",
         got=f"Exit-Code {pushed.code}: {run.text(pushed.text, 3)}",
@@ -3594,9 +3621,11 @@ def counter_update(
     extra_env: Sequence[str] = (),
     reason: str | None = None,
 ) -> None:
-    """Ein Update von 0.6.1 auf ``version``, das scheitern muss; danach läuft derselbe Container mit 0.6.1
-    wieder, healthy und erreichbar. ``reason``: der Anfang der Zeile, die den Grund nennt, in update/log oder
-    im Log des neuen Containers (das der Lauf liest, solange es den Container gibt)."""
+    """Ein Update von ``released.version`` (0.6.1) auf ``version``, das scheitern muss; danach läuft derselbe
+    Container mit der alten Version wieder, healthy und erreichbar. ``reason``: der Anfang der Zeile, die den
+    Grund nennt, in update/log oder im Log des neuen Containers (das der Lauf liest, solange es den Container
+    gibt)."""
+    old_version = released.version
     data = run.new_data_folder()
     try:
         old_id = start_like_dsm(run, s, label, released, data, extra_env)
@@ -3621,7 +3650,7 @@ def counter_update(
             f"{label}Update endet mit failed",
             outcome="failed",
             version=version,
-            before=OLD_VERSION,
+            before=old_version,
             watch=watch if reason is not None else None,
         ):
             return
@@ -3639,20 +3668,20 @@ def counter_update(
             )
         info = run.container(SERVER) or {}
         s.expect(
-            f"{label}{OLD_VERSION} läuft wieder (derselbe Container)",
+            f"{label}{old_version} läuft wieder (derselbe Container)",
             info.get("Id") == old_id and info.get("Image") == released.old.get("Id"),
             expected=f"der Container {short(old_id)} mit dem Image {short(released.old.get('Id'))}",
             got=f"{SERVER} ist {short(info.get('Id'))} mit dem Image {short(info.get('Image'))}",
             diagnosis=lambda: containers_report(run, SERVER, PREVIOUS, logs=4),
         )
-        if not expect_healthy(run, s, f"{label}{OLD_VERSION} wieder healthy"):
+        if not expect_healthy(run, s, f"{label}{old_version} wieder healthy"):
             return
         health = check_health(run, s, f"{label}/api/health über {run.site.http_port}")
         if health is not None:
             s.expect(
-                f"{label}meldet {OLD_VERSION}",
-                health.get("version") == OLD_VERSION,
-                expected=f'"version": "{OLD_VERSION}"',
+                f"{label}meldet {old_version}",
+                health.get("version") == old_version,
+                expected=f'"version": "{old_version}"',
                 got=f"version {health.get('version')!r}",
             )
     finally:

@@ -43,9 +43,10 @@ jobs:
   # Der Image-Test im Release (scripts/image_smoke.py; docs/plan-0.7.md, Abschnitt 5): Das Image wird gebaut
   # und in das Docker des Runners geladen wie bei jedem Push (tests.yml) und dann wirklich gestartet, mit den
   # Stufen 1 das Image selbst und ein Start ohne jede Variable, 2 Compose, 3 die Reste von 0.6.1 am Container
-  # und 5 der Weg des Anwenders (Update von 0.6.1, der Befehl der App für den Updater, ein zweites Update,
-  # zurück auf 0.6.1). Die Gegenproben (Stufe 7) prüfen Code, nicht den Bau; sie bleiben dem Push. Scheitert
-  # eine Stufe, endet der Job vor dem Hochladen: Es wird nichts veröffentlicht, und es gibt kein Release.
+  # und 5 der Weg des Anwenders (Update von der Version, die bei ihm läuft, RUNNING_VERSION im Skript; der
+  # Befehl der App für den Updater, ein zweites Update, zurück auf sie). Die Gegenproben (Stufe 7) prüfen
+  # Code, nicht den Bau; sie bleiben dem Push. Scheitert eine Stufe, endet der Job vor dem Hochladen: Es wird
+  # nichts veröffentlicht, und es gibt kein Release.
   #
   # Hochgeladen wird danach derselbe Bau noch einmal, mit denselben Argumenten und Labels; jede Schicht kommt
   # aus dem Cache des ersten. Er geht zunächst nur per Digest auf die Registries, ohne Tag. Seine Image-ID
@@ -53,7 +54,7 @@ jobs:
   # Tag wandert, das Release unterbleibt, und auf den Registries liegt nur ein Image ohne Tag.
   #
   # Rechte: Der Image-Test braucht keine. Wie in tests.yml fragt er ghcr.io ohne Anmeldung nach den Images
-  # 0.6.1 und 0.5.1 (sonst Docker Hub); angemeldet wird erst nach ihm, zum Hochladen.
+  # RUNNING_VERSION und 0.5.1 (sonst Docker Hub); angemeldet wird erst nach ihm, zum Hochladen.
   #
   # Frist: Das Skript endet von selbst nach höchstens 25 Minuten für alle Stufen und räumt danach je Stufe
   # bis zu 2 Minuten auf (TOTAL_S und CLEANUP_S in scripts/image_smoke.py); dazu kommen der Bau und, nur nach

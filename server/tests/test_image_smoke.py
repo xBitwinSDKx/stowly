@@ -406,8 +406,8 @@ def in_process(code: str, argv: list[str]) -> Any:
 # und dem festen Ort des Images, auf Ordner des Tests gelegt; seine Probe ist stowly/healthcheck.py; der
 # Updater aus dem Kandidaten ist ``Updater`` aus stowly/updater/run.py und fragt eine nachgebildete Engine
 # API. Nachgebildet sind Docker selbst (Anlegen mit Dockers Mischung, Ports, Neustart-Regel, Health), die
-# veröffentlichten Images 0.6.1 und 0.5.1 (der Code dieses Repositorys unter ihrer Versionsnummer) und das
-# Update selbst: in Kurzform, aber mit der echten Klonregel.
+# veröffentlichten Images 0.7.1, 0.6.1 und 0.5.1 (der Code dieses Repositorys unter ihrer Versionsnummer) und
+# das Update selbst: in Kurzform, aber mit der echten Klonregel.
 
 # Die Umgebung des Basis-Images python:3.12-slim, wie sie im Container aus DSM steht (die ersten fünf).
 BASE_ENTRIES = FIXTURE["Config"]["Env"][:5]
@@ -455,6 +455,42 @@ def image_of(letter: str, version: str, *names: str) -> dict[str, Any]:
             "Volumes": {"/data": {}},
             "Healthcheck": config["Healthcheck"],
             "Labels": {**config["Labels"], smoke.VERSION_LABEL: version, REVISION_LABEL: letter * 40},
+        },
+        "RootFS": {"Type": "layers", "Layers": [f"sha256:{letter * 63}{number}" for number in range(3)]},
+    }
+
+
+def released_image(letter: str, version: str, *names: str) -> dict[str, Any]:
+    """Ein veröffentlichtes Image von Stowly ab 0.7.0, wie ``docker image inspect`` es beschreibt (das
+    Dockerfile im Stand v0.7.1, die Labels des Release-Baus): keine eigene Umgebung, nur die des
+    Basis-Images, die neue Probe mit den alten Zeiten, Befehl, Benutzer, Arbeitsordner, Ports und Volume wie
+    bis 0.6.1. Fest hier und nicht aus dem Dockerfile gelesen: Das veröffentlichte Image ändert sich nicht
+    mehr, das Dockerfile schon."""
+    second = 1_000_000_000
+    return {
+        "Id": "sha256:" + letter * 64,
+        "RepoTags": list(names),
+        "Created": f"2026-12-01T10:00:00.{letter * 3}Z",
+        "Config": {
+            "User": "stowly",
+            "Env": list(BASE_ENTRIES),
+            "Cmd": ["python", "-m", "stowly"],
+            "Entrypoint": None,
+            "WorkingDir": "/app",
+            "ExposedPorts": {"8010/tcp": {}, "8443/tcp": {}},
+            "Volumes": {"/data": {}},
+            "Healthcheck": {
+                "Test": ["CMD", "python", "-m", "stowly.healthcheck"],
+                "Interval": 30 * second,
+                "Timeout": 5 * second,
+                "StartPeriod": 20 * second,
+                "Retries": 3,
+            },
+            "Labels": {
+                **FIXTURE["Config"]["Labels"],
+                smoke.VERSION_LABEL: version,
+                REVISION_LABEL: letter * 40,
+            },
         },
         "RootFS": {"Type": "layers", "Layers": [f"sha256:{letter * 63}{number}" for number in range(3)]},
     }
@@ -760,8 +796,10 @@ class Bench:
       Endet ``main``, endet der Container mit dessen Exit-Code; die Neustart-Regel gilt. Lauscht der Server an
       allen Adressen auf 8010 und ist der Port veröffentlicht, antwortet der echte Server auf den Ports des
       Tests. Die Probe des Images ist die echte (``healthcheck.main``), die Probe von 0.6.1 ist nachgebildet.
-    * Die veröffentlichten Images 0.6.1 und 0.5.1 sind der Code dieses Repositorys unter ihrer Version; 0.6.1
-      lauscht, wo ``STOWLY_HOST`` und ``STOWLY_PORT`` es sagen.
+    * Die veröffentlichten Images 0.7.1, 0.6.1 und 0.5.1 sind der Code dieses Repositorys unter ihrer
+      Version. 0.6.1 und 0.5.1 lauschen, wo ``STOWLY_HOST`` und ``STOWLY_PORT`` es sagen; ab 0.7.0 kommen
+      Adresse und Ports aus dem Code, und ein Name der Abbruch-Liste endet mit Exit-Code 2 (die Regel des
+      aktuellen Codes, ``config.leftovers``, heute gleich der von v0.7.1).
     * ``docker exec … python -c`` läuft im Prozess, mit dem echten Paket (``in_process``).
     * Der Updater-Container entsteht nur mit dem Befehl der App. Aus dem Kandidaten schreibt der echte
       ``Updater`` sein Lebenszeichen, aus 0.5.1 die Nachbildung. Eine Anforderung führt ``_update`` aus.
@@ -837,6 +875,7 @@ class Bench:
         # Images mit dem Code dieses Repositorys: der Kandidat und was von ihm abgeleitet ist.
         self.current = {candidate["Id"]}
         self.remote: dict[str, dict[str, Any]] = {
+            f"{smoke.RELEASED}:0.7.1": released_image("7", "0.7.1"),
             f"{smoke.RELEASED}:0.6.1": image_of("6", "0.6.1"),
             f"{smoke.RELEASED}:0.5.1": image_of("5", "0.5.1"),
             smoke.PUBLISHED_IMAGE: image_of("a", "0.6.1"),
@@ -1403,10 +1442,22 @@ class Bench:
             self._serve(container, served, label or __version__)
 
     def _start_released(self, container: dict[str, Any]) -> None:
-        """Ein veröffentlichtes Image: Es lauscht, wo ``STOWLY_HOST`` und ``STOWLY_PORT`` es sagen, und meldet
-        seine Version. Andere Variablen bleiben ohne Wirkung (ein offener Punkt der Nachbildung)."""
+        """Ein veröffentlichtes Image; es meldet seine Version. Bis 0.6.1 lauscht es, wo ``STOWLY_HOST`` und
+        ``STOWLY_PORT`` es sagen, und andere Variablen bleiben ohne Wirkung (ein offener Punkt der
+        Nachbildung). Ab 0.7.0 gilt die Regel des Codes für die Umgebung (``config.leftovers``), wie in
+        ``main``: Erst stehen die Hinweise im Log, dann die Funde der Abbruch-Liste, und mit einem Fund endet
+        der Start mit Exit-Code 2. Sonst lauscht es fest an 0.0.0.0:8010."""
         env = env_of(container["Config"].get("Env"))
-        host, port = env.get("STOWLY_HOST") or "0.0.0.0", int(env.get("STOWLY_PORT") or 8010)
+        if smoke.numbers(self.released[container["Image"]]) >= (0, 7, 0):
+            found = stowly_config.leftovers(env)
+            lines = [*found.notes, *found.errors]
+            container["_log"].extend(lines)
+            if found.errors:
+                self._exited(container, entry.CONFIG_FAILURE, lines)
+                return
+            host, port = "0.0.0.0", 8010
+        else:
+            host, port = env.get("STOWLY_HOST") or "0.0.0.0", int(env.get("STOWLY_PORT") or 8010)
         container["_listen"] = (host, port)
         container["_log"].append(f"INFO:     Uvicorn running on http://{host}:{port} (Press CTRL+C to quit)")
         if (host, port) == ("0.0.0.0", 8010) and self._published(container).get(8010) == self.site.http_port:
@@ -2576,6 +2627,51 @@ def test_what_sticks_to_a_clone_is_told_apart_from_what_the_new_image_brings() -
     assert smoke.not_from_image({}, {}) == ["Umgebung (STOWLY_IMAGE_TAG)"]
 
 
+def test_the_published_0_7_1_starts_stage_five_with_nothing_but_the_leftover() -> None:
+    """Von hier startet Stufe 5: das veröffentlichte 0.7.1 der Nachbildung (``released_image``). Es erfüllt
+    Stufe 1 wie der Kandidat. Am Container wie aus DSM steht außer der Umgebung des Basis-Images nur der
+    Rest von 0.4.0, und den nennt Stowly ohne Wirkung. Der Updater liest 0.7.1 am Label, ohne Label am Tag;
+    am Klon klebt nur der Rest. Kennte die Klonregel das alte Image nicht, verrieten es nur die Labels."""
+    site = smoke.Site()
+    image = released_image("7", "0.7.1")
+    config = image["Config"]
+    assert smoke.env_names(config["Env"]) == list(smoke.BASE_ENV)
+    assert smoke.probe_matches(config["Healthcheck"], smoke.PROBE)
+    assert smoke.shape_problems(config) == []
+    leftover = f"{smoke.LEFTOVER_NAME}={smoke.LEFTOVER_VALUE}"
+    assert smoke.dsm_env(image) == [*BASE_ENTRIES, leftover]
+    found = stowly_config.leftovers(env_of(smoke.dsm_env(image)))
+    assert (found.errors, found.unknown, found.obsolete) == ((), (), (smoke.LEFTOVER_NAME,))
+    assert [note.startswith(f"{smoke.NO_EFFECT}{smoke.LEFTOVER_NAME} ") for note in found.notes] == [True]
+
+    reference = f"{site.repository}:0.7.1"
+    options = options_of(smoke.dsm_run_args(image, reference, "/volume1/docker/stowly", site))
+    user = {"Env": options["--env"], "Hostname": "stowly", "Tty": True, "OpenStdin": True}
+    container = {
+        "Id": "ab" * 32,
+        "Config": {**docker_merge(user, config), "Image": reference},
+        "HostConfig": {"NetworkMode": "bridge", "PortBindings": {"8010/tcp": [{}], "8443/tcp": [{}]}},
+    }
+    assert smoke.version_for_updater(image, reference) == updater_run.running_version(container, image)
+    assert updater_run.running_version(container, image) == "0.7.1"
+    unlabeled = {"Config": {**config, "Labels": {}}}
+    assert updater_run.running_version({"Config": {"Image": reference}}, unlabeled) == "0.7.1"
+
+    new = candidate_image()
+    target = f"{site.repository}:{smoke.NEW_VERSION}"
+    body = clone.config(container, config, target)
+    assert body["Env"] == [leftover]
+    assert (body["Cmd"], body["Healthcheck"], body["Labels"]) == (None, None, {})
+    assert smoke.not_from_image({"Config": docker_merge(body, new["Config"])}, new) == []
+    stuck = {"Config": docker_merge(clone.config(container, None, target), new["Config"])}
+    old_labels, new_labels = config["Labels"], new["Config"]["Labels"]
+    differing = sorted(
+        key for key in {*old_labels, *new_labels} if old_labels.get(key) != new_labels.get(key)
+    )
+    assert REVISION_LABEL in differing
+    assert smoke.not_from_image(stuck, new) == [f"Labels ({', '.join(differing)})"]
+
+
 def test_the_updater_is_created_with_the_command_the_app_of_0_5_1_shows() -> None:
     container_id = "ab" * 32
     shown = APP_COMMAND.format(id=container_id, image="docker.io/xbitwinsdkx/stowly:0.5.1")
@@ -3425,7 +3521,7 @@ def test_all_stages_pass_and_leave_nothing_behind(
         (1, "; healthy (nach 6 s); "),
         (1, "; Probe im Container antwortet schnell (höchstens 0.4 s, mit docker exec)."),
         (3, " / das Log nennt die Reste (9 Namen) / "),
-        (5, "; Update endet mit done (nach 20 s); "),
+        (5, ": 0.7.1 ist healthy (nach 6 s); Update endet mit done (nach 20 s); "),
         (6, "; keine Datei update/updater (nach 35 s); "),
         (7, "127.0.0.1: 0.6.1 ist healthy (nach 6 s) / Update endet mit failed (nach 130 s) / "),
         (7, f"{COUNTER_NAME}: 0.6.1 ist healthy (nach 6 s) / Update endet mit failed (nach 200 s) / "),
@@ -3454,13 +3550,14 @@ def test_all_stages_pass_and_leave_nothing_behind(
     assert bench.networks == {"bridge", "host", "none", "nachbar_default"}
     assert bench.tags() == {
         CANDIDATE,
+        f"{smoke.RELEASED}:0.7.1",
         f"{smoke.RELEASED}:0.6.1",
         f"{smoke.RELEASED}:0.5.1",
         smoke.REGISTRY_IMAGE,
         "nachbar:1",
     }
     assert (
-        set(bench.images) == {"sha256:" + letter * 64 for letter in "c65ef"} and derived not in bench.images
+        set(bench.images) == {"sha256:" + letter * 64 for letter in "c765ef"} and derived not in bench.images
     )
     assert not [call for call in bench.calls if any("nachbar" in part for part in call)]
     assert list((tmp_path / "tmp").iterdir()) == []
@@ -3472,7 +3569,7 @@ def test_both_stages_pass_and_leave_nothing_behind(
 ) -> None:
     """Die Stufen 2 und 5, die es vor Runde 1 allein gab: Compose und der Weg des Anwenders. Zu Stufe 5 gehören
     seitdem der Befehl der App in sh und bash, ein zweites Update durch den neuen Updater und der Weg zurück
-    auf 0.6.1."""
+    auf die Version beim Anwender (0.7.1); 0.6.1 lädt Stufe 5 nicht."""
     run = new_run(bench, compose_file)
     code = smoke.execute(run, [2, 5])
     out, elsewhere = run.out.getvalue(), capsys.readouterr()
@@ -3491,7 +3588,7 @@ def test_both_stages_pass_and_leave_nothing_behind(
     assert len(ups) == 3 and all(call[-2:] == ("--pull", "never") for call in ups)
     assert bench.called("pull") == [
         ("pull", smoke.REGISTRY_IMAGE),
-        ("pull", f"{smoke.RELEASED}:0.6.1"),
+        ("pull", f"{smoke.RELEASED}:0.7.1"),
         ("pull", f"{smoke.RELEASED}:0.5.1"),
     ]
     # Im Hinweis von Stufe 2 alle Prüfungen, die wichtigen mit dem, was sie gemessen haben; von Stufe 5 nur die
@@ -3503,19 +3600,37 @@ def test_both_stages_pass_and_leave_nothing_behind(
         "; Härtung: up ohne Nachladen / es läuft der Kandidat (Image-ID) / die Zeilen wirken / " in summary[0]
     )
     assert summary[1].endswith(
-        " Bestanden unter anderem: 0.6.1 ist healthy (nach 6 s); Update endet mit done (nach 20 s); Kandidat "
+        " Bestanden unter anderem: 0.7.1 ist healthy (nach 6 s); Update endet mit done (nach 20 s); Kandidat "
         "ist healthy (nach 0 s); zweites Update: Update endet mit done (nach 20 s) / Kandidat ist healthy (nach "
-        "0 s); zurück auf 0.6.1: healthy (nach 6 s)."
+        "0 s); zurück auf 0.7.1: healthy (nach 6 s)."
     )
     assert "\n  ok     docker compose ist da (2.38.2)\n" in out
-    assert "\n  ok     es läuft das veröffentlichte 0.6.1 (Image-ID) (sha256:666666666666)\n" in out
+    assert "\n  ok     es läuft das veröffentlichte 0.7.1 (Image-ID) (sha256:777777777777)\n" in out
     assert "\n  ok     danach läuft der Kandidat (Image-ID) (sha256:cccccccccccc)\n" in out
-    assert "\n  ok     zurück auf 0.6.1: es läuft 0.6.1 (Image-ID) (sha256:666666666666)\n" in out
+    assert "\n  ok     zurück auf 0.7.1: es läuft 0.7.1 (Image-ID) (sha256:777777777777)\n" in out
+    # Die Prüfungen nennen die Version, von der Stufe 5 ausgeht.
+    for name in (
+        f"der Updater liest {smoke.RUNNING_VERSION} als laufende Version",
+        f"{smoke.RUNNING_VERSION} und Kandidat (als {smoke.NEW_VERSION}) in der Registry",
+        f"Container wie aus DSM angelegt ({smoke.RUNNING_VERSION})",
+        f"{smoke.RUNNING_VERSION} meldet sich, noch ohne Passwort",
+    ):
+        assert f"\n  ok     {name}\n" in out, name
+    # Den Updater beim Anwender legte der alte Befehl der App an, der das Image mit festem Namen nennt.
+    assert (
+        f"\n  ok     Updater aus {smoke.UPDATER_VERSION} angelegt, mit dem alten Befehl der App (fester "
+        "Image-Name) (" in out
+    )
+    # Am Container wie aus DSM die fünf Variablen des Images ausdrücklich; der Rest steht getrennt dahinter.
+    assert (
+        ":/data:rw (5 Variablen des Images ausdrücklich, STOWLY_IMAGE_TAG=0.4.0) "
+        f"{bench.site.repository}:0.7.1\n" in out
+    )
 
     # Beide Seiten des ersten Updates und der Kandidat für das zweite lagen in der Registry des Laufs (die mit
     # ihrem Container wieder leer ist); die Anforderungen schrieb der Code des Servers.
     assert bench.pushed == [
-        (f"{bench.site.repository}:0.6.1", "sha256:" + "6" * 64),
+        (f"{bench.site.repository}:0.7.1", "sha256:" + "7" * 64),
         (f"{bench.site.repository}:99.0.0", "sha256:" + "c" * 64),
         (f"{bench.site.repository}:99.1.0", "sha256:" + "c" * 64),
     ]
@@ -3545,7 +3660,7 @@ def test_both_stages_pass_and_leave_nothing_behind(
     assert bench.containers == {} and bench.volumes == {} and bench.networks == {"bridge", "host", "none"}
     assert bench.tags() == {
         CANDIDATE,
-        f"{smoke.RELEASED}:0.6.1",
+        f"{smoke.RELEASED}:0.7.1",
         f"{smoke.RELEASED}:0.5.1",
         smoke.REGISTRY_IMAGE,
     }
@@ -3641,7 +3756,7 @@ def test_stage_five_goes_on_with_the_command_of_the_app_a_second_update_and_the_
 ) -> None:
     """Stufe 5 nach dem ersten Update: Den Befehl, den die App jetzt zeigt, führt der Lauf in sh und in bash
     aus; jedes Mal ersetzt er den Updater aus 0.5.1 durch einen aus dem Image, das in ``stowly`` läuft. Dann
-    ein zweites Update (Fall b: Nur der Rest klebt), zuletzt der Weg zurück auf 0.6.1 mit demselben Ordner."""
+    ein zweites Update (Fall b: Nur der Rest klebt), zuletzt der Weg zurück auf 0.7.1 mit demselben Ordner."""
     run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
     assert code == 0, out
@@ -3654,13 +3769,13 @@ def test_stage_five_goes_on_with_the_command_of_the_app_a_second_update_and_the_
     updaters = bench.called("run", "-d", "--name", UPDATER)
     assert [call[-4] for call in updaters] == [f"docker.io/{smoke.HUB}:0.5.1", *["sha256:" + "c" * 64] * 2]
     assert [request["version"] for request in bench.requests] == [smoke.NEW_VERSION, smoke.NEXT_VERSION]
-    # Zurück auf 0.6.1: mit dem veröffentlichten Image und dem Ordner des ersten Containers.
+    # Zurück auf 0.7.1: mit dem veröffentlichten Image und dem Ordner des ersten Containers.
     first, last = bench.called("run", "--detach", "--name", SERVER)
-    assert (first[-1], last[-1]) == (f"{bench.site.repository}:0.6.1", f"{smoke.RELEASED}:0.6.1")
+    assert (first[-1], last[-1]) == (f"{bench.site.repository}:0.7.1", f"{smoke.RELEASED}:0.7.1")
     assert [part for part in first if part.endswith(":/data:rw")] == [
         part for part in last if part.endswith(":/data:rw")
     ]
-    assert "\n  ok     zurück auf 0.6.1: Anmeldung mit dem Passwort gilt noch\n" in out
+    assert "\n  ok     zurück auf 0.7.1: Anmeldung mit dem Passwort gilt noch\n" in out
 
 
 def test_stage_six_runs_the_command_of_the_app_next_to_compose_and_the_updater_keeps_quiet(
@@ -3714,6 +3829,16 @@ def test_stage_seven_lets_both_counter_updates_fail_and_0_6_1_runs_on(
     assert re.search(rf"\n  ok     {COUNTER_NAME}: das Log nennt den Grund \(.*Log.*\)\n", out), out
     # Gesetzt ist sie am Container wie aus DSM, mit 0.6.1.
     assert [call for call in bench.called("run", "--detach", "--name", SERVER) if smoke.COUNTER_ENV in call]
+    # Die Prüfungen nennen die Version, von der beide Gegenproben ausgehen.
+    assert f"\n  ok     {smoke.OLD_VERSION} in der Registry\n" in out
+    for label in ("127.0.0.1: ", f"{COUNTER_NAME}: "):
+        assert f"\n  ok     {label}{smoke.OLD_VERSION} läuft wieder (derselbe Container)\n" in out, label
+    # Am Container wie aus DSM die 18 Variablen des Images ausdrücklich, darunter der Rest mit seinem Wert.
+    assert out.count(":/data:rw (18 Variablen des Images ausdrücklich, STOWLY_IMAGE_TAG=0.4.0) ") == 1
+    assert (
+        f":/data:rw (18 Variablen des Images ausdrücklich, STOWLY_IMAGE_TAG=0.4.0, {smoke.COUNTER_ENV}) "
+        in out
+    )
     (notice,) = annotations(out, "notice")
     assert decoded(notice).startswith("Stufe 7 (Gegenproben): 32 von 32 Prüfungen bestanden in ")
     # Das abgeleitete Image ist danach ganz weg; die geladenen bleiben unter ihrem Namen.
@@ -3724,6 +3849,36 @@ def test_stage_seven_lets_both_counter_updates_fail_and_0_6_1_runs_on(
         f"{smoke.RELEASED}:0.5.1",
         smoke.REGISTRY_IMAGE,
     }
+
+
+def test_stage_seven_from_the_version_at_the_user_fails_before_the_counter_update(
+    bench: Bench, compose_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Gegenprobe zum Ausgangspunkt der Stufe 7: Lädt sie statt ``OLD_VERSION`` die Version beim Anwender
+    (``RUNNING_VERSION``), wird der Container wie aus DSM mit ``STOWLY_PUSH_CONTACT`` nie healthy. Ab 0.7.0
+    beendet ein Name der Abbruch-Liste den Start mit Exit-Code 2, und Docker startet ihn immer wieder neu; zum
+    Update, das scheitern soll, kommt es gar nicht. Hielte die Nachbildung 0.7.1 für so nachsichtig wie 0.6.1,
+    liefe die Stufe auch so durch."""
+    monkeypatch.setattr(smoke, "OLD_VERSION", smoke.RUNNING_VERSION)
+    run = new_run(bench, compose_file)
+    code, out = smoke.execute(run, [7]), run.out.getvalue()
+    assert code == 1, out
+    label, version = f"{COUNTER_NAME}: ", smoke.RUNNING_VERSION
+    (error,) = annotations(out, "error")
+    shown = decoded(error)
+    assert shown.startswith(
+        f"{label}{version} ist healthy. Erwartet: healthy nach höchstens 180 s. Gekommen: von Docker "
+        "1-mal neu gestartet (restarting) "
+    ), shown
+    assert f"\n{SERVER}: restarting, Exit-Code {entry.CONFIG_FAILURE}, 1-mal neu gestartet, " in shown
+    assert f"\n{stowly_config.CONFIG_ERROR}{COUNTER_NAME} gibt es nicht mehr. " in shown
+    # Bis dahin wie von 0.6.1 aus: die Registry, die andere Gegenprobe und der Container selbst.
+    assert f"\n  ok     {version} in der Registry\n" in out
+    assert f"\n  ok     127.0.0.1: {version} läuft wieder (derselbe Container)\n" in out
+    assert f"\n  ok     {label}Container wie aus DSM angelegt ({version})\n" in out
+    # Ein Update fordert nur die andere Gegenprobe an; danach ist alles weg.
+    assert [request["version"] for request in bench.requests] == [smoke.DERIVED_VERSION]
+    assert bench.containers == {} and "Alles entfernt, was der Lauf angelegt hat." in out
 
 
 # Die Abwege: Jeder ändert eine Stelle, und die Stufe meldet Rot, an den Prüfungen, die es merken.
@@ -4032,8 +4187,8 @@ def test_each_stage_turns_red_where_0_7_would_fail_the_user(
     for call in bench.called("run", "--detach", "--name", smoke.REFUSER):
         assert not any(item.split("=", 1)[1] in out for item in env_options(call))
     if stage == 5:
-        # Der Weg zurück auf 0.6.1 hängt nur am ersten Update.
-        assert "\n  ok     zurück auf 0.6.1: Anmeldung mit dem Passwort gilt noch\n" in out
+        # Der Weg zurück auf 0.7.1 hängt nur am ersten Update.
+        assert "\n  ok     zurück auf 0.7.1: Anmeldung mit dem Passwort gilt noch\n" in out
     assert (
         bench.containers == {} and bench.volumes == {} and "Alles entfernt, was der Lauf angelegt hat." in out
     )
@@ -4113,20 +4268,20 @@ def test_a_failed_update_is_reported_with_state_log_and_containers_and_without_s
     assert len(shown) <= smoke.ANNOTATION_MAX
     lines = shown.split("\n")
     assert lines[0].endswith(
-        "nach 20 s: state=failed, version=99.0.0, from=0.6.1, message=Die neue Version startete nicht, "
-        "zurück auf 0.6.1."
+        "nach 20 s: state=failed, version=99.0.0, from=0.7.1, message=Die neue Version startete nicht, "
+        "zurück auf 0.7.1."
     )
-    assert lines[1].startswith("update/state: state=failed | version=99.0.0 | from=0.6.1 | at=")
+    assert lines[1].startswith("update/state: state=failed | version=99.0.0 | from=0.7.1 | at=")
     # Gleich danach, was die Container sagen: Die alte Version läuft wieder.
     assert lines[2:5] == [
-        "stowly: healthy, Image sha256:666666666666",
+        "stowly: healthy, Image sha256:777777777777",
         "stowly-vorher: fehlt",
         "stowly-updater: ohne Healthcheck, Image sha256:555555555555",
     ]
     # Dann das Ende von update/log: warum der Updater zurückging, mit den letzten Zeilen der neuen Version.
     assert lines[5] == "update/log:"
     log = lines[6 : lines.index("Log stowly:")]
-    assert log[-1].endswith(" Die neue Version startete nicht, zurück auf 0.6.1.")
+    assert log[-1].endswith(" Die neue Version startete nicht, zurück auf 0.7.1.")
     assert any(
         line.endswith(" Die neue Version wurde nicht healthy. Letzte Zeilen ihres Logs:") for line in log
     )
@@ -4140,7 +4295,7 @@ def test_a_failed_update_is_reported_with_state_log_and_containers_and_without_s
     (notice,) = annotations(out, "notice")
     assert "gescheitert: Update endet mit done. Bestanden: " in notice
     assert "danach läuft der Kandidat" not in notice
-    # 0.6.1 lief weiter; aufgeräumt ist trotzdem, auch die Registry des Laufs.
+    # 0.7.1 lief weiter; aufgeräumt ist trotzdem, auch die Registry des Laufs.
     assert bench.containers == {} and bench.registry == {} and "Alles entfernt" in out
 
 
@@ -4162,7 +4317,7 @@ def test_the_diagnosis_of_a_failed_update_keeps_what_matters_within_the_limit(
     assert [line.split(":")[0] for line in lines[2:5]] == [SERVER, PREVIOUS, UPDATER]
     log = lines[lines.index("update/log:") + 1 : lines.index("Log stowly:")]
     # Am Ende der Grund, davor die letzten Zeilen der neuen Version, die der Updater mitschrieb.
-    assert log[-1].endswith(f" Die neue Version startete nicht, zurück auf {smoke.OLD_VERSION}.")
+    assert log[-1].endswith(f" Die neue Version startete nicht, zurück auf {smoke.RUNNING_VERSION}.")
     assert log[-2].endswith("ERROR: : :error: :auch im Log des Updaters ## [group]")
     assert "Zeile 39 der neuen Version: xxx" in log[-3] and log[-3].endswith("x…")
     assert 3 <= len(log) <= 12 and sum(len(line) + 1 for line in log) <= smoke.UPDATE_LOG_MAX
@@ -4176,24 +4331,29 @@ def test_green_would_not_tell_the_cases_apart_if_everything_stuck_to_the_clone(
 ) -> None:
     """Kennt die Klonregel des Updaters das alte Image nicht, klebt alles vom alten Container, auch seine
     Probe und seine Labels, und der Updater meldet trotzdem ``done`` (docs/plan-0.7.md, Abschnitt 3). Liefe
-    der Kandidat so, hätte der Lauf ihn nie ohne die alten Werte gesehen: Das muss Rot sein. Seit dem Image
-    ohne Umgebung verraten es die Probe, die Labels und die Namen der alten Umgebung; der Rest aus dem Profil
-    von DSM zählt nicht dazu. Das zweite Update erbt den Fehler: Der Updater liest die laufende Version dann
-    aus dem Tag, unter dem der Kandidat kam."""
+    der Kandidat so, hätte der Lauf ihn nie ohne die alten Werte gesehen: Das muss Rot sein. Stufe 5 geht von
+    0.7.1 aus, das schon ohne eigene Umgebung und mit der neuen Probe kam: Verraten wird es jetzt nur noch an
+    den Labels des alten Baus (``revision``, nach dem nächsten Versionssprung auch ``version``); der Rest aus
+    dem Profil von DSM zählt nicht dazu. Das zweite Update erbt den Fehler: Der Updater liest die laufende
+    Version dann aus dem Tag, unter dem der Kandidat kam."""
     bench.update_outcome = "sticky"
     run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
     assert code == 1, out
-    old, new = (image["Config"]["Labels"] for image in (image_of("6", smoke.OLD_VERSION), candidate_image()))
+    old_image, new_image = released_image("7", smoke.RUNNING_VERSION), candidate_image()
+    # Umgebung, Probe, Befehl, Benutzer und Arbeitsordner sind bei beiden gleich.
+    assert all(
+        old_image["Config"][key] == new_image["Config"][key]
+        for key in ("Env", "Healthcheck", "Cmd", "User", "WorkingDir")
+    )
+    old, new = old_image["Config"]["Labels"], new_image["Config"]["Labels"]
     labels = sorted(key for key in {*old, *new} if old.get(key) != new.get(key))
-    env = sorted(name for name in smoke.env_names(smoke.OLD_ENV) if name != smoke.LEFTOVER_NAME)
-    assert REVISION_LABEL in labels and "STOWLY_PORT" in env
+    assert REVISION_LABEL in labels
     first, second = (decoded(error) for error in annotations(out, "error"))
     assert first == (
         "sonst kommt alles vom Kandidaten (Befehl, Probe, Umgebung, Labels). Erwartet: Befehl, Probe, "
         "Benutzer, Arbeitsordner und Labels wie im Image des Kandidaten, die Umgebung bis auf den Rest "
-        f"ebenso. Gekommen: anders als im Image des Kandidaten: Probe; Labels ({', '.join(labels)}); Umgebung "
-        f"({', '.join(env)})"
+        f"ebenso. Gekommen: anders als im Image des Kandidaten: Labels ({', '.join(labels)})"
     )
     assert second.startswith(
         f"zweites Update: Update endet mit done. Erwartet: update/state: state=done, version=99.1.0, "
@@ -4210,8 +4370,8 @@ def test_green_would_not_tell_the_cases_apart_if_everything_stuck_to_the_clone(
     [
         ("silent", "Update endet mit done", "Gekommen: nach 420 s: state=fehlt, version=, from=, message="),
         ("unknown-from", "Update endet mit done", "state=done, version=99.0.0, from=unbekannt, "),
-        ("untouched", "danach läuft der Kandidat (Image-ID)", "Gekommen: sha256:666666666666 ("),
-        ("old-image", "danach läuft der Kandidat (Image-ID)", "Gekommen: sha256:666666666666 ("),
+        ("untouched", "danach läuft der Kandidat (Image-ID)", "Gekommen: sha256:777777777777 ("),
+        ("old-image", "danach läuft der Kandidat (Image-ID)", "Gekommen: sha256:777777777777 ("),
         ("previous-stays", "alter Container gelöscht", ", stowly-vorher noch da"),
         ("empty-data", "HTTPS über {https}, gegen die CA von vorher geprüft", "SSLCertVerificationError"),
     ],
@@ -4232,7 +4392,7 @@ def test_stage_five_turns_red_when_the_update_only_claims_to_be_done(
     (notice,) = annotations(out, "notice")
     assert f"; gescheitert: {first.format(https=bench.site.https_port)}" in notice
     # Auch dann bleibt nichts zurück.
-    assert bench.containers == {} and bench.tags() >= {CANDIDATE, f"{smoke.RELEASED}:0.6.1"}
+    assert bench.containers == {} and bench.tags() >= {CANDIDATE, f"{smoke.RELEASED}:0.7.1"}
     assert "Alles entfernt, was der Lauf angelegt hat." in out
 
 
@@ -4240,14 +4400,14 @@ def test_a_pull_that_fails_at_the_network_is_tried_again(bench: Bench, compose_f
     """Für registry:2 gibt es nur eine Quelle. Ein einzelner Fehler im Netz soll keine Runde kosten: bis zu
     drei Versuche mit kurzer Pause. Was eine Registry ablehnt, wird nicht wiederholt; der Test zu ghcr.io
     und Docker Hub weiter unten zählt die Aufrufe."""
-    bench.net_errors = {smoke.REGISTRY_IMAGE: 2, f"{smoke.RELEASED}:0.6.1": 1}
+    bench.net_errors = {smoke.REGISTRY_IMAGE: 2, f"{smoke.RELEASED}:0.7.1": 1}
     run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
     assert code == 0, out
     assert annotations(out, "error") == [] and annotations(out, "warning") == []
     assert bench.called("pull") == [
         *[("pull", smoke.REGISTRY_IMAGE)] * 3,
-        *[("pull", f"{smoke.RELEASED}:0.6.1")] * 2,
+        *[("pull", f"{smoke.RELEASED}:0.7.1")] * 2,
         ("pull", f"{smoke.RELEASED}:0.5.1"),
     ]
     assert bench.clock.slept.count(smoke.PULL_PAUSE_S) == 3
@@ -4290,7 +4450,7 @@ def test_what_ghcr_does_not_hand_out_comes_from_docker_hub_and_a_warning_says_so
 ) -> None:
     """Der Lauf fragt ghcr.io ohne Anmeldung. Gibt es die veröffentlichten Images so nicht heraus, kommen
     dieselben von Docker Hub: Die Stufe läuft wie sonst, und ein Hinweis nennt den Grund."""
-    for version in ("0.6.1", "0.5.1"):
+    for version in ("0.7.1", "0.5.1"):
         bench.remote[f"{smoke.HUB}:{version}"] = bench.remote.pop(f"{smoke.RELEASED}:{version}")
     run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
@@ -4300,31 +4460,31 @@ def test_what_ghcr_does_not_hand_out_comes_from_docker_hub_and_a_warning_says_so
     assert warning.startswith(
         "::warning title=Image-Test%2C Stufe 5::ghcr.io/xbitwinsdkx/stowly gab ein veröffentlichtes Image "
         "nicht heraus (der Lauf fragt ohne Anmeldung); dasselbe kam von Docker Hub (xbitwinsdkx/stowly). "
-        "ghcr.io/xbitwinsdkx/stowly:0.6.1: Error response from daemon: pull access denied for "
+        "ghcr.io/xbitwinsdkx/stowly:0.7.1: Error response from daemon: pull access denied for "
     )
     assert "; ghcr.io/xbitwinsdkx/stowly:0.5.1: Error response from daemon: pull access denied" in warning
     assert bench.called("pull") == [
         ("pull", smoke.REGISTRY_IMAGE),
-        ("pull", f"{smoke.RELEASED}:0.6.1"),
-        ("pull", f"{smoke.HUB}:0.6.1"),
+        ("pull", f"{smoke.RELEASED}:0.7.1"),
+        ("pull", f"{smoke.HUB}:0.7.1"),
         ("pull", f"{smoke.RELEASED}:0.5.1"),
         ("pull", f"{smoke.HUB}:0.5.1"),
     ]
     (notice,) = annotations(out, "notice")
     assert "81 von 81 Prüfungen bestanden" in notice
     assert (
-        "\n  ok     veröffentlichte Images 0.6.1 und 0.5.1 geladen (xbitwinsdkx/stowly:0.6.1 und "
+        "\n  ok     veröffentlichte Images 0.7.1 und 0.5.1 geladen (xbitwinsdkx/stowly:0.7.1 und "
         "xbitwinsdkx/stowly:0.5.1)\n" in out
     )
-    # Der Updater entstand mit dem Befehl der App von 0.6.1: Das Image von Docker Hub heißt schon, wie sie es
-    # nennt. Die beiden danach legte der Befehl der neuen App an, mit dem Image aus inspect.
+    # Der Updater entstand mit dem Befehl, den die App bis 0.6.1 zeigte: Das Image von Docker Hub heißt schon,
+    # wie sie es nennt. Die beiden danach legte der Befehl der neuen App an, mit dem Image aus inspect.
     assert [call[-4] for call in bench.called("run", "-d")] == [
         "docker.io/xbitwinsdkx/stowly:0.5.1",
         *["sha256:" + "c" * 64] * 2,
     ]
     # Die geladenen Images bleiben unter ihrem Namen liegen; sonst ist alles weg.
     assert bench.containers == {}
-    assert bench.tags() == {CANDIDATE, f"{smoke.HUB}:0.6.1", f"{smoke.HUB}:0.5.1", smoke.REGISTRY_IMAGE}
+    assert bench.tags() == {CANDIDATE, f"{smoke.HUB}:0.7.1", f"{smoke.HUB}:0.5.1", smoke.REGISTRY_IMAGE}
 
 
 def test_released_images_that_come_from_neither_place_end_the_stage_with_both_reasons(
@@ -4336,7 +4496,7 @@ def test_released_images_that_come_from_neither_place_end_the_stage_with_both_re
     assert code == 1, out
     (error,) = annotations(out, "error")
     assert error.startswith(
-        "::error title=Image-Test%2C Stufe 5::veröffentlichte Images 0.6.1 und 0.5.1 geladen. Erwartet: "
+        "::error title=Image-Test%2C Stufe 5::veröffentlichte Images 0.7.1 und 0.5.1 geladen. Erwartet: "
         "docker pull endet mit 0 (von ghcr.io/xbitwinsdkx/stowly, sonst von Docker Hub), beide Images liegen "
         "lokal. Gekommen: ghcr.io/xbitwinsdkx/stowly:0.5.1: Error response from daemon: pull access denied "
     )
@@ -4344,7 +4504,52 @@ def test_released_images_that_come_from_neither_place_end_the_stage_with_both_re
     assert annotations(out, "warning") == []
     # Kein Container von Stowly entstand; die Registry des Laufs ist wieder weg.
     assert bench.called("run", "--detach", "--name", SERVER) == [] and bench.containers == {}
-    assert bench.tags() == {CANDIDATE, f"{smoke.RELEASED}:0.6.1", smoke.REGISTRY_IMAGE}
+    assert bench.tags() == {CANDIDATE, f"{smoke.RELEASED}:0.7.1", smoke.REGISTRY_IMAGE}
+
+
+@pytest.mark.parametrize(("number", "version"), [(5, smoke.RUNNING_VERSION), (7, smoke.OLD_VERSION)])
+def test_stage_five_starts_from_the_version_at_the_user_and_stage_seven_from_0_6_1(
+    number: int, version: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stufe 5 geht den Weg des Anwenders, also von der Version, die bei ihm läuft (``RUNNING_VERSION``).
+    Stufe 7 braucht eine Version, die mit einem Namen der Abbruch-Liste noch startet: 0.6.1
+    (``OLD_VERSION``). Beide laden dazu das Image, aus dem der Updater beim Anwender stammt."""
+    asked: list[str] = []
+
+    def pull_released(_run: Any, wanted: str) -> tuple[str, None, list[str]]:
+        asked.append(wanted)
+        return f"{smoke.HUB}:{wanted}", None, [f"{smoke.HUB}:{wanted}: nicht geladen"]
+
+    def docker(*args: str, **_more: Any) -> Any:
+        raise AssertionError(f"Ohne die veröffentlichten Images fragt die Stufe Docker nicht: {args}")
+
+    monkeypatch.setattr(smoke, "start_registry", lambda _run, _stage: True)
+    monkeypatch.setattr(smoke, "pull_released", pull_released)
+    out = io.StringIO()
+    report = smoke.Report(smoke.Mask(), actions=True, stream=out)
+    run = smoke.Run(image=CANDIDATE, compose=COMPOSE_FILE, report=report, docker=docker, clock=FakeClock())
+    stage = smoke.STAGES[number]
+    stage.run(run, report.stage(number, stage.title))
+    assert asked == [version, smoke.UPDATER_VERSION]
+    (error,) = annotations(out.getvalue(), "error")
+    assert decoded(error).startswith(
+        f"veröffentlichte Images {version} und {smoke.UPDATER_VERSION} geladen. "
+    )
+
+
+def test_the_version_at_the_user_is_a_release_after_0_6_1(site: Any) -> None:
+    """``RUNNING_VERSION`` ist veröffentlicht (ein Abschnitt in CHANGELOG.md), neuer als 0.6.1 und nicht neuer
+    als der Code. Läuft am NAS eine neuere Version, wird sie in scripts/image_smoke.py nachgezogen."""
+    changelog = (ROOT / "CHANGELOG.md").read_text("utf-8")
+    for version in (smoke.RUNNING_VERSION, smoke.OLD_VERSION, smoke.UPDATER_VERSION):
+        assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version), version
+        assert re.search(rf"^## {re.escape(version)}$", changelog, re.MULTILINE), version
+    numbers = smoke.numbers
+    assert numbers(smoke.UPDATER_VERSION) < numbers(smoke.OLD_VERSION) < numbers(smoke.RUNNING_VERSION)
+    assert numbers(smoke.RUNNING_VERSION) <= numbers(__version__) < numbers(smoke.NEW_VERSION)
+    # Was der Lauf unter seiner Registry ablegt, prüft er vorher auf fremde Namen, auch das Image von Stufe 5.
+    taken = [f"{site.repository}:{smoke.RUNNING_VERSION}"]
+    assert smoke.occupied(run_with(Listing(tags=taken), site)) == [f"Image-Name {taken[0]}"]
 
 
 def test_an_error_inside_the_script_is_reported_and_cleaned_up_after(
