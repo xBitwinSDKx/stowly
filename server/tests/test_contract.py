@@ -108,6 +108,12 @@ def test_openapi_lists_every_endpoint_and_command():
         ("POST", "/api/server-config/ai/check"),
         ("POST", "/api/cook/ideas"),
         ("GET", "/api/cook/ideas/{job_id}"),
+        # 0.8.0: Lese-Schnittstelle für andere Programme und ihre Zugänge
+        ("GET", "/api/read-tokens"),
+        ("POST", "/api/read-tokens"),
+        ("DELETE", "/api/read-tokens/{token_id}"),
+        ("GET", "/api/read/v1/expiring"),
+        ("GET", "/api/read/v1/calendar/{key}.ics"),
     }
     mapping = document["components"]["schemas"]["Command"]["discriminator"]["mapping"]
     assert sorted(mapping) == sorted(COMMAND_TYPES)
@@ -144,6 +150,7 @@ def test_openapi_has_no_dangling_references():
         "ServiceJobRequest",
         "ServiceJob",
         "ServiceHealth",
+        "ServiceNetworkRequest",
     ):
         assert name in schemas, name
 

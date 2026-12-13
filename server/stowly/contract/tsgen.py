@@ -20,6 +20,15 @@ from stowly.contract.api import (
     HA_SUMMARY_LIST_MAX,
     HA_SUMMARY_MESSAGE_MAX,
     HA_SYNC_INTERVAL_S,
+    LABEL_FONT_MM_MAX,
+    LABEL_FONT_MM_MIN,
+    LABEL_FONT_MM_STAGES,
+    LABEL_FONT_MM_STEP,
+    LABEL_QR_MODULE_PX_MAX,
+    LABEL_QR_MODULE_PX_MIN,
+    LABEL_QR_MODULES,
+    LABEL_QR_QUIET_MODULES,
+    LABEL_QR_STAGE_MODULE_PX,
     PUSH_PATHS,
     PUSH_TEST_INTERVAL_S,
     STATS_DEFAULT_MONTHS,
@@ -269,6 +278,51 @@ def _constants() -> list[str]:
             "AI_DEVICE_GAP_S",
             AI_DEVICE_GAP_S,
             "KI-Vorschläge: Ein Gerät startet höchstens alle so viele Sekunden einen Auftrag.",
+        ),
+        (
+            "LABEL_FONT_MM_MIN",
+            LABEL_FONT_MM_MIN,
+            "Etiketten: kleinste Schrift eines Felds in mm (LabelField.size_mm, seit 0.8.0).",
+        ),
+        (
+            "LABEL_FONT_MM_MAX",
+            LABEL_FONT_MM_MAX,
+            "Etiketten: größte Schrift eines Felds in mm (LabelField.size_mm, seit 0.8.0).",
+        ),
+        (
+            "LABEL_FONT_MM_STEP",
+            LABEL_FONT_MM_STEP,
+            "Etiketten: Schritte des Reglers für die Schrift in mm.",
+        ),
+        (
+            "LABEL_QR_MODULE_PX_MIN",
+            LABEL_QR_MODULE_PX_MIN,
+            "Etiketten: kleinster QR-Code in Punkten je Modul bei 300 dpi (LabelQr.module_px).",
+        ),
+        (
+            "LABEL_QR_MODULE_PX_MAX",
+            LABEL_QR_MODULE_PX_MAX,
+            "Etiketten: größter QR-Code in Punkten je Modul bei 300 dpi (LabelQr.module_px).",
+        ),
+        (
+            "LABEL_QR_MODULES",
+            LABEL_QR_MODULES,
+            "Etiketten: Module des QR-Codes ohne Ruhezone je Etikettenart.",
+        ),
+        (
+            "LABEL_QR_QUIET_MODULES",
+            LABEL_QR_QUIET_MODULES,
+            "Etiketten: Ruhezone in Modulen je Seite, wenn LabelQr.module_px gilt.",
+        ),
+        (
+            "LABEL_FONT_MM_STAGES",
+            LABEL_FONT_MM_STAGES,
+            "Etiketten: Schrift in mm je Art, Feld und Stufe (LabelSize), wie der Server sie druckt.",
+        ),
+        (
+            "LABEL_QR_STAGE_MODULE_PX",
+            LABEL_QR_STAGE_MODULE_PX,
+            "Etiketten: Punkte je Modul des QR-Codes je Art und Stufe (LabelSize) bei 300 dpi.",
         ),
     ]
     lines: list[str] = []

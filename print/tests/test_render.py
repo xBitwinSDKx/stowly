@@ -276,6 +276,47 @@ def test_format_2_rejects_an_unknown_paper_or_a_wrong_rotation(paper_id, change,
         Target.of_template(template)
 
 
+def test_format_3_lets_the_template_choose_the_rotation():
+    """Format 3 (seit 0.8.0, ``LabelLayout.turned``): wie Format 2, aber die Drehung wählt die Vorlage. Der
+    Server schreibt die Gegenrichtung zu der, die das Papier vorgibt (docs/etiketten.md, 3.4)."""
+    for paper_id, length_mm, rotate, target in (
+        ("29", 50, 0, Target(300, 306, 590, 0)),  # hochkant: 25,9 × 50 mm
+        ("29", 25, 90, Target(300, 306, 295, 90)),
+        ("29x90", None, 0, Target(300, 306, 991, 0)),
+        ("62x29", None, 90, Target(300, 696, 271, 90)),
+    ):
+        template = format2(paper_id, length_mm)
+        template.update({"schema": 3, "rotate": rotate})
+        assert Target.of_template(template) == target, paper_id
+        assert paper_of(template) == catalog.paper(paper_id)
+    # Gerendert wird in Leserichtung, gedreht erst für den Druck.
+    upright = format2("62x100")
+    upright.update({"schema": 3, "rotate": 0})
+    image = render(upright, PACKAGE, fonts=BUILTIN)
+    assert image.size == (696, 1109)
+    assert for_print(image, upright) is image
+    across = format2("62", 50)
+    across.update({"schema": 3, "rotate": 90})
+    image = render(across, PACKAGE, fonts=BUILTIN)
+    assert image.size == (590, 696)
+    assert for_print(image, across).tobytes() == image.transpose(Image.Transpose.ROTATE_90).tobytes()
+    # Nur 0 und 90 wie im Format 2, und das bleibt streng.
+    for wrong in (45, "90", True, 180, None):
+        broken = format2("29", 50)
+        broken.update({"schema": 3, "rotate": wrong})
+        with pytest.raises(RenderError, match="rotate"):
+            Target.of_template(broken)
+    strict = format2("29", 50)
+    strict["rotate"] = 0
+    with pytest.raises(RenderError, match="rotate 90"):
+        Target.of_template(strict)
+    # Ein Format, das dieser Druckdienst nicht kennt, lehnt er ab.
+    future = format2("29", 50)
+    future["schema"] = 4
+    with pytest.raises(RenderError):
+        Target.of_template(future)
+
+
 def test_paper_given_as_known_values_or_left_to_the_catalog():
     # Was die Vorlage über das Papier sagt, muss passen; was fehlt, ergänzt der Katalog.
     sparse = format2("62x29")
@@ -383,7 +424,7 @@ def test_qr_without_content_fails():
 # --- Ablehnen statt raten ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("schema", [3, 0, "1", "2", None, True, 1.5])
+@pytest.mark.parametrize("schema", [4, 0, "1", "2", "3", None, True, 1.5])
 def test_unknown_schema_is_rejected(schema):
     template = load_builtin("package")
     template["schema"] = schema

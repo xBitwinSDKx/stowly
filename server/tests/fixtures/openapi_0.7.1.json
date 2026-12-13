@@ -234,7 +234,6 @@
    },
    "BackupFolderSource": {
     "enum": [
-     "env",
      "mounted",
      "data"
     ],
@@ -1609,7 +1608,6 @@
    },
    "ConfigSource": {
     "enum": [
-     "env",
      "app",
      "default"
     ],
@@ -3825,7 +3823,6 @@
    },
    "PasswordSource": {
     "enum": [
-     "env",
      "app"
     ],
     "type": "string"
@@ -6584,7 +6581,7 @@
   }
  },
  "info": {
-  "version": "0.6.1"
+  "version": "0.7.1"
  },
  "openapi": "3.1.0",
  "paths": {

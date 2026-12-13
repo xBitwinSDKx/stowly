@@ -6,7 +6,7 @@ seit der Einrichtung das erste Passwort, HTTPS, Einstellungen des Servers und da
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from stowly.contract.entities import (
     Barcode,
@@ -14,6 +14,7 @@ from stowly.contract.entities import (
     DateStr,
     DeviceName,
     Model,
+    PackageId,
     ProductName,
     QuantityText,
     TimeOfDay,
@@ -94,7 +95,9 @@ class ErrorCode(StrEnum):
     # 503: Auf dem Server gibt es noch kein Passwort, oder eine Integration, die der Aufruf braucht,
     # ist nicht eingerichtet (Push: kein Kontakt, Sensor: kein Sensor-Token,
     # Updates: aus oder der Updater meldet sich nicht, Pi koppeln: keine CA oder kein Paket für den Pi,
-    # Sicherung jetzt: kein Schlüssel oder kein brauchbarer Ordner, Zurückspielen: kein Neustart möglich).
+    # Sicherung jetzt: kein Schlüssel oder kein brauchbarer Ordner, Zurückspielen: kein Neustart möglich,
+    # KI-Vorschläge und ihre Prüfung: kein Schlüssel, seit 0.8.0 auch in den Einstellungen aus, dann mit
+    # details.reason disabled; so geht nichts an Anthropic).
     NOT_CONFIGURED = "not_configured"
     NOT_FOUND = "not_found"  # 404
     CONFLICT = "conflict"  # 409
@@ -1208,6 +1211,43 @@ LABEL_LENGTH_MIN_MM = print_media.ENDLESS_LENGTH_MIN_MM
 LABEL_LENGTH_MAX_MM = print_media.ENDLESS_LENGTH_MAX_MM
 # Zeilen für den Namen (Feld title).
 LABEL_TITLE_LINES_MAX = 3
+# Seit 0.8.0: Schrift eines Felds in Millimetern (LabelField.size_mm); die App bietet Schritte von 0,2 mm.
+LABEL_FONT_MM_MIN = 2.0
+LABEL_FONT_MM_MAX = 12.0
+LABEL_FONT_MM_STEP = 0.2
+# Seit 0.8.0: QR-Code in Punkten je Modul bei 300 dpi (LabelQr.module_px). Vorlagen von Stowly verlangen
+# mindestens 6 (min_module_px); kleiner liest die Hauptkamera eines Handys aus der Nähe nicht sicher.
+LABEL_QR_MODULE_PX_MIN = 6
+LABEL_QR_MODULE_PX_MAX = 24
+# Module des QR-Codes ohne Ruhezone: Packung Version 1, Zone Version 3 (docs/etiketten.md, 2).
+LABEL_QR_MODULES = {"package": 21, "zone": 29}
+# Seit 0.8.0: Ruhezone in Modulen je Seite, wenn module_px gilt (wie bei der kleinsten Stufe; das Papier um
+# die druckbare Fläche ist weiß). Das QR-Feld ist dann (Module + 2 × Ruhezone) × module_px Punkte groß.
+LABEL_QR_QUIET_MODULES = 3
+# Seit 0.8.0, für die Regler der App: was die Stufen (LabelSize) heute bedeuten. Schrift in mm je Art und Feld,
+# QR-Code in Punkten je Modul bei 300 dpi. Der Generator rechnet mit denselben Werten (test_label_golden.py).
+LABEL_FONT_MM_STAGES: dict[str, dict[str, dict[str, float]]] = {
+    "package": {
+        "title": {"s": 3.4, "m": 4.2, "l": 5.2},
+        "subtitle": {"s": 2.4, "m": 2.8, "l": 3.4},
+        "quantity": {"s": 2.4, "m": 2.8, "l": 3.4},
+        "brand": {"s": 2.4, "m": 2.8, "l": 3.4},
+        "best_before": {"s": 3.2, "m": 4.2, "l": 5.2},
+        "stored": {"s": 2.4, "m": 2.8, "l": 3.4},
+        "id": {"s": 4.8, "m": 6.0, "l": 7.2},
+        "zone": {"s": 2.4, "m": 2.8, "l": 3.4},
+        "text": {"s": 2.4, "m": 2.8, "l": 3.4},
+    },
+    "zone": {
+        "title": {"s": 4.2, "m": 5.6, "l": 7.0},
+        "subtitle": {"s": 2.6, "m": 3.2, "l": 4.0},
+        "text": {"s": 2.6, "m": 3.2, "l": 4.0},
+    },
+}
+LABEL_QR_STAGE_MODULE_PX: dict[str, dict[str, int]] = {
+    "package": {"s": 6, "m": 9, "l": 11},
+    "zone": {"s": 6, "m": 7, "l": 8},
+}
 # Vorschau: Die App wartet so lange nach der letzten Änderung, bevor sie fragt; mehr Vorschauen
 # zugleich lehnt der Server mit 429 (rate_limited) ab.
 LABEL_PREVIEW_DEBOUNCE_MS = 300
@@ -1249,8 +1289,11 @@ class LabelSize(StrEnum):
 
 
 class LabelQrSide(StrEnum):
+    """Wo der QR-Code steht: links oder rechts neben den Feldern, seit 0.8.0 auch in ihrer Spalte."""
+
     LEFT = "left"
     RIGHT = "right"
+    STACKED = "stacked"  # seit 0.8.0: über, unter oder zwischen den Feldern (LabelQr.split)
 
 
 class LabelDateStyle(StrEnum):
@@ -1282,6 +1325,36 @@ class LabelQr(Model):
     size: LabelSize = Field(
         description="Die kleinste Stufe scannt noch sicher (mindestens 6 Pixel je Modul)."
     )
+    module_px: int | None = Field(
+        default=None,
+        ge=LABEL_QR_MODULE_PX_MIN,
+        le=LABEL_QR_MODULE_PX_MAX,
+        description=(
+            "Seit 0.8.0: Punkte je Modul bei 300 dpi; gilt statt size. Die Kante ohne Ruhezone ist "
+            "Module × module_px (LABEL_QR_MODULES), dazu je Seite LABEL_QR_QUIET_MODULES Module Ruhezone. "
+            "Passt das nicht aufs Etikett, lehnt der Server die Gestaltung ab (loc qr.module_px). null = "
+            "size gilt; LABEL_QR_STAGE_MODULE_PX nennt die Punkte der Stufen."
+        ),
+    )
+    split: int | None = Field(
+        default=None,
+        ge=0,
+        le=len(LabelFieldName),
+        description=(
+            "Seit 0.8.0, nur bei side = stacked: so viele der Felder (fields, von oben) stehen über "
+            "dem QR-Code, die übrigen darunter. null = 0; mehr, als Felder da sind, zählt wie alle. Bei "
+            "left und right verwirft der Server den Wert (null): Dieselbe Gestaltung ergibt so dieselbe "
+            "Vorlage."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _split_only_when_stacked(self) -> "LabelQr":
+        # Sonst gälte eine Gestaltung mit überflüssigem split nicht mehr als Vorgabe (labels.template_for
+        # vergleicht die Modelle), und alle Geräte bekämen neue Vorlagen (server/tests/test_label_golden.py).
+        if self.side != LabelQrSide.STACKED and self.split is not None:
+            self.split = None
+        return self
 
 
 class LabelField(Model):
@@ -1293,11 +1366,22 @@ class LabelField(Model):
         le=LABEL_TITLE_LINES_MAX,
         description="Nur beim Namen (title): höchstens so viele Zeilen; sonst null.",
     )
+    size_mm: float | None = Field(
+        default=None,
+        ge=LABEL_FONT_MM_MIN,
+        le=LABEL_FONT_MM_MAX,
+        description=(
+            "Seit 0.8.0: Schriftgröße in mm; gilt statt size. Wird es eng, verkleinert der Server die "
+            "Schrift wie bei den Stufen, bis zu einer Untergrenze, die er selbst ableitet. null = size "
+            "gilt; LABEL_FONT_MM_STAGES nennt die mm der Stufen."
+        ),
+    )
 
 
 class LabelLayout(Model):
     """Die Gestaltung einer Etikettenart. Die Anordnung übernimmt der Server: QR-Code als Quadrat an der
-    gewählten Seite, die Felder untereinander daneben."""
+    gewählten Seite, die Felder untereinander daneben; bei ``qr.side`` = stacked (seit 0.8.0) steht der
+    QR-Code in der Spalte der Felder."""
 
     length_mm: int | None = Field(
         ge=LABEL_LENGTH_MIN_MM,
@@ -1317,10 +1401,24 @@ class LabelLayout(Model):
         max_length=LIMITS["label_text"], description="Eigener Text für das Feld text; darf leer sein."
     )
     divider: bool = Field(description="Trennlinie über der untersten Zeile.")
+    turned: bool = Field(
+        default=False,
+        description=(
+            "Seit 0.8.0: um 90° gedreht gegenüber der Lage, die das Papier vorgibt (ohne turned läuft "
+            "die Schrift längs der längeren Seite). Meist ergibt das ein Hochformat, etwa 25,9 × 50 mm auf "
+            "der 29-mm-Rolle bei 50 mm Länge. Die Vorlage hat dann immer Format 3 (docs/etiketten.md, "
+            "3.4); drucken kann sie nur ein Druckdienst, der 3 in template_schemas meldet."
+        ),
+    )
 
 
 class LabelDesign(Model):
-    """Papier und beide Gestaltungen (``PUT /api/labels/design``)."""
+    """Papier und beide Gestaltungen (``PUT /api/labels/design``).
+
+    Die Angaben seit 0.8.0 (``turned``, ``qr.module_px``, ``qr.split``, ``fields[].size_mm``) sendet die App
+    nur, wenn sie von ihrer Vorgabe abweichen: Ein Server vor 0.8.0 lehnt unbekannte Felder ab (422), auch
+    mit dem Vorgabewert, und nach dem Rückweg des Updaters hält ein offener Tab womöglich noch die neue App.
+    Der Server antwortet mit allen Feldern."""
 
     paper: str = Field(
         max_length=20, description="Kennung des Papiers im Katalog (LabelPaper.id), für alle Drucker."
@@ -1355,7 +1453,8 @@ class LabelDesignState(Model):
 
 
 class LabelPreviewInput(Model):
-    """``POST /api/labels/preview``: ein Etikett rendern, ohne etwas zu speichern."""
+    """``POST /api/labels/preview``: ein Etikett rendern, ohne etwas zu speichern. Für ``layout`` gilt wie bei
+    LabelDesign: Die Angaben seit 0.8.0 sendet die App nur, wenn sie von ihrer Vorgabe abweichen."""
 
     kind: LabelKind
     paper: str = Field(max_length=20, description="Kennung des Papiers im Katalog.")
@@ -1442,9 +1541,17 @@ class AiConfig(Model):
     key_set_at: Timestamp | None = Field(description="Wann der Schlüssel in der App eingetragen wurde.")
     model: AiModel
     model_source: ConfigSource = Field(description="app: in der App gewählt; default: AI_MODEL_DEFAULT.")
-    configured: bool = Field(description="Es gibt einen wirksamen Schlüssel; KI-Vorschläge sind möglich.")
+    configured: bool = Field(
+        description=(
+            "Es gibt einen wirksamen Schlüssel, und KI-Vorschläge sind möglich. Seit 0.8.0 false, wenn sie in "
+            "den Einstellungen aus sind (ai_enabled oder cook_enabled); key_set und key_set_at bleiben dann."
+        )
+    )
     problem: str | None = Field(
-        description="Deutscher Satz, etwa wenn der Schlüssel nach dem Zurückspielen fehlt; null = keins."
+        description=(
+            "Deutscher Satz, etwa wenn der Schlüssel nach dem Zurückspielen fehlt oder (seit 0.8.0) die "
+            "Vorschläge in den Einstellungen aus sind; null = keins."
+        )
     )
     used_today: Count = Field(description="Anfragen heute (Tag in STOWLY_TIMEZONE), für den ganzen Haushalt.")
     daily_limit: int = Field(description="Höchstens so viele Anfragen am Tag (AI_DAILY_MAX).")
@@ -1584,3 +1691,137 @@ class CookJob(Model):
     problem: CookProblem | None = Field(description="Bei failed.")
     used_today: Count
     daily_limit: int
+
+
+# --- Lese-Schnittstelle für andere Programme (seit 0.8.0; docs/plan-0.8.md, Teil 6) ------------------
+#
+# Was läuft ab und wo liegt es, für Homepage (gethomepage.dev), Home Assistant, Kalender, Skripte und
+# Node-RED. Ein Lese-Zugang ist kein Gerät: Er darf nur lesen, nur unter /api/read/v1/, und je Art nur dort;
+# ein Geräte- oder der Sensor-Token gilt dort nicht. Angelegt und gelöscht wird er von einem angemeldeten
+# Gerät (/api/read-tokens). Der Server speichert nur die SHA-256 seines Schlüssels. Die Version steht im
+# Pfad: Felder kommen nur hinzu.
+
+# Abrufe je Minute und Zugang, für beide Arten; darüber 429 rate_limited mit Retry-After (Sekunden). Es zählen
+# nur Abrufe mit gültigem Zugang: 401 und 404 zählen nicht und sperren nichts, auch nicht die Anmeldung.
+READ_RATE_PER_MIN = 60
+# Höchstens so viele Einträge nennt GET /api/read/v1/expiring (sonst truncated), so viele Termine der Kalender.
+READ_EXPIRING_MAX = 500
+READ_CALENDAR_MAX = 1000
+
+ReadTokenName = Annotated[str, Field(min_length=1, max_length=LIMITS["read_token_name"])]
+
+
+class ReadTokenKind(StrEnum):
+    """Wofür ein Lese-Zugang gilt, und nur dafür."""
+
+    API = "api"  # GET /api/read/v1/expiring, der Schlüssel als Authorization: Bearer
+    CALENDAR = "calendar"  # das Kalender-Abo, der Schlüssel in der Adresse (…/calendar/<schlüssel>.ics)
+
+
+class ReadToken(Model):
+    """Ein Lese-Zugang, ohne seinen Schlüssel."""
+
+    id: Uuid
+    name: ReadTokenName
+    kind: ReadTokenKind
+    created_at: Timestamp
+    created_by: str | None = Field(description="Name des Geräts, das ihn angelegt hat; null = unbekannt.")
+    created_by_id: Uuid | None = Field(
+        description=(
+            "Kennung des Geräts, das ihn angelegt hat; null = unbekannt. Ein Zugang gilt weiter, wenn man "
+            "dieses Gerät sperrt."
+        )
+    )
+    last_used_at: Timestamp | None = Field(
+        description="Letzter Abruf mit diesem Schlüssel; null = noch keiner."
+    )
+
+
+class ReadTokenList(Model):
+    """Antwort von ``GET /api/read-tokens``: die gültigen Zugänge, neueste zuerst."""
+
+    tokens: list[ReadToken]
+    limit: int = Field(description="Höchstens so viele Zugänge hat ein Haushalt (LIMITS.read_tokens).")
+
+
+class ReadTokenCreate(Model):
+    """``POST /api/read-tokens``. Gibt es schon LIMITS.read_tokens Zugänge: 409 conflict."""
+
+    name: ReadTokenName
+    kind: ReadTokenKind
+
+
+class ReadTokenCreated(Model):
+    """Antwort von ``POST /api/read-tokens`` (201). Den Schlüssel gibt es nur in dieser Antwort."""
+
+    token: ReadToken
+    secret: str = Field(description="Der Schlüssel (32 Zufallsbytes, URL-sicher); danach nie wieder.")
+    path: str = Field(
+        description=(
+            "Wo er gilt, ohne Ursprung: /api/read/v1/expiring (api) bzw. die Adresse des Kalenders samt "
+            "Schlüssel (calendar)."
+        )
+    )
+
+
+class ReadExpiredFilter(StrEnum):
+    """Parameter ``expired`` von ``GET /api/read/v1/expiring``."""
+
+    INCLUDE = "include"  # Abgelaufenes und bald Ablaufendes (Vorgabe)
+    EXCLUDE = "exclude"  # nur noch nicht Abgelaufenes
+    ONLY = "only"  # nur Abgelaufenes
+
+
+class ReadExpiringItem(Model):
+    """Ein Produkt mit einem MHD in einer Zone: seine Packungen dort mit diesem MHD."""
+
+    name: str = Field(description="Fertig zum Anzeigen, etwa 'Joghurt' oder '2× Joghurt'.")
+    label: str = Field(
+        description=(
+            "Fertig zum Anzeigen, etwa 'Keller · in 3 Tagen', 'Keller · heute' oder "
+            "'Keller · seit 2 Tagen abgelaufen'."
+        )
+    )
+    product_id: Uuid
+    product: str = Field(description="Anzeigename des Produkts (bei Platzhaltern der Barcode).")
+    brand: str = Field(description="Marke; leer = keine.")
+    quantity: str = Field(description="Packungsgröße wie '500 g'; leer = keine.")
+    count: int = Field(ge=1, description="Packungen.")
+    best_before: DateStr
+    days: int = Field(description="Tage bis zum MHD: 0 = heute, negativ = abgelaufen.")
+    state: Literal["ok", "soon", "expired"] = Field(
+        description="Warnstufe wie in der App; ok nur, wenn days weiter reicht als die Vorlaufzeit des Produkts."
+    )
+    zone_id: Uuid
+    zone: str = Field(description="Name der Zone.")
+    packages: list[PackageId] = Field(description="Die Packungs-IDs, älteste zuerst (FIFO).")
+
+
+class ReadExpiring(Model):
+    """Antwort von ``GET /api/read/v1/expiring``."""
+
+    today: DateStr = Field(description="Heute in der Zeitzone des Servers.")
+    timezone: str = Field(description="Die Zeitzone des Servers (STOWLY_TIMEZONE).")
+    expired: int = Field(
+        ge=0, description="Packungen im Ergebnis mit state expired, auch jenseits der Kürzung."
+    )
+    soon: int = Field(
+        ge=0,
+        description=(
+            "Packungen im Ergebnis mit state soon, ebenso: dieselbe Warnstufe wie auf der Seite Warnungen "
+            "und in HaSummary."
+        ),
+    )
+    ok: int = Field(
+        ge=0,
+        description=(
+            "Packungen im Ergebnis mit state ok, ebenso; nur mit days über die Vorlaufzeit des Produkts hinaus, "
+            "sonst 0."
+        ),
+    )
+    count: int = Field(ge=0, description="Einträge im Ergebnis, auch jenseits der Kürzung.")
+    truncated: bool = Field(description="true: nach READ_EXPIRING_MAX Einträgen gekürzt.")
+    updated_at: Timestamp = Field(description="Serverzeit der Antwort.")
+    items: list[ReadExpiringItem] = Field(
+        description="Nach MHD, dann nach Name, dann in der Reihenfolge der Zonen."
+    )

@@ -399,6 +399,11 @@ const COMMAND_FIELDS: Record<(typeof COMMAND_TYPES)[number], Record<string, Fiel
         trash_retention_days: opt(integer(1, 3650)),
         default_printer_id: opt(nullable(uuid)),
         notify_time: opt(timeOfDay),
+        // Seit 0.8.0: Funktionen für alle Geräte ein- und ausschalten.
+        cook_enabled: opt(bool),
+        ai_enabled: opt(bool),
+        shopping_enabled: opt(bool),
+        stats_enabled: opt(bool),
       }),
     ),
   },
@@ -2316,6 +2321,10 @@ export class FakeServer {
         trash_retention_days: 30,
         default_printer_id: null,
         notify_time: "17:00",
+        cook_enabled: true,
+        ai_enabled: true,
+        shopping_enabled: true,
+        stats_enabled: true,
         updated_at: at,
       },
     };

@@ -54,6 +54,24 @@ export const PUSH_PATHS = {"daily": "/warnungen", "test": "/einstellungen", "upd
 export const COOK_DEADLINE_S = 90;
 /** KI-Vorschläge: Ein Gerät startet höchstens alle so viele Sekunden einen Auftrag. */
 export const AI_DEVICE_GAP_S = 30;
+/** Etiketten: kleinste Schrift eines Felds in mm (LabelField.size_mm, seit 0.8.0). */
+export const LABEL_FONT_MM_MIN = 2.0;
+/** Etiketten: größte Schrift eines Felds in mm (LabelField.size_mm, seit 0.8.0). */
+export const LABEL_FONT_MM_MAX = 12.0;
+/** Etiketten: Schritte des Reglers für die Schrift in mm. */
+export const LABEL_FONT_MM_STEP = 0.2;
+/** Etiketten: kleinster QR-Code in Punkten je Modul bei 300 dpi (LabelQr.module_px). */
+export const LABEL_QR_MODULE_PX_MIN = 6;
+/** Etiketten: größter QR-Code in Punkten je Modul bei 300 dpi (LabelQr.module_px). */
+export const LABEL_QR_MODULE_PX_MAX = 24;
+/** Etiketten: Module des QR-Codes ohne Ruhezone je Etikettenart. */
+export const LABEL_QR_MODULES = {"package": 21, "zone": 29};
+/** Etiketten: Ruhezone in Modulen je Seite, wenn LabelQr.module_px gilt. */
+export const LABEL_QR_QUIET_MODULES = 3;
+/** Etiketten: Schrift in mm je Art, Feld und Stufe (LabelSize), wie der Server sie druckt. */
+export const LABEL_FONT_MM_STAGES = {"package": {"title": {"s": 3.4, "m": 4.2, "l": 5.2}, "subtitle": {"s": 2.4, "m": 2.8, "l": 3.4}, "quantity": {"s": 2.4, "m": 2.8, "l": 3.4}, "brand": {"s": 2.4, "m": 2.8, "l": 3.4}, "best_before": {"s": 3.2, "m": 4.2, "l": 5.2}, "stored": {"s": 2.4, "m": 2.8, "l": 3.4}, "id": {"s": 4.8, "m": 6.0, "l": 7.2}, "zone": {"s": 2.4, "m": 2.8, "l": 3.4}, "text": {"s": 2.4, "m": 2.8, "l": 3.4}}, "zone": {"title": {"s": 4.2, "m": 5.6, "l": 7.0}, "subtitle": {"s": 2.6, "m": 3.2, "l": 4.0}, "text": {"s": 2.6, "m": 3.2, "l": 4.0}}};
+/** Etiketten: Punkte je Modul des QR-Codes je Art und Stufe (LabelSize) bei 300 dpi. */
+export const LABEL_QR_STAGE_MODULE_PX = {"package": {"s": 6, "m": 9, "l": 11}, "zone": {"s": 6, "m": 7, "l": 8}};
 /**
  * Eingabegrenzen des Vertrags: Zeichen bei Texten, Anzahl bei Listen, Tage bei Fristen.
  * Kern und Attrappe prüfen damit, bevor ein Befehl entsteht (src/contract/input.ts).
@@ -97,6 +115,8 @@ export const LIMITS = {
   ai_key: 300,
   cook_wish: 200,
   cook_focus: 5,
+  read_token_name: 60,
+  read_tokens: 20,
 } as const;
 /** Fehlercodes der HTTP-Antworten des Druckdienstes (docs/etiketten.md, 5.3). */
 export const SERVICE_ERROR_CODES = [
@@ -110,6 +130,7 @@ export const SERVICE_ERROR_CODES = [
   "not_pending",
   "render_failed",
   "queue_full",
+  "network_conflict",
 ] as const;
 export type ServiceErrorCode = (typeof SERVICE_ERROR_CODES)[number];
 /** Codes in `DriverStatus.errors` und als Fehler eines gescheiterten Auftrags (docs/etiketten.md, 5.5). */
@@ -162,8 +183,10 @@ export const ENDPOINTS = {
   check_update: { method: "POST", path: "/api/update/check" },
   create_ha_sensor_token: { method: "POST", path: "/api/server-config/ha/sensor-token" },
   create_pi_pairing: { method: "POST", path: "/api/pi/pairings" },
+  create_read_token: { method: "POST", path: "/api/read-tokens" },
   delete_ha_sensor_token: { method: "DELETE", path: "/api/server-config/ha/sensor-token" },
   delete_push_subscription: { method: "DELETE", path: "/api/push/subscription" },
+  delete_read_token: { method: "DELETE", path: "/api/read-tokens/{token_id}" },
   delete_restore_previous: { method: "DELETE", path: "/api/restore/previous" },
   download_backup_file: { method: "GET", path: "/api/backup/files/{name}" },
   download_ca: { method: "GET", path: "/api/setup/ca.crt" },
@@ -186,6 +209,7 @@ export const ENDPOINTS = {
   install_update: { method: "POST", path: "/api/update/install" },
   list_devices: { method: "GET", path: "/api/devices" },
   list_events: { method: "GET", path: "/api/events" },
+  list_read_tokens: { method: "GET", path: "/api/read-tokens" },
   login: { method: "POST", path: "/api/auth/login" },
   logout: { method: "POST", path: "/api/auth/logout" },
   lookup_barcode: { method: "GET", path: "/api/lookup/{barcode}" },
@@ -196,6 +220,8 @@ export const ENDPOINTS = {
   preview_label: { method: "POST", path: "/api/labels/preview" },
   put_label_design: { method: "PUT", path: "/api/labels/design" },
   put_push_subscription: { method: "PUT", path: "/api/push/subscription" },
+  read_calendar: { method: "GET", path: "/api/read/v1/calendar/{key}.ics" },
+  read_expiring: { method: "GET", path: "/api/read/v1/expiring" },
   refresh_lookup: { method: "POST", path: "/api/lookup/{barcode}/refresh" },
   reset_label_design: { method: "DELETE", path: "/api/labels/design" },
   revoke_device: { method: "DELETE", path: "/api/devices/{device_id}" },
@@ -253,9 +279,9 @@ export interface AiConfig {
   model: AiModel;
   /** app: in der App gewählt; default: AI_MODEL_DEFAULT. */
   model_source: ConfigSource;
-  /** Es gibt einen wirksamen Schlüssel; KI-Vorschläge sind möglich. */
+  /** Es gibt einen wirksamen Schlüssel, und KI-Vorschläge sind möglich. Seit 0.8.0 false, wenn sie in den Einstellungen aus sind (ai_enabled oder cook_enabled); key_set und key_set_at bleiben dann. */
   configured: boolean;
-  /** Deutscher Satz, etwa wenn der Schlüssel nach dem Zurückspielen fehlt; null = keins. */
+  /** Deutscher Satz, etwa wenn der Schlüssel nach dem Zurückspielen fehlt oder (seit 0.8.0) die Vorschläge in den Einstellungen aus sind; null = keins. */
   problem: string | null;
   /** Anfragen heute (Tag in STOWLY_TIMEZONE), für den ganzen Haushalt. */
   used_today: number;
@@ -1054,7 +1080,10 @@ export interface HostHealth {
   memory_available_mb?: number | null;
 }
 
-/** Einstellungen des Haushalts; gelten für alle Geräte. */
+/**
+ * Einstellungen des Haushalts; gelten für alle Geräte. Die Schalter `*_enabled` gibt es seit
+ * 0.8.0; fehlt einer (älterer Server, ältere Sicherung), gilt er als an.
+ */
 export interface HouseholdSettings {
   zone_mode: ZoneMode;
   /** Primärzone; null = erste Zone der Reihenfolge. */
@@ -1067,6 +1096,14 @@ export interface HouseholdSettings {
   default_printer_id: string | null;
   /** Uhrzeit der täglichen Push-Nachricht, "HH:MM" in der Zeitzone des Servers (STOWLY_TIMEZONE). */
   notify_time: string;
+  /** Seit 0.8.0: „Was koche ich?“ ist an (Menüpunkt, Knopf bei den Warnungen). */
+  cook_enabled?: boolean;
+  /** Seit 0.8.0: Vorschläge von Claude sind an; sie wirken nur zusammen mit cook_enabled. Ist einer der beiden aus, lehnt der Server POST /api/cook/ideas mit 503 ab (details.reason: disabled); der Schlüssel bleibt gespeichert. */
+  ai_enabled?: boolean;
+  /** Seit 0.8.0: Die Einkaufsliste ist an. Aus = sie ruht: Die App blendet sie aus, Bring! bekommt nichts, HaSummary meldet sie leer; die Einträge zum Mindestbestand führt der Server weiter. */
+  shopping_enabled?: boolean;
+  /** Seit 0.8.0: Die Statistik ist an; aus blendet nur die App sie aus. */
+  stats_enabled?: boolean;
   updated_at: string;
 }
 
@@ -1121,7 +1158,14 @@ export interface IntegrationStatus {
 /** Wie MHD und Einlagerdatum gedruckt werden. */
 export type LabelDateStyle = "long" | "short";
 
-/** Papier und beide Gestaltungen (`PUT /api/labels/design`). */
+/**
+ * Papier und beide Gestaltungen (`PUT /api/labels/design`).
+ *
+ * Die Angaben seit 0.8.0 (`turned`, `qr.module_px`, `qr.split`, `fields[].size_mm`) sendet die App
+ * nur, wenn sie von ihrer Vorgabe abweichen: Ein Server vor 0.8.0 lehnt unbekannte Felder ab (422), auch
+ * mit dem Vorgabewert, und nach dem Rückweg des Updaters hält ein offener Tab womöglich noch die neue App.
+ * Der Server antwortet mit allen Feldern.
+ */
 export interface LabelDesign {
   /** Kennung des Papiers im Katalog (LabelPaper.id), für alle Drucker. */
   paper: string;
@@ -1148,6 +1192,8 @@ export interface LabelField {
   size: LabelSize;
   /** Nur beim Namen (title): höchstens so viele Zeilen; sonst null. */
   lines?: number | null;
+  /** Seit 0.8.0: Schriftgröße in mm; gilt statt size. Wird es eng, verkleinert der Server die Schrift wie bei den Stufen, bis zu einer Untergrenze, die er selbst ableitet. null = size gilt; LABEL_FONT_MM_STAGES nennt die mm der Stufen. */
+  size_mm?: number | null;
 }
 
 /** Was eine Zeile zeigt. Packungs-Etiketten können alle, Zonen-Etiketten nur ZONE_LABEL_FIELDS. */
@@ -1167,7 +1213,8 @@ export type LabelKind = "package" | "zone";
 
 /**
  * Die Gestaltung einer Etikettenart. Die Anordnung übernimmt der Server: QR-Code als Quadrat an der
- * gewählten Seite, die Felder untereinander daneben.
+ * gewählten Seite, die Felder untereinander daneben; bei `qr.side` = stacked (seit 0.8.0) steht der
+ * QR-Code in der Spalte der Felder.
  */
 export interface LabelLayout {
   /** Länge des Etiketts auf einer Endlosrolle; null bei gestanzten Etiketten. */
@@ -1180,6 +1227,8 @@ export interface LabelLayout {
   text: string;
   /** Trennlinie über der untersten Zeile. */
   divider: boolean;
+  /** Seit 0.8.0: um 90° gedreht gegenüber der Lage, die das Papier vorgibt (ohne turned läuft die Schrift längs der längeren Seite). Meist ergibt das ein Hochformat, etwa 25,9 × 50 mm auf der 29-mm-Rolle bei 50 mm Länge. Die Vorlage hat dann immer Format 3 (docs/etiketten.md, 3.4); drucken kann sie nur ein Druckdienst, der 3 in template_schemas meldet. */
+  turned?: boolean;
 }
 
 /** Ein Papier des Katalogs (`print/stowly_print/media.py`). */
@@ -1209,7 +1258,10 @@ export interface LabelPreview {
   notes: string[];
 }
 
-/** `POST /api/labels/preview`: ein Etikett rendern, ohne etwas zu speichern. */
+/**
+ * `POST /api/labels/preview`: ein Etikett rendern, ohne etwas zu speichern. Für `layout` gilt wie bei
+ * LabelDesign: Die Angaben seit 0.8.0 sendet die App nur, wenn sie von ihrer Vorgabe abweichen.
+ */
 export interface LabelPreviewInput {
   kind: LabelKind;
   /** Kennung des Papiers im Katalog. */
@@ -1223,9 +1275,14 @@ export interface LabelQr {
   side: LabelQrSide;
   /** Die kleinste Stufe scannt noch sicher (mindestens 6 Pixel je Modul). */
   size: LabelSize;
+  /** Seit 0.8.0: Punkte je Modul bei 300 dpi; gilt statt size. Die Kante ohne Ruhezone ist Module × module_px (LABEL_QR_MODULES), dazu je Seite LABEL_QR_QUIET_MODULES Module Ruhezone. Passt das nicht aufs Etikett, lehnt der Server die Gestaltung ab (loc qr.module_px). null = size gilt; LABEL_QR_STAGE_MODULE_PX nennt die Punkte der Stufen. */
+  module_px?: number | null;
+  /** Seit 0.8.0, nur bei side = stacked: so viele der Felder (fields, von oben) stehen über dem QR-Code, die übrigen darunter. null = 0; mehr, als Felder da sind, zählt wie alle. Bei left und right verwirft der Server den Wert (null): Dieselbe Gestaltung ergibt so dieselbe Vorlage. */
+  split?: number | null;
 }
 
-export type LabelQrSide = "left" | "right";
+/** Wo der QR-Code steht: links oder rechts neben den Feldern, seit 0.8.0 auch in ihrer Spalte. */
+export type LabelQrSide = "left" | "right" | "stacked";
 
 /** Größe eines Felds oder des QR-Codes: feste Millimeter, auf jedem Papier dieselben. */
 export type LabelSize = "s" | "m" | "l";
@@ -1629,6 +1686,97 @@ export interface PushTestResult {
 
 export type PushTestStatus = "sent" | "gone" | "rejected" | "failed";
 
+/** Parameter `expired` von `GET /api/read/v1/expiring`. */
+export type ReadExpiredFilter = "include" | "exclude" | "only";
+
+/** Antwort von `GET /api/read/v1/expiring`. */
+export interface ReadExpiring {
+  /** Heute in der Zeitzone des Servers. */
+  today: string;
+  /** Die Zeitzone des Servers (STOWLY_TIMEZONE). */
+  timezone: string;
+  /** Packungen im Ergebnis mit state expired, auch jenseits der Kürzung. */
+  expired: number;
+  /** Packungen im Ergebnis mit state soon, ebenso: dieselbe Warnstufe wie auf der Seite Warnungen und in HaSummary. */
+  soon: number;
+  /** Packungen im Ergebnis mit state ok, ebenso; nur mit days über die Vorlaufzeit des Produkts hinaus, sonst 0. */
+  ok: number;
+  /** Einträge im Ergebnis, auch jenseits der Kürzung. */
+  count: number;
+  /** true: nach READ_EXPIRING_MAX Einträgen gekürzt. */
+  truncated: boolean;
+  /** Serverzeit der Antwort. */
+  updated_at: string;
+  /** Nach MHD, dann nach Name, dann in der Reihenfolge der Zonen. */
+  items: ReadExpiringItem[];
+}
+
+/** Ein Produkt mit einem MHD in einer Zone: seine Packungen dort mit diesem MHD. */
+export interface ReadExpiringItem {
+  /** Fertig zum Anzeigen, etwa 'Joghurt' oder '2× Joghurt'. */
+  name: string;
+  /** Fertig zum Anzeigen, etwa 'Keller · in 3 Tagen', 'Keller · heute' oder 'Keller · seit 2 Tagen abgelaufen'. */
+  label: string;
+  product_id: string;
+  /** Anzeigename des Produkts (bei Platzhaltern der Barcode). */
+  product: string;
+  /** Marke; leer = keine. */
+  brand: string;
+  /** Packungsgröße wie '500 g'; leer = keine. */
+  quantity: string;
+  /** Packungen. */
+  count: number;
+  best_before: string;
+  /** Tage bis zum MHD: 0 = heute, negativ = abgelaufen. */
+  days: number;
+  /** Warnstufe wie in der App; ok nur, wenn days weiter reicht als die Vorlaufzeit des Produkts. */
+  state: "ok" | "soon" | "expired";
+  zone_id: string;
+  /** Name der Zone. */
+  zone: string;
+  /** Die Packungs-IDs, älteste zuerst (FIFO). */
+  packages: string[];
+}
+
+/** Ein Lese-Zugang, ohne seinen Schlüssel. */
+export interface ReadToken {
+  id: string;
+  name: string;
+  kind: ReadTokenKind;
+  created_at: string;
+  /** Name des Geräts, das ihn angelegt hat; null = unbekannt. */
+  created_by: string | null;
+  /** Kennung des Geräts, das ihn angelegt hat; null = unbekannt. Ein Zugang gilt weiter, wenn man dieses Gerät sperrt. */
+  created_by_id: string | null;
+  /** Letzter Abruf mit diesem Schlüssel; null = noch keiner. */
+  last_used_at: string | null;
+}
+
+/** `POST /api/read-tokens`. Gibt es schon LIMITS.read_tokens Zugänge: 409 conflict. */
+export interface ReadTokenCreate {
+  name: string;
+  kind: ReadTokenKind;
+}
+
+/** Antwort von `POST /api/read-tokens` (201). Den Schlüssel gibt es nur in dieser Antwort. */
+export interface ReadTokenCreated {
+  token: ReadToken;
+  /** Der Schlüssel (32 Zufallsbytes, URL-sicher); danach nie wieder. */
+  secret: string;
+  /** Wo er gilt, ohne Ursprung: /api/read/v1/expiring (api) bzw. die Adresse des Kalenders samt Schlüssel (calendar). */
+  path: string;
+}
+
+/** Wofür ein Lese-Zugang gilt, und nur dafür. */
+export type ReadTokenKind = "api" | "calendar";
+
+/** Antwort von `GET /api/read-tokens`: die gültigen Zugänge, neueste zuerst. */
+export interface ReadTokenList {
+  tokens: ReadToken[];
+  /** Höchstens so viele Zugänge hat ein Haushalt (LIMITS.read_tokens). */
+  limit: number;
+}
+
 export type RejectCode = "invalid" | "not_found" | "id_conflict" | "last_zone" | "internal";
 
 /** Warum eine Packung entnommen wurde (Grundlage der Statistik in Stufe 2). */
@@ -1750,6 +1898,24 @@ export interface ServerPrinterConfig {
   media: string;
 }
 
+/**
+ * Das Zertifikat, mit dem der Dienst HTTPS spricht (seit 0.8.0). Nur zur Anzeige: Welche Adressen es
+ * deckt und ob ein Gerät ihm traut, leitet die App daraus nicht ab.
+ */
+export interface ServiceCertificate {
+  origin: ServiceCertificateOrigin;
+  issuer: string | null;
+  not_after: string | null;
+}
+
+/**
+ * Woher das Zertifikat für HTTPS stammt (seit 0.8.0). Entscheidend ist der Inhalt, nicht der Ort: Nur
+ * die Datei, die das letzte Koppeln geschrieben hat (ihre SHA-256 steht in `pairing.json`), ist
+ * `stowly`; bei einer `pairing.json` aus 0.7.x zählt der Ablauf, den sie nennt. Jedes andere ist
+ * `own`, auch ein fremdes in `tls/pi.crt` (dort hält neu koppeln an) und jedes ohne `pairing.json`.
+ */
+export type ServiceCertificateOrigin = "stowly" | "own";
+
 /** Antwort von `GET /v1/health`. */
 export interface ServiceHealth {
   app: string;
@@ -1761,6 +1927,8 @@ export interface ServiceHealth {
   host: HostHealth | null;
   printers: ServicePrinter[];
   template_schemas?: number[];
+  certificate?: ServiceCertificate | null;
+  network?: ServiceNetwork | null;
 }
 
 /** Antwort auf das Einreichen und Abfragen eines Auftrags. */
@@ -1798,6 +1966,37 @@ export interface ServiceJobRequest {
 /** Zustand eines Auftrags im Druckdienst. */
 export type ServiceJobState = "queued" | "printing" | "printed" | "sent" | "failed" | "unknown";
 
+/** Das WLAN des Pi (seit 0.8.0, `Health.network`). Das Passwort eines WLANs steht nie darin. */
+export interface ServiceNetwork {
+  mode: ServiceNetworkMode;
+  address: string | null;
+  own_ssid: string | null;
+  power: ServiceRadioPower;
+  switching: boolean;
+  persistent: boolean;
+  error: string | null;
+}
+
+/** In welchem WLAN der Pi ist (seit 0.8.0). */
+export type ServiceNetworkMode = "home" | "own";
+
+/**
+ * `POST /v1/network` (seit 0.8.0, nur am Pi): Modus oder Reichweite wechseln. Gesendet wie ein Auftrag:
+ * ein JSON-Objekt, gern als `text/plain`, mit dem Token des Pi im Rumpf (`"token"`) oder als Bearer;
+ * weitere Schlüssel übergeht der Dienst wie bei Aufträgen. Was fehlt, bleibt; die Reichweite gilt nur im
+ * eigenen WLAN und bleibt im Heim-WLAN gespeichert, bis er dorthin wechselt.
+ *
+ * Antworten, jeweils mit `NetworkInfo`: 202, wenn der Helfer den Auftrag in wenigen Sekunden ausführt
+ * (`switching` true nur bei einem Wechsel des Modus; dann verschwindet der Pi aus diesem WLAN); 200, wenn
+ * nichts zu tun ist. 400 `invalid_request`: kein Objekt, weder `mode` noch `power`, oder ein
+ * unbekannter Wert. 401 wie bei Aufträgen. 404: Dieser Druckdienst kann nicht umschalten (älter als 0.8.0,
+ * kein Pi, oder der Helfer fehlt; dann fehlt auch `Health.network`). 409 `network_conflict`.
+ */
+export interface ServiceNetworkRequest {
+  mode?: ServiceNetworkMode | null;
+  power?: ServiceRadioPower | null;
+}
+
 /**
  * Ein Papier, wie es eine Vorlage nennt (`media` im Format 2) und wie ein Drucker die eingelegte
  * Rolle meldet (`PrinterInfo.loaded`). Längenangaben in Millimetern.
@@ -1819,6 +2018,9 @@ export interface ServicePrinter {
   loaded?: ServicePaper | null;
 }
 
+/** Reichweite im eigenen WLAN (seit 0.8.0): die Sendeleistung von wlan0, nur zum Verringern. */
+export type ServiceRadioPower = "normal" | "medium" | "low";
+
 export interface SettingsChanges {
   zone_mode?: ZoneMode;
   primary_zone_id?: string | null;
@@ -1827,6 +2029,14 @@ export interface SettingsChanges {
   default_printer_id?: string | null;
   /** Seit Protokoll 2. */
   notify_time?: string;
+  /** Seit 0.8.0. */
+  cook_enabled?: boolean;
+  /** Seit 0.8.0. */
+  ai_enabled?: boolean;
+  /** Seit 0.8.0. */
+  shopping_enabled?: boolean;
+  /** Seit 0.8.0. */
+  stats_enabled?: boolean;
 }
 
 export interface SetupAddress {

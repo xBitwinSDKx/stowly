@@ -601,7 +601,9 @@ def _paper(template: dict[str, Any]) -> tuple[catalog.PaperSpec | None, float | 
 
     ``(None, None, 0)`` heißt: Format 1 ohne ``media.id``, es gilt das Papier des Druckers. Was die
     Vorlage über ihr Papier sagt, muss zum Katalog passen; ``kind``, ``width_mm`` und bei gestanzten
-    ``length_mm`` dürfen fehlen, dann gilt der Katalog. Format 1 wird nie gedreht.
+    ``length_mm`` dürfen fehlen, dann gilt der Katalog. Format 1 wird nie gedreht. Format 2 dreht genau
+    dann, wenn das Papier es verlangt (``catalog.rotated``); Format 3 (seit 0.8.0) ist Format 2 mit frei
+    gewählter Drehung, 0 oder 90 (``LabelLayout.turned``, docs/etiketten.md, 3.4).
     """
     schema = template.get("schema")
     media = template.get("media")
@@ -637,6 +639,8 @@ def _paper(template: dict[str, Any]) -> tuple[catalog.PaperSpec | None, float | 
     rotate = template.get("rotate", 0)
     if isinstance(rotate, bool) or not isinstance(rotate, (int, float)) or rotate not in ROTATIONS:
         raise RenderError("'rotate' muss 0 oder 90 sein.")
+    if schema == 3:
+        return paper, length_mm, 90 if rotate == 90 else 0
     expected = 90 if catalog.rotated(paper, length_mm) else 0
     if rotate != expected:
         what = (

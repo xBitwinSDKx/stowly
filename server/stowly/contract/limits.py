@@ -57,5 +57,8 @@ LIMITS: Final = MappingProxyType(
         "ai_key": 300,  # API-Schlüssel von Anthropic (sk-ant-…, heute um 108 Zeichen)
         "cook_wish": 200,  # Wunsch zu den KI-Vorschlägen („vegetarisch, schnell, für 2“)
         "cook_focus": 5,  # gewählte Zutaten (Produkte), auf die die KI-Vorschläge setzen sollen
+        # Seit 0.8.0 (docs/plan-0.8.md):
+        "read_token_name": 60,  # Name eines Lese-Zugangs für andere Programme („Homepage“)
+        "read_tokens": 20,  # Lese-Zugänge des Haushalts, beide Arten zusammen, 1 bis …
     }
 )

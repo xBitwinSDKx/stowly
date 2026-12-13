@@ -225,7 +225,8 @@ def test_save_generates_the_templates_and_every_device_gets_them(client, make_de
     phone, tablet = make_device("Handy"), make_device("Tablet")
     design = custom(qr={"side": "right", "size": "m"})
     answer = put_design(client, phone, design)
-    assert answer["design"] == design
+    # Zurück kommt sie mit allen Feldern, auch denen seit 0.8.0 mit ihrer Vorgabe.
+    assert answer["design"] == LabelDesign.model_validate(design).model_dump(mode="json")
     assert answer["is_default"] is False and answer["updated_at"] is not None
     expected = labels.build_template(LabelKind.PACKAGE, "62", LabelDesign.model_validate(design).package)
     assert answer["templates"] == {"package": template_hash(expected), "zone": BUILTIN["zone"]}

@@ -20,8 +20,9 @@ def _unknown_device() -> ApiError:
 @router.get("", operation_id="list_devices", response_model=DeviceList)
 def list_devices(response: Response, device: CurrentDevice, con: Db) -> dict:
     # Kein Docstring: Er stünde als Beschreibung im Vertrag (docs/openapi.json).
-    # Alle Geräte, auch gesperrte; das eigene mit current: true.
-    rows = con.execute("SELECT * FROM devices ORDER BY created_at, id").fetchall()
+    # Alle Geräte, auch gesperrte; das eigene mit current: true. Bei gleichem created_at (die Uhr unter Windows
+    # ist grob) entscheidet die Reihenfolge des Anlegens (rowid), nicht die zufällige id.
+    rows = con.execute("SELECT * FROM devices ORDER BY created_at, rowid").fetchall()
     response.headers["Cache-Control"] = "no-store"
     return {"devices": [records.device(row, device["id"]) for row in rows]}
 

@@ -23,6 +23,8 @@ from stowly.api import (
     pi,
     products,
     push,
+    read,
+    readtokens,
     restore,
     serverconfig,
     setup,
@@ -59,5 +61,8 @@ router.include_router(products.router)
 # 0.6.0: Was koche ich? (KI-Vorschläge einrichten und abfragen)
 router.include_router(aiconfig.router)
 router.include_router(cook.router)
+# 0.8.0: Lese-Schnittstelle für andere Programme und ihre Zugänge
+router.include_router(readtokens.router)
+router.include_router(read.router)
 
 __all__ = ["router"]

@@ -175,6 +175,11 @@ class SettingsChanges(Model):
     trash_retention_days: int = Field(default=None, ge=1, le=LIMITS["retention_days"])
     default_printer_id: Uuid | None = None
     notify_time: TimeOfDay = Field(default=None, description="Seit Protokoll 2.")
+    # Seit 0.8.0, weiter Protokoll 2: Ein älterer Server lehnt einen Befehl mit diesen Feldern ab.
+    cook_enabled: bool = Field(default=None, description="Seit 0.8.0.")
+    ai_enabled: bool = Field(default=None, description="Seit 0.8.0.")
+    shopping_enabled: bool = Field(default=None, description="Seit 0.8.0.")
+    stats_enabled: bool = Field(default=None, description="Seit 0.8.0.")
 
 
 class CmdSettingsUpdate(CommandBase):

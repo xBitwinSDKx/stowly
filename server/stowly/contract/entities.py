@@ -184,7 +184,8 @@ class Package(Model):
 
 
 class HouseholdSettings(Model):
-    """Einstellungen des Haushalts; gelten für alle Geräte."""
+    """Einstellungen des Haushalts; gelten für alle Geräte. Die Schalter ``*_enabled`` gibt es seit
+    0.8.0; fehlt einer (älterer Server, ältere Sicherung), gilt er als an."""
 
     zone_mode: ZoneMode
     primary_zone_id: Uuid | None = Field(description="Primärzone; null = erste Zone der Reihenfolge.")
@@ -195,6 +196,29 @@ class HouseholdSettings(Model):
     default_printer_id: Uuid | None = Field(description="Drucker für Zonen ohne eigenen Drucker.")
     notify_time: TimeOfDay = Field(
         description='Uhrzeit der täglichen Push-Nachricht, "HH:MM" in der Zeitzone des Servers (STOWLY_TIMEZONE).'
+    )
+    cook_enabled: bool = Field(
+        default=True,
+        description="Seit 0.8.0: „Was koche ich?“ ist an (Menüpunkt, Knopf bei den Warnungen).",
+    )
+    ai_enabled: bool = Field(
+        default=True,
+        description=(
+            "Seit 0.8.0: Vorschläge von Claude sind an; sie wirken nur zusammen mit cook_enabled. Ist "
+            "einer der beiden aus, lehnt der Server POST /api/cook/ideas mit 503 ab (details.reason: "
+            "disabled); der Schlüssel bleibt gespeichert."
+        ),
+    )
+    shopping_enabled: bool = Field(
+        default=True,
+        description=(
+            "Seit 0.8.0: Die Einkaufsliste ist an. Aus = sie ruht: Die App blendet sie aus, Bring! "
+            "bekommt nichts, HaSummary meldet sie leer; die Einträge zum Mindestbestand führt der "
+            "Server weiter."
+        ),
+    )
+    stats_enabled: bool = Field(
+        default=True, description="Seit 0.8.0: Die Statistik ist an; aus blendet nur die App sie aus."
     )
     updated_at: Timestamp
 

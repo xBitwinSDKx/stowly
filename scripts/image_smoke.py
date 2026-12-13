@@ -91,7 +91,7 @@ RELEASED = "ghcr.io/xbitwinsdkx/stowly"
 # (c) liegt zwischen OLD_VERSION und RUNNING_VERSION eine Migration oder eine andere Ablage der Daten, braucht
 #     Stufe 5 zusätzlich den Weg von OLD_VERSION. Heute haben beide Wege dieselben Eingaben (keine Migration
 #     seit 0006, derselbe Klon-Rumpf).
-RUNNING_VERSION = "0.7.1"
+RUNNING_VERSION = "0.7.0"
 # Die letzte Version mit der alten Umgebung: ENV im Image, die alte Probe, und die Werte der Abbruch-Liste
 # galten noch. Von ihr kommen die Reste (Stufen 1 und 3), und von hier startet Stufe 7.
 OLD_VERSION = "0.6.1"

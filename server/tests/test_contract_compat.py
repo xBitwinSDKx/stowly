@@ -1,19 +1,19 @@
-"""Eine App von 0.6.1 arbeitet mit diesem Server weiter (docs/plan-0.7.md, Teil 2, „Vertrag“).
+"""Ältere Apps arbeiten mit diesem Server weiter (docs/plan-0.8.md, „Vertrag und ältere Geräte“).
 
-Nach einem Update läuft auf manchem Gerät noch eine Weile die zwischengespeicherte App der vorigen Version; sie
-spricht den Vertrag von 0.6.1. Der Test vergleicht deshalb das Vertragsdokument, wie es
-``python -m stowly.contract.export`` schreibt, mit dem von 0.6.1:
+Nach einem Update läuft auf manchem Gerät noch eine Weile die zwischengespeicherte App der vorigen Version. Der
+Test vergleicht deshalb das Vertragsdokument, wie es ``python -m stowly.contract.export`` schreibt, mit dem von
+0.7.1. Das glich dem von 0.6.1 bis auf den Wert ``env``, den drei Aufzählungen verloren (docs/plan-0.7.md,
+Teil 2, „Vertrag“); was eine App von 0.7.1 nicht stört, stört deshalb auch eine von 0.6.1 nicht.
 
-* dieselben Pfade und Methoden, je mit denselben Parametern, Rümpfen und Antworten;
-* dieselben Modelle, je mit denselben Feldern, denselben Typen samt Grenzen und Mustern und derselben Pflicht;
-* Aufzählungen verlieren höchstens den Wert ``env``, sonst ändert sich keine.
+Seit 0.8.0 darf dazukommen, was eine ältere App nicht liest und nicht schicken muss:
 
-``env`` fällt aus ``PasswordSource``, ``ConfigSource`` und ``BackupFolderSource``, denn kein Wert kommt mehr aus
-der Umgebung. Eine App von 0.6.1 kommt damit zurecht: Sie prüft die Quellen nur als Text (``web/src/core/http.ts``
-von 0.6.1, Zeilen 470, 493 und 497) oder gegen eine Menge, die ``app`` und ``default`` enthält
-(``web/src/core/ai.ts``, Zeile 47). Ohne ``env`` sperrt sie nur kein Feld mehr.
+* neue Pfade und Methoden und neue Modelle;
+* neue Felder eines Modells, die keine Pflicht sind (``required`` bleibt, wie es war);
+* neue Werte einer Aufzählung, aber nur die aus ``ADDED``, je mit Begründung.
 
-Beschreibungen, Titel und Namen der Operationen zählen nicht: Keine App liest sie.
+Alles andere scheitert: was fehlt, umbenannt ist oder einen anderen Typ, andere Grenzen oder ein anderes Muster
+hat, und jede Änderung an einer Operation, die 0.7.1 kennt (Parameter, Rumpf, Antworten). Beschreibungen, Titel
+und Namen der Operationen zählen nicht: Keine App liest sie.
 """
 
 import json
@@ -24,16 +24,37 @@ import pytest
 
 from stowly.contract import export
 
-# Das Vertragsdokument von 0.6.1 (git show v0.6.1:docs/openapi.json), gekürzt mit ``skeleton``.
-FIXTURE = Path(__file__).parent / "fixtures" / "openapi_0.6.1.json"
-OLD_VERSION = "0.6.1"
+# Das Vertragsdokument von 0.7.1 (git show v0.7.1:docs/openapi.json), gekürzt mit ``skeleton`` und geschrieben
+# mit json.dumps(…, indent=1, ensure_ascii=False, sort_keys=True) und einem Zeilenende.
+FIXTURE = Path(__file__).parent / "fixtures" / "openapi_0.7.1.json"
+OLD_VERSION = "0.7.1"
 # Was nur Menschen lesen.
 ANNOTATIONS = frozenset({"description", "summary", "title", "tags", "operationId"})
 # Darunter stehen Namen (von Pfaden, Modellen, Feldern, Antworten), keine Schlüsselwörter von JSON Schema: Ein
 # Feld darf „title“ heißen (CookIdea).
 NAMES = frozenset({"paths", "schemas", "properties", "responses", "content", "mapping"})
-# Diesen Wert darf eine Aufzählung verlieren, sonst keinen.
-DROPPED = "env"
+# Unter diesen Namen darf Neues dazukommen: Modelle und Felder. Ob ein neues Feld Pflicht ist, prüft der
+# Vergleich von ``required``. Neue Operationen lässt ``test_every_route_of_0_7_1_is_still_there_unchanged`` zu.
+OPEN = frozenset({"schemas", "properties"})
+# Diese Modelle reicht die App vom Druckdienst ungeprüft an printer.report weiter, und ein älterer Server lehnt
+# dort unbekannte Felder ab: Auch neue Felder ohne Pflicht stören. Darum stehen certificate und network oben in
+# ServiceHealth, nicht in host.
+FORWARDED = {
+    "HostHealth": "host in web/src/core/print/engine.ts (reportPrinter)",
+    "DriverStatus": "status in web/src/core/print/engine.ts (reportPrinter, connection.service.status)",
+}
+# Neue Werte einer Aufzählung, die eine ältere App vorfinden kann: je Stelle (wie ``differences`` sie nennt) der
+# Wert und warum eine App von 0.7.1 damit zurechtkommt.
+ADDED: dict[str, dict[str, str]] = {
+    "Modelle.LabelQrSide.enum": {
+        "stacked": (
+            "QR-Code in der Spalte der Felder (seit 0.8.0). Die App von 0.7.1 zeigt dann keine Seite als gewählt "
+            "(SegmentedControl ohne passende Möglichkeit), die Vorschau rendert der Server richtig, und beim "
+            "Speichern behält sie den Wert, bis man links oder rechts wählt (features/labels/index.tsx von "
+            "0.7.1, Zeile 439)."
+        ),
+    },
+}
 METHODS = ("get", "put", "post", "patch", "delete")
 
 
@@ -58,17 +79,21 @@ def shown(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-def _names(old: dict[str, Any], new: dict[str, Any], where: str) -> list[str]:
+def _names(old: dict[str, Any], new: dict[str, Any], where: str, key: str) -> list[str]:
+    """Die Namen unter ``key`` (einem aus ``NAMES``): Keiner darf fehlen, neue gibt es nur unter ``OPEN``."""
     found = [f"{where}: {name} fehlt" for name in sorted(old.keys() - new.keys())]
-    found += [f"{where}: {name} ist neu" for name in sorted(new.keys() - old.keys())]
+    closed = key not in OPEN or where in {f"Modelle.{model}.properties" for model in FORWARDED}
+    if closed:
+        found += [f"{where}: {name} ist neu" for name in sorted(new.keys() - old.keys())]
     for name in sorted(old.keys() & new.keys()):
         found += differences(old[name], new[name], f"{where}.{name}")
     return found
 
 
 def _enum(old: list[Any], new: list[Any], where: str) -> list[str]:
-    lost = [value for value in old if value not in new and value != DROPPED]
-    added = [value for value in new if value not in old]
+    lost = [value for value in old if value not in new]
+    allowed = ADDED.get(where, {})
+    added = [value for value in new if value not in old and value not in allowed]
     found = [f"{where}: verliert {shown(lost)}"] if lost else []
     return found + ([f"{where}: neu sind {shown(added)}"] if added else [])
 
@@ -82,7 +107,7 @@ def differences(old: Any, new: Any, where: str) -> list[str]:
         for key in sorted(old.keys() & new.keys()):
             inner = f"{where}.{key}"
             if key in NAMES and isinstance(old[key], dict) and isinstance(new[key], dict):
-                found += _names(old[key], new[key], inner)
+                found += _names(old[key], new[key], inner, key)
             elif key == "enum" and isinstance(old[key], list) and isinstance(new[key], list):
                 found += _enum(old[key], new[key], inner)
             elif key == "required" and isinstance(old[key], list) and isinstance(new[key], list):
@@ -110,6 +135,16 @@ def operations(document: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def at(schemas: dict[str, Any], where: str) -> Any:
+    """Der Knoten an einer Stelle wie ``Modelle.LabelQrSide.enum`` (Namen enthalten keinen Punkt)."""
+    first, *rest = where.split(".")
+    assert first == "Modelle", where
+    node: Any = schemas
+    for part in rest:
+        node = node[part]
+    return node
+
+
 @pytest.fixture(scope="module")
 def old() -> dict[str, Any]:
     contract = json.loads(FIXTURE.read_text("utf-8"))
@@ -125,26 +160,44 @@ def new() -> dict[str, Any]:
     return skeleton(export.contract_document())
 
 
-def test_every_route_of_0_6_1_is_still_there_unchanged(old: dict[str, Any], new: dict[str, Any]) -> None:
-    """Dieselben Pfade und Methoden, je mit denselben Parametern, Rümpfen und Antworten."""
+def test_every_route_of_0_7_1_is_still_there_unchanged(old: dict[str, Any], new: dict[str, Any]) -> None:
+    """Dieselben Pfade und Methoden wie in 0.7.1, je mit denselben Parametern, Rümpfen und Antworten. Neue
+    dürfen dazukommen: Eine ältere App ruft sie nicht auf."""
     before, after = operations(old), operations(new)
     found = [f"{name} fehlt" for name in sorted(before.keys() - after.keys())]
-    found += [f"{name} ist neu" for name in sorted(after.keys() - before.keys())]
     for name in sorted(before.keys() & after.keys()):
         found += differences(before[name], after[name], name)
     assert not found, f"{len(found)} Abweichungen vom Vertrag von {OLD_VERSION}:\n" + "\n".join(found)
 
 
-def test_every_model_of_0_6_1_keeps_its_fields(old: dict[str, Any], new: dict[str, Any]) -> None:
-    """Dieselben Modelle, je mit denselben Feldern, Typen und derselben Pflicht; Aufzählungen verlieren höchstens
-    ``env``."""
-    found = _names(old["components"]["schemas"], new["components"]["schemas"], "Modelle")
+def test_every_model_of_0_7_1_keeps_its_fields(old: dict[str, Any], new: dict[str, Any]) -> None:
+    """Dieselben Modelle wie in 0.7.1, je mit denselben Feldern, Typen und derselben Pflicht. Neu dürfen Modelle
+    und Felder ohne Pflicht sein, in Aufzählungen nur die Werte aus ``ADDED``."""
+    found = _names(old["components"]["schemas"], new["components"]["schemas"], "Modelle", "schemas")
     assert not found, f"{len(found)} Abweichungen vom Vertrag von {OLD_VERSION}:\n" + "\n".join(found)
+
+
+def test_every_forwarded_model_is_in_the_contract(new: dict[str, Any]) -> None:
+    """``FORWARDED`` nennt nur Modelle, die es gibt; sonst schützte es still nichts."""
+    for name in FORWARDED:
+        assert name in new["components"]["schemas"], name
+
+
+def test_every_allowed_new_value_is_new_and_used(old: dict[str, Any], new: dict[str, Any]) -> None:
+    """``ADDED`` nennt nur Werte, die 0.7.1 nicht kennt und dieser Vertrag hat, je mit einer Begründung. Sonst
+    ist die Liste veraltet und ließe still etwas durch."""
+    for where, values in ADDED.items():
+        before = at(old["components"]["schemas"], where)
+        after = at(new["components"]["schemas"], where)
+        for value, reason in values.items():
+            assert value not in before, f"{where}: {value} gab es schon in {OLD_VERSION}"
+            assert value in after, f"{where}: {value} steht nicht mehr im Vertrag"
+            assert reason.strip(), f"{where}: {value} ohne Begründung"
 
 
 def test_the_comparison_finds_what_would_trouble_an_old_app() -> None:
     """Der Vergleich an kleinen Beispielen: Er übersieht nichts, was eine ältere App stört, und hält sich an
-    nichts auf, was sie nicht liest."""
+    nichts auf, was sie nicht liest oder nicht schicken muss."""
     model = {
         "type": "object",
         "description": "Ein Vorschlag.",
@@ -163,8 +216,17 @@ def test_the_comparison_finds_what_would_trouble_an_old_app() -> None:
     assert differences(lean, skeleton({**model, "description": "Anders beschrieben."}), "M") == []
     assert differences(lean, {**lean, "required": ["source", "title"]}, "M") == []
 
+    # Ein neues Feld ohne Pflicht liest eine ältere App nicht, und sie muss es nicht schicken; als Pflicht schon.
+    extra = {**lean, "properties": {**lean["properties"], "turned": {"type": "boolean", "default": False}}}
+    assert differences(lean, extra, "M") == []
+    assert differences(lean, {**extra, "required": ["title", "source", "turned"]}, "M") == [
+        'M.required: war ["source", "title"], jetzt ["source", "title", "turned"]'
+    ]
+
     narrower = {**lean, "properties": {**lean["properties"], "title": {"type": "string", "maxLength": 60}}}
     assert differences(lean, narrower, "M") == ["M.properties.title.maxLength: war 80, jetzt 60"]
+    wider = {**lean, "properties": {**lean["properties"], "title": {"type": "string", "maxLength": 120}}}
+    assert differences(lean, wider, "M") == ["M.properties.title.maxLength: war 80, jetzt 120"]
     assert differences(lean, {**lean, "properties": {"source": lean["properties"]["source"]}}, "M") == [
         "M.properties: title fehlt"
     ]
@@ -176,14 +238,41 @@ def test_the_comparison_finds_what_would_trouble_an_old_app() -> None:
         'F.anyOf: war [{"type": "string"}], jetzt [{"type": "string"}, {"type": "null"}]'
     ]
 
-    sources = {"enum": ["env", "app", "default"], "type": "string"}
-    assert differences(sources, {"enum": ["app", "default"], "type": "string"}, "ConfigSource") == []
-    assert differences(sources, {"enum": ["env", "default"], "type": "string"}, "ConfigSource") == [
+    # Aufzählungen verlieren nichts, auch nicht env (das fiel schon mit 0.7.0); neu ist nur, was ADDED nennt.
+    sources = {"enum": ["app", "default"], "type": "string"}
+    assert differences(sources, {"enum": ["default"], "type": "string"}, "ConfigSource") == [
         'ConfigSource.enum: verliert ["app"]'
     ]
-    assert differences(sources, {"enum": ["env", "app", "default", "file"], "type": "string"}, "X") == [
+    assert differences(sources, {"enum": ["app", "default", "file"], "type": "string"}, "X") == [
         'X.enum: neu sind ["file"]'
+    ]
+    sides = {"enum": ["left", "right"], "type": "string"}
+    stacked = {"enum": ["left", "right", "stacked"], "type": "string"}
+    assert differences(sides, stacked, "Modelle.LabelQrSide") == []
+    assert differences(sides, stacked, "Modelle.Other") == ['Modelle.Other.enum: neu sind ["stacked"]']
+    assert differences(sides, {**stacked, "enum": [*stacked["enum"], "top"]}, "Modelle.LabelQrSide") == [
+        'Modelle.LabelQrSide.enum: neu sind ["top"]'
+    ]
+
+    # Was die App an printer.report weiterreicht, bekommt auch kein freiwilliges Feld (FORWARDED).
+    host = {"type": "object", "properties": {"uptime_s": {"type": "number"}}}
+    more = {**host, "properties": {**host["properties"], "certificate": {"type": "string"}}}
+    assert differences(host, more, "Modelle.HostHealth") == [
+        "Modelle.HostHealth.properties: certificate ist neu"
+    ]
+    assert differences(host, more, "Modelle.DriverStatus") == [
+        "Modelle.DriverStatus.properties: certificate ist neu"
+    ]
+    assert differences(host, more, "Modelle.ServiceHealth") == []
+
+    # Neue Modelle stören nicht, fehlende schon; an einer bekannten Operation stört auch eine neue Antwort.
+    assert _names({"A": lean}, {"A": lean, "B": lean}, "Modelle", "schemas") == []
+    assert _names({"A": lean}, {"B": lean}, "Modelle", "schemas") == ["Modelle: A fehlt"]
+    known = {"responses": {"200": {}}}
+    assert differences(known, {"responses": {"200": {}, "409": {}}}, "GET /x") == [
+        "GET /x.responses: 409 ist neu"
     ]
 
     document = {"paths": {"/api/health": {"get": {}}, "/api/sync": {"post": {}}}}
     assert list(operations(document)) == ["GET /api/health", "POST /api/sync"]
+    assert at({"LabelQrSide": stacked}, "Modelle.LabelQrSide.enum") == stacked["enum"]

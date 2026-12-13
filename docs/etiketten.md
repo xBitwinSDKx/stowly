@@ -163,7 +163,9 @@ Für alle Elemente:
 - **Rendern:** in Leserichtung, `design` gleichmäßig auf diese Fläche skaliert und zentriert, wie bei Format 1. Bei `rotate: 90` dreht der Druckweg das fertige Bild danach um 90° gegen den Uhrzeigersinn (Pillow `Image.Transpose.ROTATE_90`). Was an den Treiber geht (und was der Bild-Treiber ablegt), hat also immer quer × längs Pixel. `/v1/render` und die Vorschau am Server (`POST /api/labels/preview`) liefern das Bild ungedreht, so wie man es liest.
 - **Papier je Auftrag:** Der Druckdienst druckt eine Vorlage im Format 2 genau für ihr Papier, auch gestanzt (Abschnitt 6). Die Vorlage gilt dabei mehr als `media` in der Konfiguration; die ist nur noch die Vorgabe für Vorlagen ohne Papier.
 - **Format 1 mit Papier:** Erzeugt der Server eine Vorlage im Format 1 (62 mm endlos, nicht gedreht), nennt `media` zusätzlich `id` und `kind`. Ein Druckdienst vor 0.5.0 übergeht beides. Fehlen sie (die mitgelieferten Vorlagen), gilt die 62-mm-Endlosrolle (`DEFAULT_PAPER_ID`).
-- **Wer was kann:** `ServiceHealth.template_schemas` nennt die Formate, die ein Druckdienst rendert (seit 0.5.0 `[1, 2]`); fehlt die Angabe, kann er nur Format 1. Die App liest aus einer Vorlage nur `schema` und `media.id` und stellt ein Etikett, dessen Format der Dienst nicht kann, nicht zu (`outdated`, 4.1).
+**Format 3** (`"schema": 3`, seit 0.8.0) ist Format 2 mit frei gewählter Drehung: `rotate` ist `0` oder `90`, gleich welches Papier. Der Server erzeugt es nur für gedrehte Gestaltungen (`LabelLayout.turned`, 3.2) und schreibt dann die Gegenrichtung zu der, die das Papier vorgibt: `rotate: 0`, wo Format 2 `90` verlangt, und umgekehrt. So wird etwa auf der 29-mm-Rolle bei 50 mm Länge aus 50 × 25,9 mm ein Hochformat von 25,9 × 50 mm. Alles andere wie Format 2; ein Druckdienst vor 0.8.0 kennt Format 3 nicht.
+
+- **Wer was kann:** `ServiceHealth.template_schemas` nennt die Formate, die ein Druckdienst rendert (seit 0.5.0 `[1, 2]`, seit 0.8.0 `[1, 2, 3]`); fehlt die Angabe, kann er nur Format 1. Die App liest aus einer Vorlage nur `schema` und `media.id` und stellt ein Etikett, dessen Format der Dienst nicht kann, nicht zu (`outdated`, 4.1).
 
 ## 4. Etiketten des Haushalts (`PrintJob`)
 
@@ -339,6 +341,7 @@ Fehler haben denselben Rumpf wie am Server: `{ "error": { "code", "message", "de
 | 409 | `boot_mismatch` | `expect_boot_id` passt nicht; `details.boot_id` nennt die aktuelle |
 | 409 | `not_cancellable` | der Auftrag wartet nicht mehr |
 | 409 | `not_pending` | nur am Server: Das Etikett ist laut Datenbestand verworfen oder schon erledigt |
+| 409 | `network_conflict` | nur am Pi, seit 0.8.0 (`POST /v1/network`): Das WLAN lässt sich gerade nicht umschalten; `details.reason` ist `not_set_up`, `switching` oder `unavailable` |
 | 422 | `render_failed` | Vorlage oder Daten lassen sich nicht rendern |
 | 503 | `queue_full` | zu viele wartende Aufträge |
 

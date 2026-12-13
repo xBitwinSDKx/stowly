@@ -263,6 +263,22 @@ def test_device_list_marks_the_current_device(client):
     assert "token" not in json.dumps(devices)  # weder Token noch token_hash
 
 
+def test_devices_created_at_the_same_moment_keep_their_order(client, monkeypatch):
+    """Unter Windows ist die Uhr grob, zwei Anmeldungen bekommen leicht dasselbe created_at. Dann gilt die
+    Reihenfolge des Anlegens, nicht die zufällige id; daran wackelte der Test oben."""
+    moment = timeutil.now()
+    monkeypatch.setattr(timeutil, "now", lambda: moment)
+    falling = (f"{number:08x}-0000-4000-8000-000000000000" for number in range(0xFFFFFFFF, 0, -1))
+    monkeypatch.setattr(ids, "new_uuid", lambda: next(falling))  # jede id kleiner als die davor
+    first, second = Device(client, "Erstes"), Device(client, "Zweites")
+    devices = client.get("/api/devices", headers=second.headers).json()["devices"]
+    assert [device["created_at"] for device in devices] == [moment, moment]
+    assert [(device["id"], device["name"]) for device in devices] == [
+        (first.id, "Erstes"),
+        (second.id, "Zweites"),
+    ]
+
+
 def test_any_device_can_rename_any_device(client):
     phone, tablet = Device(client, "Handy"), Device(client, "Tablet")
     response = client.patch(f"/api/devices/{phone.id}", json={"name": "Handy Keller"}, headers=tablet.headers)

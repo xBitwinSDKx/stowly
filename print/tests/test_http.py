@@ -96,10 +96,13 @@ def test_health_is_a_plain_get_without_token(bench):
         "host",
         "printers",
         "template_schemas",
+        # Seit 0.8.0 (docs/plan-0.8.md): Zertifikat für HTTPS und WLAN, ohne beides null.
+        "certificate",
+        "network",
     }
     assert (body["app"], body["version"], body["protocol"]) == ("stowly-print", __version__, 1)
     # Seit 0.5.0: Format 1 und Format 2 der Vorlage (docs/etiketten.md, 3.4); Protokoll 1 bleibt.
-    assert body["template_schemas"] == [1, 2]
+    assert body["template_schemas"] == [1, 2, 3]
     assert body["boot_id"] == bench.service.boot_id
     assert body["uptime_s"] >= 0
     assert body["proof"] is None

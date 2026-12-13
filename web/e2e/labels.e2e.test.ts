@@ -147,12 +147,12 @@ describe("Gestaltung speichern, abgleichen, drucken", () => {
 
   it("druckt am eigenständigen Druckdienst (wie am Pi) gestanzt in der Größe des Etiketts", async () => {
     const device = await signedIn(server.url, "Handy");
-    expect((await pi.health()).template_schemas).toEqual([1, 2]);
+    expect((await pi.health()).template_schemas).toEqual([1, 2, 3]);
     const printer = await device.core.printers.create({ name: "Keller-Pi", connection: "direct", direct: { urls: [pi.url], token: pi.token, printer: null } });
     await device.core.settings.update({ default_printer_id: printer.id });
     await apply(device, design("62x29", null));
     const probe = await device.core.printers.probe(printer.id);
-    expect(probe).toMatchObject({ reachable: true, problem: null, health: { template_schemas: [1, 2] } });
+    expect(probe).toMatchObject({ reachable: true, problem: null, health: { template_schemas: [1, 2, 3] } });
     // Die Abfrage nennt das Papier des Haushalts.
     const health = device.net.printCalls.filter((call) => call.path === "/v1/health").at(-1);
     expect(new URL(health?.url ?? "http://x").searchParams.get("media")).toBe("62x29");

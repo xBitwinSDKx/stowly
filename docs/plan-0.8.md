@@ -164,7 +164,7 @@ Diese Punkte waren offen. Mit der Freigabe am 13.12.2026 gilt jeweils die Empfeh
    - Vertrag: `LabelField.size_mm`.
    - Wird es eng, verkleinert der Generator wie bis heute; die Untergrenze leitet er selbst ab. Packungs-ID und Daten werden nie gekürzt, das prüft der Server beim Speichern.
 4. **QR-Größe als Kante in mm:** ein Regler, intern in ganzen Punkten je Modul, ab 6 aufwärts.
-   - Beispiel Packung auf 62 mm: 10,7 / 12,4 / 14,2 / 16,0 / 17,8 / 19,6 / 21,3 mm.
+   - Beispiel Packung auf 62 mm bei 29 mm Länge: 10,7 / 12,4 / 14,2 / 16,0 / 17,8 / 19,6 / 21,3 mm.
    - Vertrag: `LabelQr.module_px`.
    - Kleiner als heute geht absichtlich nicht, weil die Hauptkamera aus der Nähe nicht scharf stellt.
 5. Die Regler sind sichtbar beschriftet („Schrift“, „Lage“, „Größe“). Die Vorschau zeigt eine echte Packung aus dem Bestand statt des Beispiels mit überlangem Namen.
@@ -469,3 +469,29 @@ Die Arbeit läuft wie bisher als Workflows mit dem Modell der Sitzung. Die Worke
 - Schalter für Warnungen, Home Assistant, Drucken, Open Food Facts und Benachrichtigungen.
 - Eine allgemeine API mit Rechten, CSV, CORS oder Webhooks. Regal und Fach als eigene Ebene: „Wo“ ist die Zone, fein benannt etwa „Keller – Regal 2“.
 - Wunsch 10, siehe „Später“.
+
+## Nachträge aus Runde 0
+
+Vier Prüfer und ihre Gegenprüfer haben den Vertrag vor Runde 1 gelesen. Daraus folgt:
+
+- **Rückweg auf 0.7.x und Etiketten:** Ein Server vor 0.8.0 lehnt eine Gestaltung mit den neuen Angaben ab, auch mit ihrem Vorgabewert. Die App sendet `turned`, `qr.module_px`, `qr.split` und `fields[].size_mm` deshalb nur, wenn sie abweichen. Nach einem Rückweg scheitern so nur Gestaltungen, die das Neue nutzen.
+- **Drehen:** `turned` heißt „um 90° gegenüber der Lage, die das Papier vorgibt“, meist ein Hochformat. Die Vorlage hat dann immer Format 3. Der Druckdienst kann Format 3 seit Runde 0 (`template_schemas` `[1, 2, 3]`).
+- **QR in Punkten:** Mit `module_px` gelten 3 Module Ruhezone (`LABEL_QR_QUIET_MODULES`), wie bei der kleinsten Stufe. So passen auf 62 mm 6 bis 12 Punkte (10,7 bis 21,3 mm) und auf der 29-mm-Rolle bei 50 mm Länge sechs Größen statt fünf.
+- **Stufen für die Regler:** Der Vertrag nennt die Schrift der Stufen in mm und die Punkte je Modul der QR-Stufen (`LABEL_FONT_MM_STAGES`, `LABEL_QR_STAGE_MODULE_PX`). Der Goldentest hält sie gleich mit dem Generator.
+- **`split`:** Bei links und rechts verwirft der Server `split`, statt die Gestaltung abzulehnen. Eine ältere App behält den Wert beim Wechsel der Seite, und dieselbe Gestaltung ergibt so dieselbe Vorlage.
+- **Herkunft des Zertifikats:** `stowly` nur für die Datei vom letzten Koppeln (SHA-256 in `pairing.json`), sonst `own`, auch wenn die Datei in `tls/` liegt.
+- **WLAN umschalten:**
+  - `POST /v1/network` antwortet 202, wenn der Helfer etwas tut, und 200, wenn nichts zu tun ist. Dazu kommen 400, 401, 404 (älterer Dienst oder kein Helfer) und 409 `network_conflict` mit `details.reason` `not_set_up`, `switching` oder `unavailable`.
+  - `error` enthält nur feste Sätze des Helfers.
+  - Den Namen des Heim-WLANs meldet der Pi nicht, denn `/v1/health` ist ohne Token lesbar.
+  - Den Auftrag öffnet der Helfer, ohne Verweisen zu folgen, und prüft Eigentümer und Größe. Seinen Zustand schreibt er nur in ein Verzeichnis von root.
+- **KI aus:** `GET /api/server-config/ai` meldet `configured: false` mit einem Satz. Auch `POST /api/server-config/ai/check` antwortet dann 503 `not_configured` mit `reason` `disabled`. So geht nichts an Anthropic.
+- **Lese-Zugänge:**
+  - Beim Zurückspielen kommen sie aus dem laufenden Stowly, wie die Geräte.
+  - `ReadToken.created_by_id` nennt das Gerät. Einen Zugang beendet erst sein Löschen, nicht das Sperren des Geräts.
+  - `/api/read-tokens` antwortet mit `no-store`.
+  - Den Kalender-Schlüssel ersetzt ein Filter am Logger `uvicorn.access` im Zugriffslog.
+  - Die Bremse zählt nur Abrufe mit gültigem Zugang.
+  - `soon` zählt nur die Warnstufe „bald“; neu ist `ok`.
+  - Eine Zone per Name gilt ohne Unterschied zwischen Groß und Klein, für alle lebenden Zonen dieses Namens.
+- **Weitergereichte Felder:** `HostHealth` und `DriverStatus` bekommen auch freiwillig keine neuen Felder, denn die App reicht sie an `printer.report` weiter. Der Vergleichstest prüft das jetzt.

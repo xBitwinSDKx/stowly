@@ -294,7 +294,7 @@ def pi(tmp_path):
 
 def test_health_names_formats_media_and_loaded_roll(pi):
     body = pi.get("/v1/health").json()
-    assert body["template_schemas"] == list(TEMPLATE_SCHEMAS) == [1, 2]
+    assert body["template_schemas"] == list(TEMPLATE_SCHEMAS) == [1, 2, 3]
     keller, bild = body["printers"]
     assert keller["capabilities"]["media"] == {
         "width_mm": 62.0,

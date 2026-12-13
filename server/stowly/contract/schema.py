@@ -29,6 +29,7 @@ class _PrintProtocol(Model):
     job_request: print_model.JobRequest
     job: print_model.Job
     health: print_model.Health
+    network_request: print_model.NetworkRequest  # seit 0.8.0, nur am Pi
 
 
 # Typen des Druckdienstes heißen im Vertrag anders als im Python-Paket, damit sie sich
@@ -44,6 +45,13 @@ PRINT_RENAMES: dict[str, str] = {
     "Capabilities": "PrinterCapabilities",
     "Media": "PrinterMedia",
     "Paper": "ServicePaper",
+    # Seit 0.8.0:
+    "CertificateInfo": "ServiceCertificate",
+    "CertificateOrigin": "ServiceCertificateOrigin",
+    "NetworkInfo": "ServiceNetwork",
+    "NetworkMode": "ServiceNetworkMode",
+    "NetworkRequest": "ServiceNetworkRequest",
+    "RadioPower": "ServiceRadioPower",
 }
 
 

@@ -139,7 +139,7 @@ def test_every_call_needs_a_device_token(client, make_device):
     body = health.json()
     assert (body["app"], body["protocol"], body["proof"], body["host"]) == ("stowly-print", 1, None, None)
     # Seit 0.5.0: Der Dienst nennt die Formate der Vorlage, die er rendert (docs/etiketten.md, 3.4).
-    assert body["template_schemas"] == [1, 2]
+    assert body["template_schemas"] == [1, 2, 3]
     # Weder CORS noch die Seite /p: Die App spricht den Server immer vom eigenen Ursprung an.
     response = client.get("/print/v1/health", headers={**device.headers, "Origin": "https://fremd.example"})
     assert "access-control-allow-origin" not in response.headers

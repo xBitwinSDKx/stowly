@@ -21,9 +21,10 @@ PROTOCOL_VERSION = 1
 APP_NAME = "stowly-print"
 
 # Formate der Vorlage, die dieser Druckdienst rendert (docs/etiketten.md, 3.4): 1 = die 62-mm-Rolle
-# ohne Drehung, 2 = jedes Papier des Katalogs, mit ``media.id`` und ``rotate``. Ein Druckdienst vor
-# 0.5.0 meldet ``template_schemas`` nicht und kann nur Format 1.
-TEMPLATE_SCHEMAS = (1, 2)
+# ohne Drehung, 2 = jedes Papier des Katalogs, mit ``media.id`` und ``rotate``, 3 (seit 0.8.0) = wie 2 mit
+# frei gewählter Drehung (gedrehte Etiketten). Ein Druckdienst vor 0.5.0 meldet ``template_schemas`` nicht
+# und kann nur Format 1.
+TEMPLATE_SCHEMAS = (1, 2, 3)
 
 MAX_COPIES = 20
 MAX_DATA_FIELDS = 32
@@ -50,6 +51,9 @@ class ServiceError(StrEnum):
     NOT_PENDING = "not_pending"  # 409, nur am Server: das Etikett ist verworfen oder erledigt
     RENDER_FAILED = "render_failed"  # 422: Vorlage oder Daten lassen sich nicht rendern
     QUEUE_FULL = "queue_full"  # 503: zu viele wartende Aufträge
+    # Seit 0.8.0, nur am Pi (POST /v1/network): Das WLAN lässt sich gerade nicht umschalten; details.reason
+    # ist not_set_up (eigenes WLAN nicht eingerichtet), switching (ein Wechsel läuft) oder unavailable.
+    NETWORK_CONFLICT = "network_conflict"  # 409
 
 
 class PrinterError(StrEnum):
@@ -173,6 +177,75 @@ class HostHealth:
     memory_available_mb: float | None = None
 
 
+class CertificateOrigin(StrEnum):
+    """Woher das Zertifikat für HTTPS stammt (seit 0.8.0). Entscheidend ist der Inhalt, nicht der Ort: Nur
+    die Datei, die das letzte Koppeln geschrieben hat (ihre SHA-256 steht in ``pairing.json``), ist
+    ``stowly``; bei einer ``pairing.json`` aus 0.7.x zählt der Ablauf, den sie nennt. Jedes andere ist
+    ``own``, auch ein fremdes in ``tls/pi.crt`` (dort hält neu koppeln an) und jedes ohne ``pairing.json``."""
+
+    STOWLY = "stowly"  # aus der CA von Stowly, unverändert vom letzten Koppeln
+    OWN = "own"  # jedes andere, meist außerhalb von tls/ (am Pi: cert --own)
+
+
+@dataclass(frozen=True)
+class CertificateInfo:
+    """Das Zertifikat, mit dem der Dienst HTTPS spricht (seit 0.8.0). Nur zur Anzeige: Welche Adressen es
+    deckt und ob ein Gerät ihm traut, leitet die App daraus nicht ab."""
+
+    origin: CertificateOrigin
+    issuer: str | None  # Aussteller (CN, sonst O); None = unbekannt
+    not_after: str | None  # Ablauf, ISO 8601 in UTC; None = unbekannt
+
+
+class NetworkMode(StrEnum):
+    """In welchem WLAN der Pi ist (seit 0.8.0)."""
+
+    HOME = "home"  # im Heim-WLAN (NetworkManager)
+    OWN = "own"  # in seinem eigenen WLAN (hostapd; eingerichtet mit pi/access-point.sh)
+
+
+class RadioPower(StrEnum):
+    """Reichweite im eigenen WLAN (seit 0.8.0): die Sendeleistung von wlan0, nur zum Verringern."""
+
+    NORMAL = "normal"  # Vorgabe des Treibers (iw … txpower auto): die erlaubte Höchstleistung
+    MEDIUM = "medium"  # etwa 12 dBm
+    LOW = "low"  # etwa 6 dBm
+
+
+@dataclass(frozen=True)
+class NetworkInfo:
+    """Das WLAN des Pi (seit 0.8.0, ``Health.network``). Das Passwort eines WLANs steht nie darin."""
+
+    # Den Namen des Heim-WLANs nennt der Pi nicht: /v1/health ist ohne Token lesbar, und solche Namen tragen
+    # oft Familiennamen. Im eigenen WLAN heißt es wie own_ssid.
+    mode: NetworkMode
+    address: str | None  # IPv4-Adresse von wlan0; None = keine
+    own_ssid: str | None  # Name des eigenen WLANs; None = nicht eingerichtet, dann kein Umschalten
+    power: RadioPower  # Reichweite im eigenen WLAN; gilt nur dort
+    switching: bool  # ein Wechsel läuft gerade
+    persistent: bool  # der Modus gilt auch nach Strom aus und an; False = nur bis dahin (Schreibschutz)
+    # Warum der letzte Wechsel scheiterte, als deutscher Satz; None = keiner. Nur feste Sätze des Helfers am
+    # Pi, nie Teile eines Auftrags oder Ausgaben von nmcli oder hostapd.
+    error: str | None
+
+
+@dataclass(frozen=True)
+class NetworkRequest:
+    """``POST /v1/network`` (seit 0.8.0, nur am Pi): Modus oder Reichweite wechseln. Gesendet wie ein Auftrag:
+    ein JSON-Objekt, gern als ``text/plain``, mit dem Token des Pi im Rumpf (``"token"``) oder als Bearer;
+    weitere Schlüssel übergeht der Dienst wie bei Aufträgen. Was fehlt, bleibt; die Reichweite gilt nur im
+    eigenen WLAN und bleibt im Heim-WLAN gespeichert, bis er dorthin wechselt.
+
+    Antworten, jeweils mit ``NetworkInfo``: 202, wenn der Helfer den Auftrag in wenigen Sekunden ausführt
+    (``switching`` true nur bei einem Wechsel des Modus; dann verschwindet der Pi aus diesem WLAN); 200, wenn
+    nichts zu tun ist. 400 ``invalid_request``: kein Objekt, weder ``mode`` noch ``power``, oder ein
+    unbekannter Wert. 401 wie bei Aufträgen. 404: Dieser Druckdienst kann nicht umschalten (älter als 0.8.0,
+    kein Pi, oder der Helfer fehlt; dann fehlt auch ``Health.network``). 409 ``network_conflict``."""
+
+    mode: NetworkMode | None = None
+    power: RadioPower | None = None
+
+
 @dataclass(frozen=True)
 class Health:
     """Antwort von ``GET /v1/health``."""
@@ -188,6 +261,10 @@ class Health:
     # Seit 0.5.0: die Formate der Vorlage, die der Dienst rendert (TEMPLATE_SCHEMAS). Fehlt die
     # Angabe (älterer Druckdienst), kann er nur Format 1.
     template_schemas: list[int] = dataclasses.field(default_factory=lambda: [1])
+    # Seit 0.8.0: das Zertifikat für HTTPS; None = kein HTTPS oder älterer Druckdienst.
+    certificate: CertificateInfo | None = None
+    # Seit 0.8.0, nur am Pi: das WLAN; None = kein Pi, WLAN unbekannt oder älterer Druckdienst.
+    network: NetworkInfo | None = None
 
 
 @dataclass(frozen=True)

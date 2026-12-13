@@ -43,6 +43,10 @@ def test_first_sync_delivers_the_whole_stock(make_device, con):
         "trash_retention_days": 30,
         "default_printer_id": None,
         "notify_time": "17:00",
+        "cook_enabled": True,
+        "ai_enabled": True,
+        "shopping_enabled": True,
+        "stats_enabled": True,
         "updated_at": changes["settings"]["updated_at"],
     }
     assert changes["shopping_items"] == []

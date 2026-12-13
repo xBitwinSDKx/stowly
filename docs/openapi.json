@@ -64,7 +64,7 @@
         "description": "``GET /api/server-config/ai``. Nie der Schlüssel, auch kein Teil davon.",
         "properties": {
           "configured": {
-            "description": "Es gibt einen wirksamen Schlüssel; KI-Vorschläge sind möglich.",
+            "description": "Es gibt einen wirksamen Schlüssel, und KI-Vorschläge sind möglich. Seit 0.8.0 false, wenn sie in den Einstellungen aus sind (ai_enabled oder cook_enabled); key_set und key_set_at bleiben dann.",
             "type": "boolean"
           },
           "daily_limit": {
@@ -102,7 +102,7 @@
                 "type": "null"
               }
             ],
-            "description": "Deutscher Satz, etwa wenn der Schlüssel nach dem Zurückspielen fehlt; null = keins."
+            "description": "Deutscher Satz, etwa wenn der Schlüssel nach dem Zurückspielen fehlt oder (seit 0.8.0) die Vorschläge in den Einstellungen aus sind; null = keins."
           },
           "source": {
             "$ref": "#/components/schemas/ConfigSource",
@@ -3107,8 +3107,18 @@
       },
       "HouseholdSettings": {
         "additionalProperties": false,
-        "description": "Einstellungen des Haushalts; gelten für alle Geräte.",
+        "description": "Einstellungen des Haushalts; gelten für alle Geräte. Die Schalter ``*_enabled`` gibt es seit\n0.8.0; fehlt einer (älterer Server, ältere Sicherung), gilt er als an.",
         "properties": {
+          "ai_enabled": {
+            "default": true,
+            "description": "Seit 0.8.0: Vorschläge von Claude sind an; sie wirken nur zusammen mit cook_enabled. Ist einer der beiden aus, lehnt der Server POST /api/cook/ideas mit 503 ab (details.reason: disabled); der Schlüssel bleibt gespeichert.",
+            "type": "boolean"
+          },
+          "cook_enabled": {
+            "default": true,
+            "description": "Seit 0.8.0: „Was koche ich?“ ist an (Menüpunkt, Knopf bei den Warnungen).",
+            "type": "boolean"
+          },
           "default_printer_id": {
             "anyOf": [
               {
@@ -3137,6 +3147,16 @@
               }
             ],
             "description": "Primärzone; null = erste Zone der Reihenfolge."
+          },
+          "shopping_enabled": {
+            "default": true,
+            "description": "Seit 0.8.0: Die Einkaufsliste ist an. Aus = sie ruht: Die App blendet sie aus, Bring! bekommt nichts, HaSummary meldet sie leer; die Einträge zum Mindestbestand führt der Server weiter.",
+            "type": "boolean"
+          },
+          "stats_enabled": {
+            "default": true,
+            "description": "Seit 0.8.0: Die Statistik ist an; aus blendet nur die App sie aus.",
+            "type": "boolean"
           },
           "trash_retention_days": {
             "description": "Aufbewahrungsdauer der Lösch-Historie in Tagen.",
@@ -3365,7 +3385,7 @@
       },
       "LabelDesign": {
         "additionalProperties": false,
-        "description": "Papier und beide Gestaltungen (``PUT /api/labels/design``).",
+        "description": "Papier und beide Gestaltungen (``PUT /api/labels/design``).\n\nDie Angaben seit 0.8.0 (``turned``, ``qr.module_px``, ``qr.split``, ``fields[].size_mm``) sendet die App\nnur, wenn sie von ihrer Vorgabe abweichen: Ein Server vor 0.8.0 lehnt unbekannte Felder ab (422), auch\nmit dem Vorgabewert, und nach dem Rückweg des Updaters hält ein offener Tab womöglich noch die neue App.\nDer Server antwortet mit allen Feldern.",
         "properties": {
           "package": {
             "$ref": "#/components/schemas/LabelLayout"
@@ -3452,6 +3472,19 @@
           },
           "size": {
             "$ref": "#/components/schemas/LabelSize"
+          },
+          "size_mm": {
+            "anyOf": [
+              {
+                "maximum": 12.0,
+                "minimum": 2.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Seit 0.8.0: Schriftgröße in mm; gilt statt size. Wird es eng, verkleinert der Server die Schrift wie bei den Stufen, bis zu einer Untergrenze, die er selbst ableitet. null = size gilt; LABEL_FONT_MM_STAGES nennt die mm der Stufen."
           }
         },
         "required": [
@@ -3485,7 +3518,7 @@
       },
       "LabelLayout": {
         "additionalProperties": false,
-        "description": "Die Gestaltung einer Etikettenart. Die Anordnung übernimmt der Server: QR-Code als Quadrat an der\ngewählten Seite, die Felder untereinander daneben.",
+        "description": "Die Gestaltung einer Etikettenart. Die Anordnung übernimmt der Server: QR-Code als Quadrat an der\ngewählten Seite, die Felder untereinander daneben; bei ``qr.side`` = stacked (seit 0.8.0) steht der\nQR-Code in der Spalte der Felder.",
         "properties": {
           "date": {
             "$ref": "#/components/schemas/LabelDateStyle"
@@ -3522,6 +3555,11 @@
             "description": "Eigener Text für das Feld text; darf leer sein.",
             "maxLength": 40,
             "type": "string"
+          },
+          "turned": {
+            "default": false,
+            "description": "Seit 0.8.0: um 90° gedreht gegenüber der Lage, die das Papier vorgibt (ohne turned läuft die Schrift längs der längeren Seite). Meist ergibt das ein Hochformat, etwa 25,9 × 50 mm auf der 29-mm-Rolle bei 50 mm Länge. Die Vorlage hat dann immer Format 3 (docs/etiketten.md, 3.4); drucken kann sie nur ein Druckdienst, der 3 in template_schemas meldet.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -3623,7 +3661,7 @@
       },
       "LabelPreviewInput": {
         "additionalProperties": false,
-        "description": "``POST /api/labels/preview``: ein Etikett rendern, ohne etwas zu speichern.",
+        "description": "``POST /api/labels/preview``: ein Etikett rendern, ohne etwas zu speichern. Für ``layout`` gilt wie bei\nLabelDesign: Die Angaben seit 0.8.0 sendet die App nur, wenn sie von ihrer Vorgabe abweichen.",
         "properties": {
           "data": {
             "anyOf": [
@@ -3663,12 +3701,38 @@
       "LabelQr": {
         "additionalProperties": false,
         "properties": {
+          "module_px": {
+            "anyOf": [
+              {
+                "maximum": 24.0,
+                "minimum": 6.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Seit 0.8.0: Punkte je Modul bei 300 dpi; gilt statt size. Die Kante ohne Ruhezone ist Module × module_px (LABEL_QR_MODULES), dazu je Seite LABEL_QR_QUIET_MODULES Module Ruhezone. Passt das nicht aufs Etikett, lehnt der Server die Gestaltung ab (loc qr.module_px). null = size gilt; LABEL_QR_STAGE_MODULE_PX nennt die Punkte der Stufen."
+          },
           "side": {
             "$ref": "#/components/schemas/LabelQrSide"
           },
           "size": {
             "$ref": "#/components/schemas/LabelSize",
             "description": "Die kleinste Stufe scannt noch sicher (mindestens 6 Pixel je Modul)."
+          },
+          "split": {
+            "anyOf": [
+              {
+                "maximum": 9.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Seit 0.8.0, nur bei side = stacked: so viele der Felder (fields, von oben) stehen über dem QR-Code, die übrigen darunter. null = 0; mehr, als Felder da sind, zählt wie alle. Bei left und right verwirft der Server den Wert (null): Dieselbe Gestaltung ergibt so dieselbe Vorlage."
           }
         },
         "required": [
@@ -3678,9 +3742,11 @@
         "type": "object"
       },
       "LabelQrSide": {
+        "description": "Wo der QR-Code steht: links oder rechts neben den Feldern, seit 0.8.0 auch in ihrer Spalte.",
         "enum": [
           "left",
-          "right"
+          "right",
+          "stacked"
         ],
         "type": "string"
       },
@@ -5239,6 +5305,300 @@
         ],
         "type": "string"
       },
+      "ReadExpiredFilter": {
+        "description": "Parameter ``expired`` von ``GET /api/read/v1/expiring``.",
+        "enum": [
+          "include",
+          "exclude",
+          "only"
+        ],
+        "type": "string"
+      },
+      "ReadExpiring": {
+        "additionalProperties": false,
+        "description": "Antwort von ``GET /api/read/v1/expiring``.",
+        "properties": {
+          "count": {
+            "description": "Einträge im Ergebnis, auch jenseits der Kürzung.",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "expired": {
+            "description": "Packungen im Ergebnis mit state expired, auch jenseits der Kürzung.",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "items": {
+            "description": "Nach MHD, dann nach Name, dann in der Reihenfolge der Zonen.",
+            "items": {
+              "$ref": "#/components/schemas/ReadExpiringItem"
+            },
+            "type": "array"
+          },
+          "ok": {
+            "description": "Packungen im Ergebnis mit state ok, ebenso; nur mit days über die Vorlaufzeit des Produkts hinaus, sonst 0.",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "soon": {
+            "description": "Packungen im Ergebnis mit state soon, ebenso: dieselbe Warnstufe wie auf der Seite Warnungen und in HaSummary.",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "timezone": {
+            "description": "Die Zeitzone des Servers (STOWLY_TIMEZONE).",
+            "type": "string"
+          },
+          "today": {
+            "description": "Heute in der Zeitzone des Servers.",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "type": "string"
+          },
+          "truncated": {
+            "description": "true: nach READ_EXPIRING_MAX Einträgen gekürzt.",
+            "type": "boolean"
+          },
+          "updated_at": {
+            "description": "Serverzeit der Antwort.",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "today",
+          "timezone",
+          "expired",
+          "soon",
+          "ok",
+          "count",
+          "truncated",
+          "updated_at",
+          "items"
+        ],
+        "type": "object"
+      },
+      "ReadExpiringItem": {
+        "additionalProperties": false,
+        "description": "Ein Produkt mit einem MHD in einer Zone: seine Packungen dort mit diesem MHD.",
+        "properties": {
+          "best_before": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "type": "string"
+          },
+          "brand": {
+            "description": "Marke; leer = keine.",
+            "type": "string"
+          },
+          "count": {
+            "description": "Packungen.",
+            "minimum": 1.0,
+            "type": "integer"
+          },
+          "days": {
+            "description": "Tage bis zum MHD: 0 = heute, negativ = abgelaufen.",
+            "type": "integer"
+          },
+          "label": {
+            "description": "Fertig zum Anzeigen, etwa 'Keller · in 3 Tagen', 'Keller · heute' oder 'Keller · seit 2 Tagen abgelaufen'.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Fertig zum Anzeigen, etwa 'Joghurt' oder '2× Joghurt'.",
+            "type": "string"
+          },
+          "packages": {
+            "description": "Die Packungs-IDs, älteste zuerst (FIFO).",
+            "items": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "product": {
+            "description": "Anzeigename des Produkts (bei Platzhaltern der Barcode).",
+            "type": "string"
+          },
+          "product_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "quantity": {
+            "description": "Packungsgröße wie '500 g'; leer = keine.",
+            "type": "string"
+          },
+          "state": {
+            "description": "Warnstufe wie in der App; ok nur, wenn days weiter reicht als die Vorlaufzeit des Produkts.",
+            "enum": [
+              "ok",
+              "soon",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "zone": {
+            "description": "Name der Zone.",
+            "type": "string"
+          },
+          "zone_id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "label",
+          "product_id",
+          "product",
+          "brand",
+          "quantity",
+          "count",
+          "best_before",
+          "days",
+          "state",
+          "zone_id",
+          "zone",
+          "packages"
+        ],
+        "type": "object"
+      },
+      "ReadToken": {
+        "additionalProperties": false,
+        "description": "Ein Lese-Zugang, ohne seinen Schlüssel.",
+        "properties": {
+          "created_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+            "type": "string"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Name des Geräts, das ihn angelegt hat; null = unbekannt."
+          },
+          "created_by_id": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Kennung des Geräts, das ihn angelegt hat; null = unbekannt. Ein Zugang gilt weiter, wenn man dieses Gerät sperrt."
+          },
+          "id": {
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ReadTokenKind"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Letzter Abruf mit diesem Schlüssel; null = noch keiner."
+          },
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "created_at",
+          "created_by",
+          "created_by_id",
+          "last_used_at"
+        ],
+        "type": "object"
+      },
+      "ReadTokenCreate": {
+        "additionalProperties": false,
+        "description": "``POST /api/read-tokens``. Gibt es schon LIMITS.read_tokens Zugänge: 409 conflict.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/ReadTokenKind"
+          },
+          "name": {
+            "maxLength": 60,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "ReadTokenCreated": {
+        "additionalProperties": false,
+        "description": "Antwort von ``POST /api/read-tokens`` (201). Den Schlüssel gibt es nur in dieser Antwort.",
+        "properties": {
+          "path": {
+            "description": "Wo er gilt, ohne Ursprung: /api/read/v1/expiring (api) bzw. die Adresse des Kalenders samt Schlüssel (calendar).",
+            "type": "string"
+          },
+          "secret": {
+            "description": "Der Schlüssel (32 Zufallsbytes, URL-sicher); danach nie wieder.",
+            "type": "string"
+          },
+          "token": {
+            "$ref": "#/components/schemas/ReadToken"
+          }
+        },
+        "required": [
+          "token",
+          "secret",
+          "path"
+        ],
+        "type": "object"
+      },
+      "ReadTokenKind": {
+        "description": "Wofür ein Lese-Zugang gilt, und nur dafür.",
+        "enum": [
+          "api",
+          "calendar"
+        ],
+        "type": "string"
+      },
+      "ReadTokenList": {
+        "additionalProperties": false,
+        "description": "Antwort von ``GET /api/read-tokens``: die gültigen Zugänge, neueste zuerst.",
+        "properties": {
+          "limit": {
+            "description": "Höchstens so viele Zugänge hat ein Haushalt (LIMITS.read_tokens).",
+            "type": "integer"
+          },
+          "tokens": {
+            "items": {
+              "$ref": "#/components/schemas/ReadToken"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tokens",
+          "limit"
+        ],
+        "type": "object"
+      },
       "RejectCode": {
         "enum": [
           "invalid",
@@ -5676,6 +6036,49 @@
         ],
         "type": "object"
       },
+      "ServiceCertificate": {
+        "additionalProperties": false,
+        "description": "Das Zertifikat, mit dem der Dienst HTTPS spricht (seit 0.8.0). Nur zur Anzeige: Welche Adressen es\ndeckt und ob ein Gerät ihm traut, leitet die App daraus nicht ab.",
+        "properties": {
+          "issuer": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "not_after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "origin": {
+            "$ref": "#/components/schemas/ServiceCertificateOrigin"
+          }
+        },
+        "required": [
+          "origin",
+          "issuer",
+          "not_after"
+        ],
+        "type": "object"
+      },
+      "ServiceCertificateOrigin": {
+        "description": "Woher das Zertifikat für HTTPS stammt (seit 0.8.0). Entscheidend ist der Inhalt, nicht der Ort: Nur\ndie Datei, die das letzte Koppeln geschrieben hat (ihre SHA-256 steht in ``pairing.json``), ist\n``stowly``; bei einer ``pairing.json`` aus 0.7.x zählt der Ablauf, den sie nennt. Jedes andere ist\n``own``, auch ein fremdes in ``tls/pi.crt`` (dort hält neu koppeln an) und jedes ohne ``pairing.json``.",
+        "enum": [
+          "stowly",
+          "own"
+        ],
+        "type": "string"
+      },
       "ServiceHealth": {
         "additionalProperties": false,
         "description": "Antwort von ``GET /v1/health``.",
@@ -5686,10 +6089,30 @@
           "boot_id": {
             "type": "string"
           },
+          "certificate": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceCertificate"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "host": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/HostHealth"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "network": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceNetwork"
               },
               {
                 "type": "null"
@@ -5884,6 +6307,99 @@
         ],
         "type": "string"
       },
+      "ServiceNetwork": {
+        "additionalProperties": false,
+        "description": "Das WLAN des Pi (seit 0.8.0, ``Health.network``). Das Passwort eines WLANs steht nie darin.",
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ServiceNetworkMode"
+          },
+          "own_ssid": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "persistent": {
+            "type": "boolean"
+          },
+          "power": {
+            "$ref": "#/components/schemas/ServiceRadioPower"
+          },
+          "switching": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mode",
+          "address",
+          "own_ssid",
+          "power",
+          "switching",
+          "persistent",
+          "error"
+        ],
+        "type": "object"
+      },
+      "ServiceNetworkMode": {
+        "description": "In welchem WLAN der Pi ist (seit 0.8.0).",
+        "enum": [
+          "home",
+          "own"
+        ],
+        "type": "string"
+      },
+      "ServiceNetworkRequest": {
+        "additionalProperties": false,
+        "description": "``POST /v1/network`` (seit 0.8.0, nur am Pi): Modus oder Reichweite wechseln. Gesendet wie ein Auftrag:\nein JSON-Objekt, gern als ``text/plain``, mit dem Token des Pi im Rumpf (``\"token\"``) oder als Bearer;\nweitere Schlüssel übergeht der Dienst wie bei Aufträgen. Was fehlt, bleibt; die Reichweite gilt nur im\neigenen WLAN und bleibt im Heim-WLAN gespeichert, bis er dorthin wechselt.\n\nAntworten, jeweils mit ``NetworkInfo``: 202, wenn der Helfer den Auftrag in wenigen Sekunden ausführt\n(``switching`` true nur bei einem Wechsel des Modus; dann verschwindet der Pi aus diesem WLAN); 200, wenn\nnichts zu tun ist. 400 ``invalid_request``: kein Objekt, weder ``mode`` noch ``power``, oder ein\nunbekannter Wert. 401 wie bei Aufträgen. 404: Dieser Druckdienst kann nicht umschalten (älter als 0.8.0,\nkein Pi, oder der Helfer fehlt; dann fehlt auch ``Health.network``). 409 ``network_conflict``.",
+        "properties": {
+          "mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceNetworkMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "power": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ServiceRadioPower"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ServicePaper": {
         "additionalProperties": false,
         "description": "Ein Papier, wie es eine Vorlage nennt (``media`` im Format 2) und wie ein Drucker die eingelegte\nRolle meldet (``PrinterInfo.loaded``). Längenangaben in Millimetern.",
@@ -5969,9 +6485,26 @@
         ],
         "type": "object"
       },
+      "ServiceRadioPower": {
+        "description": "Reichweite im eigenen WLAN (seit 0.8.0): die Sendeleistung von wlan0, nur zum Verringern.",
+        "enum": [
+          "normal",
+          "medium",
+          "low"
+        ],
+        "type": "string"
+      },
       "SettingsChanges": {
         "additionalProperties": false,
         "properties": {
+          "ai_enabled": {
+            "description": "Seit 0.8.0.",
+            "type": "boolean"
+          },
+          "cook_enabled": {
+            "description": "Seit 0.8.0.",
+            "type": "boolean"
+          },
           "default_printer_id": {
             "anyOf": [
               {
@@ -5998,6 +6531,14 @@
                 "type": "null"
               }
             ]
+          },
+          "shopping_enabled": {
+            "description": "Seit 0.8.0.",
+            "type": "boolean"
+          },
+          "stats_enabled": {
+            "description": "Seit 0.8.0.",
+            "type": "boolean"
           },
           "trash_retention_days": {
             "maximum": 3650,
@@ -8079,6 +8620,189 @@
         "summary": "Send Push Test",
         "tags": [
           "push"
+        ]
+      }
+    },
+    "/api/read-tokens": {
+      "get": {
+        "operationId": "list_read_tokens",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadTokenList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Read Tokens",
+        "tags": [
+          "read-tokens"
+        ]
+      },
+      "post": {
+        "description": "Legt einen Zugang an; 409 ``conflict``, wenn es schon LIMITS.read_tokens sind.",
+        "operationId": "create_read_token",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReadTokenCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadTokenCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Create Read Token",
+        "tags": [
+          "read-tokens"
+        ]
+      }
+    },
+    "/api/read-tokens/{token_id}": {
+      "delete": {
+        "description": "Löscht einen Zugang; er gilt sofort nicht mehr. 404, wenn es ihn nicht (mehr) gibt.",
+        "operationId": "delete_read_token",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "title": "Token Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Delete Read Token",
+        "tags": [
+          "read-tokens"
+        ]
+      }
+    },
+    "/api/read/v1/calendar/{key}.ics": {
+      "get": {
+        "description": "Das Kalender-Abo (iCal, RFC 5545): je Produkt und MHD ein ganztägiger Termin, die Zonen als Ort.\n\nDer Schlüssel eines Lese-Zugangs der Art calendar steht in der Adresse, denn Kalender senden keine\nKopfzeilen; 404 bei einem unbekannten. Höchstens READ_CALENDAR_MAX Termine und READ_RATE_PER_MIN Abrufe\nje Minute und Zugang, sonst 429 mit ``Retry-After``. Das Zugriffslog von Stowly zeigt den Schlüssel nicht.",
+        "operationId": "read_calendar",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "maxLength": 100,
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/calendar": {}
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Read Calendar",
+        "tags": [
+          "read"
+        ]
+      }
+    },
+    "/api/read/v1/expiring": {
+      "get": {
+        "description": "Was bald abläuft und was abgelaufen ist, je Produkt, MHD und Zone, mit den Packungs-IDs.\n\nMit einem Lese-Zugang der Art api als ``Authorization: Bearer``, sonst 401. Höchstens READ_RATE_PER_MIN\nAbrufe je Minute und Zugang, sonst 429 mit ``Retry-After``.",
+        "operationId": "read_expiring",
+        "parameters": [
+          {
+            "description": "Bis so viele Tage nach heute; 0 = nur heute. Ohne days gilt die Vorlaufzeit je Produkt, wie auf der Seite Warnungen.",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 3650,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Bis so viele Tage nach heute; 0 = nur heute. Ohne days gilt die Vorlaufzeit je Produkt, wie auf der Seite Warnungen.",
+              "title": "Days"
+            }
+          },
+          {
+            "description": "Abgelaufenes einschließen (include, Vorgabe), weglassen (exclude) oder nur das (only).",
+            "in": "query",
+            "name": "expired",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/ReadExpiredFilter",
+              "default": "include",
+              "description": "Abgelaufenes einschließen (include, Vorgabe), weglassen (exclude) oder nur das (only)."
+            }
+          },
+          {
+            "description": "Nur diese Zone: ihre Kennung oder ihr Name. Eine gelöschte Kennung führt zu der Zone, in die ihre Packungen gingen; eine unbekannte ergibt 400. Ein Name gilt für alle lebenden Zonen dieses Namens (verglichen nach NFC, ohne Leerraum am Rand, ohne Unterschied zwischen Groß und Klein); keine ergibt 400.",
+            "in": "query",
+            "name": "zone",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 60,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Nur diese Zone: ihre Kennung oder ihr Name. Eine gelöschte Kennung führt zu der Zone, in die ihre Packungen gingen; eine unbekannte ergibt 400. Ein Name gilt für alle lebenden Zonen dieses Namens (verglichen nach NFC, ohne Leerraum am Rand, ohne Unterschied zwischen Groß und Klein); keine ergibt 400.",
+              "title": "Zone"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReadExpiring"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Read Expiring",
+        "tags": [
+          "read"
         ]
       }
     },
