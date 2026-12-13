@@ -252,8 +252,9 @@ def pair(arguments: argparse.Namespace) -> int:
         print(f"Koppeln: {exc}", file=sys.stderr)
         return 1
     print(f'    Gekoppelt mit {outcome.server}: Drucker „{outcome.printer_name}" in Stowly.')
-    if outcome.printer_found and outcome.model is not None:
-        print(f"    Am USB erkannt: Brother {outcome.model}.")
+    # Nur, was am USB erkannt ist; ein Modell von Hand (--model) erscheint hier nie.
+    if outcome.detected is not None:
+        print(f"    Am USB erkannt: Brother {outcome.detected}.")
     elif not outcome.printer_found:
         print("    Am USB hängt noch kein Brother-Drucker; er kann auch später kommen.")
     print(f"    Adressen für die App: {', '.join(outcome.urls)}")
@@ -295,7 +296,7 @@ def main(argv: list[str] | None = None) -> int:
     pair_parser.add_argument(
         "--origin", action="append", default=[], help="weiterer Ursprung der App (mehrfach möglich)"
     )
-    pair_parser.add_argument("--model", help="Modell, wenn keins erkannt wird (etwa QL-800)")
+    pair_parser.add_argument("--model", help="Modell, wenn für den Drucker keins erkannt wird (etwa QL-800)")
     pair_parser.add_argument(
         "--address", help="Adresse des Druckers für eine neue Konfiguration (usb://04f9)"
     )

@@ -19,9 +19,11 @@ bisher auf dem Papier seiner Konfiguration):
 * ``last_error`` und ``last_message``: Code und Satz, wenn ``print`` ``failed`` geliefert hat.
 """
 
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
+from urllib.parse import urlsplit
 
 from stowly_print import media as catalog
 from stowly_print.model import Capabilities, DriverStatus, Media, Paper, PrintOutcome
@@ -77,6 +79,64 @@ class Reading:
         if paper is None or self.compare is None:
             return self.status
         return self.compare(paper)
+
+
+# --------------------------------------------------------------------------- Adresse
+# Hier und nicht im Brother-Treiber, der sie benutzt: Das Koppeln (stowly_print.pairing) prüft Adressen
+# genauso, aber ohne PIL.
+
+TCP_PORT = 9100
+BROTHER_VENDOR_ID = 0x04F9
+# Adresse eines Druckers am USB: usb://Hersteller[:Produkt][/Seriennummer]; Schema und Hex-Ziffern in
+# beliebiger Schreibweise, auch mit 0x. Gruppen: Hersteller, Produkt, Seriennummer.
+USB_ADDRESS = re.compile(
+    r"^usb://(?:0x)?([0-9a-f]{4})(?::(?:0x)?([0-9a-f]{4}))?(?:/([A-Za-z0-9._-]{1,64}))?$", re.I
+)
+
+
+class ConfigError(Exception):
+    """Mit diesen Angaben zum Drucker kann der Treiber nichts anfangen (Fehlercode ``config``)."""
+
+
+@dataclass(frozen=True)
+class Address:
+    kind: str  # "usb" oder "tcp"
+    vendor: int = BROTHER_VENDOR_ID
+    product: int | None = None  # None = der erste Drucker dieses Herstellers
+    serial: str | None = None
+    host: str = ""
+    port: int = TCP_PORT
+
+
+def parse_address(text: str | None) -> Address:
+    """Liest ``usb://04f9:209b`` oder ``tcp://192.168.1.60:9100``. ``ConfigError`` bei allem anderen.
+
+    Bei USB darf das Produkt fehlen (``usb://04f9``): Dann gilt der erste Drucker des Herstellers.
+    Bei TCP ist der Port freiwillig (Vorgabe 9100).
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise ConfigError("Die Adresse des Druckers fehlt.")
+    text = text.strip()
+    usb = USB_ADDRESS.match(text)
+    if usb:
+        vendor, product, serial = usb.groups()
+        return Address(
+            kind="usb",
+            vendor=int(vendor, 16),
+            product=None if product is None else int(product, 16),
+            serial=serial,
+        )
+    if text.lower().startswith("tcp://"):
+        try:
+            parts = urlsplit(text)
+            host, port = parts.hostname, parts.port
+        except ValueError as exc:
+            raise ConfigError(f"Die Adresse '{text}' ist nicht lesbar.") from exc
+        if host and parts.path in ("", "/") and not parts.query and not parts.username:
+            return Address(kind="tcp", host=host, port=TCP_PORT if port is None else port)
+    raise ConfigError(
+        f"Die Adresse '{text}' ist nicht lesbar (erwartet usb://04f9:209b oder tcp://Adresse:9100)."
+    )
 
 
 # --------------------------------------------------------------------------- Papier

@@ -34,7 +34,7 @@ key = "/etc/stowly-print/tls/pi.key"
 name = "keller"
 driver = "brother_ql"
 model = "QL-800"               # QL-800, QL-810W, QL-820NWB (auch QL-820NWBc), QL-570, QL-600 u. a.
-address = "usb://04f9"          # erster Brother am USB; genauer: usb://04f9:209b
+address = "usb://04f9"          # erster Brother am USB; bei mehreren: usb://04f9:209b
 media = "62"                    # 62-mm-Endlosrolle
 
 # Zum Ausprobieren ohne Drucker: Der Bild-Treiber schreibt jedes Etikett als PNG.

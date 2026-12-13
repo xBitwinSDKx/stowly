@@ -76,10 +76,12 @@ Aufruf: sudo bash pi/install.sh [Angaben]
                        Konfiguration; mit --pair zusätzlich zu denen von Stowly)
   --model NAME         Modell des Druckers (Vorgabe QL-800; auch QL-810W, QL-820NWB, QL-570,
                        QL-600 und die übrigen der Brother-Bibliothek; ohne --pair nur beim
-                       ersten Lauf, danach in der Konfiguration; mit --pair nur, wenn am USB
-                       keiner erkannt wird)
+                       ersten Lauf, danach in der Konfiguration; mit --pair nur, wenn das
+                       Koppeln für diesen Drucker kein Modell erkennt (pi/README.md))
   --address ADRESSE    Adresse des Druckers (Vorgabe usb://04f9 = erster Brother am USB;
-                       genauer usb://04f9:209b, im Netz tcp://192.168.1.60:9100)
+                       bei mehreren am USB usb://04f9:209b, im Netz tcp://192.168.1.60:9100;
+                       ohne --pair nur beim ersten Lauf, mit --pair nur für eine neue
+                       Konfiguration, danach in der Konfiguration)
   --cert DATEI         Zertifikat für HTTPS (aus pi/make-cert.sh), zusammen mit --key
   --key DATEI          Schlüssel dazu
   --without-brother    ohne die Brother-Bibliothek (nur Bild-Treiber)

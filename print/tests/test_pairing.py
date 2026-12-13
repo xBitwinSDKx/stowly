@@ -8,6 +8,7 @@ signiert eine Test-CA aus ``cryptography``. Für den Selbsttest laufen zwei klei
 
 import contextlib
 import dataclasses
+import functools
 import hashlib
 import hmac
 import http.client
@@ -19,6 +20,7 @@ import signal
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import tomllib
 from collections.abc import Iterator
@@ -118,11 +120,15 @@ def test_the_model_table_uses_the_names_of_the_brother_library():
     assert known - set(pairing.BROTHER_MODELS.values()) == {"QL-1100NWB"}
 
 
-def usb_device(root: Path, name: str, vendor: str, product: str, *interface_classes: str) -> None:
+def usb_device(
+    root: Path, name: str, vendor: str, product: str, *interface_classes: str, serial: str | None = None
+) -> None:
     device = root / name
     device.mkdir(parents=True)
     (device / "idVendor").write_text(f"{vendor}\n")
     (device / "idProduct").write_text(f"{product}\n")
+    if serial is not None:
+        (device / "serial").write_text(f"{serial}\n")
     # Unter Linux heißen die Schnittstellen "1-1:1.0"; Windows erlaubt keinen Doppelpunkt im Namen.
     for index, interface_class in enumerate(interface_classes):
         interface = device / f"{name}.1.{index}"
@@ -133,18 +139,85 @@ def usb_device(root: Path, name: str, vendor: str, product: str, *interface_clas
 
 def test_brother_printers_are_found_in_sysfs(tmp_path):
     usb_device(tmp_path, "1-1", "1d6b", "0002", "09")  # ein Hub, kein Brother
-    usb_device(tmp_path, "1-2", "04f9", "2028", "07")
+    usb_device(tmp_path, "1-2", "04f9", "2028", "07", serial="000F1Z401370")
     usb_device(tmp_path, "1-3", "04F9", "209B", "08")  # QL-800 im Editor-Lite-Modus
     usb_device(tmp_path, "1-4", "04f9", "20ff", "07")
     usb_device(tmp_path, "1-5", "04f9", "20c0", "07")  # QL-600, ohne Editor-Lite-Modus
     (tmp_path / "1-2.1.0").mkdir()  # Schnittstelle als eigener Eintrag (ohne idVendor), wie 1-2:1.0
     assert pairing.find_printers(tmp_path) == [
-        pairing.UsbPrinter(product="2028", model="QL-570", editor_lite=False),
+        pairing.UsbPrinter(product="2028", model="QL-570", editor_lite=False, serial="000F1Z401370"),
         pairing.UsbPrinter(product="209b", model="QL-800", editor_lite=True),
         pairing.UsbPrinter(product="20ff", model=None, editor_lite=False),
         pairing.UsbPrinter(product="20c0", model="QL-600", editor_lite=False),
     ]
+    # Ohne Datei serial meldet das Gerät keine Seriennummer.
+    serials = [printer.serial for printer in pairing.find_printers(tmp_path)]
+    assert serials == ["000F1Z401370", None, None, None]
     assert pairing.find_printers(tmp_path / "fehlt") == []
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "usb://04f9",
+        "usb://04f9:20c0",
+        "USB://04F9:20C0",
+        "usb://0x04f9:0x20c0",
+        "usb://0X04F9:0X20C0",
+        " usb://04f9:20c0 ",
+        "usb://04f9:20c0/ABC",
+        "usb://04f9/ABC",
+    ],
+)
+def test_spellings_of_an_address_reach_the_printer_as_the_driver_would(address):
+    printer = pairing.UsbPrinter(product="20c0", model="QL-600", editor_lite=False, serial="ABC")
+    assert pairing.reaches(address, printer)
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "usb://04f9:2028",  # ein anderes Modell
+        "usb://04f9:20c0/abc",  # die Seriennummer gilt genau
+        "usb://04f9:20c0/ABCD",
+        "usb://1234",  # ein anderer Hersteller
+        "usb://1234:20c0",
+        "tcp://192.168.1.60:9100",
+        "usb://kaputt",
+        "usb://04f9:20c",
+        "",
+        None,
+    ],
+)
+def test_addresses_that_do_not_reach_the_printer(address):
+    printer = pairing.UsbPrinter(product="20c0", model="QL-600", editor_lite=False, serial="ABC")
+    assert not pairing.reaches(address, printer)
+
+
+def test_reaching_never_fails_on_strange_values():
+    # Was sysfs auch meldet: Verglichen werden Texte, nichts wird zur Zahl.
+    for printer in (
+        pairing.UsbPrinter(product="", model=None, editor_lite=False),
+        pairing.UsbPrinter(product="zz-9", model=None, editor_lite=False, serial=chr(0xFFFD)),
+    ):
+        assert pairing.reaches("usb://04f9", printer)
+        assert not pairing.reaches("usb://04f9:20c0", printer)
+        assert not pairing.reaches("usb://04f9/ABC", printer)
+    # Ohne Seriennummer am Gerät passt keine Adresse mit Seriennummer.
+    assert not pairing.reaches("usb://04f9:20c0/ABC", pairing.UsbPrinter("20c0", "QL-600", False))
+
+
+def test_reaching_does_not_look_at_editor_lite_so_choosing_puts_it_last():
+    # Im Editor-Lite-Modus sieht der Treiber das Gerät gar nicht (nur Klasse 07); ``reaches`` vergleicht
+    # trotzdem nur Hersteller, Produkt- und Seriennummer.
+    lite = pairing.UsbPrinter(product="209b", model="QL-800", editor_lite=True)
+    ql600 = pairing.UsbPrinter(product="20c0", model="QL-600", editor_lite=False)
+    assert pairing.reaches("usb://04f9", lite) and pairing.reaches("usb://04f9:209b", lite)
+    # Darum wählt das Koppeln es erst, wenn kein anderes passt.
+    assert pairing.choose_printer([lite, ql600], "usb://04f9", ()) is ql600
+    assert pairing.choose_printer([lite, ql600], "usb://04f9:209b", ()) is lite
+    assert pairing.choose_printer([lite], "usb://04f9:2028", ()) is lite
+    assert pairing.choose_printer([], "usb://04f9", ()) is None
 
 
 # --- Adressen, Hostname, Token -------------------------------------------------------------------
@@ -298,33 +371,14 @@ def test_a_new_configuration_has_one_brother_and_both_listeners(tmp_path):
         PrinterConfig(name="keller", driver="brother_ql", model="QL-570", address="usb://04f9", media="62"),
     )
     assert config.log_level == "info"
-    # Ohne erkannten Drucker die Vorgabe, eine Angabe von Hand geht vor.
-    assert (
-        pairing.build_config(
-            previous=None,
-            raw=None,
-            token="t" * 20,
-            origins=[],
-            tls=tmp_path,
-            detected_model=None,
-            model=None,
-            address=None,
-        )
-        .printers[0]
-        .model
-        == "QL-800"
+    # Das erkannte Modell geht vor; ohne erkannten Drucker gilt die Angabe von Hand, sonst die Vorgabe.
+    new = functools.partial(
+        pairing.build_config, previous=None, raw=None, token="t" * 20, origins=[], tls=tmp_path
     )
-    manual = pairing.build_config(
-        previous=None,
-        raw=None,
-        token="t" * 20,
-        origins=[],
-        tls=tmp_path,
-        detected_model="QL-570",
-        model="QL-800",
-        address="usb://04f9:209b",
-    )
-    assert (manual.printers[0].model, manual.printers[0].address) == ("QL-800", "usb://04f9:209b")
+    assert new(detected_model=None, model=None, address=None).printers[0].model == "QL-800"
+    assert new(detected_model=None, model="QL-700", address=None).printers[0].model == "QL-700"
+    manual = new(detected_model="QL-570", model="QL-800", address="usb://04f9:209b").printers[0]
+    assert (manual.model, manual.address) == ("QL-570", "usb://04f9:209b")
 
 
 def test_an_existing_configuration_keeps_its_printers_and_log_level(tmp_path):
@@ -340,10 +394,59 @@ def test_an_existing_configuration_keeps_its_printers_and_log_level(tmp_path):
         address="usb://ignoriert",
     )
     assert config.log_level == "debug"
-    # Nur der erste Brother bekommt das erkannte Modell; alles andere bleibt.
+    # Nur der erste Brother am USB bekommt das erkannte Modell; alles andere bleibt.
     assert config.printers[0] == dataclasses.replace(previous.printers[0], model="QL-800")
     assert config.printers[1:] == previous.printers[1:]
     assert config.https is not None and config.https.certificate == tmp_path / "anders" / "pi.crt"
+    # Erkannt geht vor der Angabe von Hand; ohne Erkanntes gilt sie.
+    again = functools.partial(
+        pairing.build_config, previous=previous, raw=None, token="neu" * 6, origins=[], tls=tmp_path
+    )
+    assert again(detected_model="QL-600", model="QL-700", address=None).printers[0].model == "QL-600"
+    assert again(detected_model=None, model="QL-700", address=None).printers[0].model == "QL-700"
+    assert again(detected_model=None, model=None, address=None).printers == previous.printers
+
+
+def test_a_brother_in_the_network_before_the_one_at_the_usb_keeps_its_model(tmp_path):
+    keller, bild, netz = full_config(tmp_path).printers
+    previous = dataclasses.replace(full_config(tmp_path), printers=(netz, bild, keller))
+    config = pairing.build_config(
+        previous=previous,
+        raw=None,
+        token="neu" * 6,
+        origins=[],
+        tls=tmp_path,
+        detected_model="QL-600",
+        model=None,
+        address=None,
+    )
+    assert config.printers == (netz, bild, dataclasses.replace(keller, model="QL-600"))
+    # Nur Drucker im Netz oder Bild-Drucker: Keiner bekommt das Modell.
+    only_network = dataclasses.replace(previous, printers=(netz, bild))
+    assert (
+        pairing.build_config(
+            previous=only_network,
+            raw=None,
+            token="neu" * 6,
+            origins=[],
+            tls=tmp_path,
+            detected_model="QL-600",
+            model="QL-700",
+            address=None,
+        ).printers
+        == only_network.printers
+    )
+
+
+def test_the_target_address_is_the_one_of_the_entry_that_pairing_adjusts(tmp_path):
+    _keller, bild, netz = full_config(tmp_path).printers
+    fixed = dataclasses.replace(full_config(tmp_path), printers=(netz, bild, usb_brother("usb://04f9:2028")))
+    # Mit bisheriger Konfiguration gilt sie; --address zählt nur für eine neue.
+    assert pairing.target_address(fixed, "usb://04f9:209b") == "usb://04f9:2028"
+    assert pairing.target_address(dataclasses.replace(fixed, printers=(netz, bild)), None) is None
+    assert pairing.target_address(None, None) == pairing.DEFAULT_ADDRESS == "usb://04f9"
+    assert pairing.target_address(None, "usb://04f9:2028") == "usb://04f9:2028"
+    assert pairing.target_address(None, "tcp://192.168.1.60:9100") is None
 
 
 def test_a_configuration_that_would_not_read_back_is_not_written(tmp_path):
@@ -575,16 +678,36 @@ def test_a_hand_written_configuration_keeps_its_printers(paths, tmp_path):
     assert config.printers[0].model == "QL-570" and config.log_level == "debug"
 
 
+UNREADABLE = "Die bisherige Konfiguration ließ sich nicht lesen; sie bleibt als stowly-print.toml.bak."
+
+
 def test_an_unreadable_configuration_is_kept_as_bak_and_replaced(paths):
     paths.config.parent.mkdir(parents=True)
     paths.config.write_text('token = "noch-brauchbar-0123456789"\nkaputt = [\n', encoding="utf-8")
     outcome = run_pair(FakeStowly(), paths)
-    assert load_config(paths.config).printers[0].name == "keller"
+    printer = load_config(paths.config).printers[0]
+    # Die neue Konfiguration bekommt das Modell vom QL-570 am USB (aus ``paths``).
+    assert (printer.name, printer.model) == ("keller", "QL-570")
+    assert (outcome.model, outcome.detected) == ("QL-570", "QL-570")
     assert paths.config.with_name("stowly-print.toml.bak").read_text().endswith("kaputt = [\n")
     assert outcome.token_new  # TOML kaputt: auch das Token ließ sich nicht lesen
-    assert outcome.notes == [
-        "Die bisherige Konfiguration ließ sich nicht lesen; sie bleibt als stowly-print.toml.bak."
-    ]
+    assert outcome.notes == [UNREADABLE]
+
+
+def test_an_unreadable_configuration_and_a_fixed_address_of_another_printer(tmp_path):
+    # Die unlesbare Datei ersetzt eine neue: Für sie gilt --address, und dessen Gerät hängt nicht am USB.
+    usb = tmp_path / "sys-ql600"
+    usb_device(usb, "1-1", "04f9", "20c0", "07")
+    paths = fresh_paths(tmp_path, "kaputt", usb)
+    paths.config.parent.mkdir(parents=True)
+    paths.config.write_text("kaputt = [\n", encoding="utf-8")
+    outcome = run_pair(FakeStowly(), paths, address="usb://04f9:2028")
+    hint = pairing.ADDRESS_MISMATCH_HINT.format(
+        model="QL-600", product="20c0", config=paths.config, address="usb://04f9:2028", suggested="usb://04f9"
+    )
+    assert outcome.notes == [UNREADABLE, hint]
+    printer = load_config(paths.config).printers[0]
+    assert (printer.model, printer.address) == (pairing.DEFAULT_MODEL, "usb://04f9:2028")
 
 
 @pytest.mark.parametrize("status", [404, 409, 422, 503])
@@ -609,6 +732,52 @@ def test_without_an_address_in_the_home_network_there_is_no_pairing(paths):
     with pytest.raises(pairing.PairingError, match="keine Adresse im Heimnetz"):
         run_pair(stowly, paths, addresses=["127.0.0.1", "8.8.8.8"])
     assert stowly.requests == []
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [
+        ("model", "QL 700"),
+        ("model", "Q"),
+        ("model", "QL-700;"),
+        ("model", "Q" * 41),
+        ("address", "usb://04f9:20c"),
+        ("address", "usb://04f9 :2028"),
+        ("address", "tcp://"),
+        ("address", "192.168.1.60"),
+    ],
+)
+def test_a_wrong_model_or_address_ends_before_stowly_hears_of_it(paths, responder_calls, option, value):
+    # Sonst fiele erst nach der Anfrage auf, dass sich die neue Konfiguration nicht lesen ließe, und der Code
+    # wäre verbraucht. Der Text nennt den Wert ohne Rand.
+    stowly = FakeStowly()
+    order: list[str] = []
+    with pytest.raises(pairing.PairingError, match=f"^--{option} „") as refused:
+        run_pair(stowly, paths, service=FakeService(order), **{option: f" {value} "})
+    assert f'„{value}"' in str(refused.value)
+    assert (stowly.requests, order, responder_calls) == ([], [], [])
+    assert not paths.config.exists() and not paths.tls.exists() and not paths.state.exists()
+
+
+def test_model_and_address_count_without_blanks_and_empty_ones_as_not_given(paths, tmp_path):
+    # Bisher scheiterten "", " QL-700" und " usb://04f9:2028" erst nach der Anfrage: Die neue Konfiguration ließ
+    # sich nicht genau so wieder lesen.
+    write_config(paths, tmp_path, usb_brother("usb://04f9"))
+    empty = dataclasses.replace(paths, sysfs=tmp_path / "leer")
+    for blank in ("", "  \t"):
+        stowly = FakeStowly()
+        outcome = run_pair(stowly, empty, model=blank, address=blank)
+        assert (outcome.model, stowly.requests[-1][1]["model"]) == (None, None)
+        assert outcome.notes == [pairing.NO_PRINTER_HINT.format(model="QL-570")]
+        assert models_and_addresses(paths) == [("QL-570", "usb://04f9")]
+    stowly = FakeStowly()
+    outcome = run_pair(stowly, empty, model=" QL-700 ")
+    assert (outcome.model, stowly.requests[-1][1]["model"]) == ("QL-700", "QL-700")
+    assert models_and_addresses(paths) == [("QL-700", "usb://04f9")]
+    # Eine neue Konfiguration bekommt auch die Adresse ohne Rand.
+    fresh = fresh_paths(tmp_path, "neu", tmp_path / "leer")
+    run_pair(FakeStowly(), fresh, model=" QL-700", address=" usb://04f9:2028 ")
+    assert models_and_addresses(fresh) == [("QL-700", "usb://04f9:2028")]
 
 
 # --- Rückprüfung ---------------------------------------------------------------------------------
@@ -809,10 +978,37 @@ def test_editor_lite_and_a_missing_printer_are_reported(paths, tmp_path):
     assert (nothing.printer_found, nothing.model) == (False, "QL-700")
     assert nothing.notes == [pairing.NO_PRINTER_HINT.format(model="QL-700")]
     unknown = tmp_path / "sys-lite-neu"
-    usb_device(unknown, "1-1", "04f9", "20ee", "08")  # Editor Lite mit unbekannter Nummer: nur dieser Hinweis
+    usb_device(unknown, "1-1", "04f9", "20ee", "08")  # Editor Lite mit unbekannter Nummer: Modell ungeprüft
     assert run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=unknown)).notes == [
-        pairing.EDITOR_LITE_HINT
+        f"{pairing.EDITOR_LITE_HINT} {pairing.EDITOR_LITE_AGAIN_HINT.format(config=paths.config)}"
     ]
+
+
+def test_a_brother_in_editor_lite_mode_with_the_number_of_its_storage_asks_to_pair_again(paths, tmp_path):
+    # Der QL-700 meldet sich im Editor-Lite-Modus als 2049 (Massenspeicher) statt 2042: Sein Modell kennt das
+    # Koppeln dann nicht. Das Modell der Konfiguration bleibt, ungeprüft, und der Hinweis rät, danach noch
+    # einmal zu koppeln.
+    usb = tmp_path / "sys-ql700-lite"
+    usb_device(usb, "1-1", "04f9", "2049", "08")
+    lite = dataclasses.replace(paths, sysfs=usb)
+    write_config(paths, tmp_path, usb_brother("usb://04f9", model="QL-600"))
+    outcome = run_pair(FakeStowly(), lite)
+    assert (outcome.detected, outcome.notes) == (
+        None,
+        [f"{pairing.EDITOR_LITE_HINT} {pairing.EDITOR_LITE_AGAIN_HINT.format(config=paths.config)}"],
+    )
+    assert models_and_addresses(paths) == [("QL-600", "usb://04f9")]
+    # Eine erste Kopplung bekommt die Vorgabe und denselben Rat.
+    fresh = fresh_paths(tmp_path, "neu", usb)
+    assert run_pair(FakeStowly(), fresh).notes == [
+        f"{pairing.EDITOR_LITE_HINT} {pairing.EDITOR_LITE_AGAIN_HINT.format(config=fresh.config)}"
+    ]
+    assert models_and_addresses(fresh) == [(pairing.DEFAULT_MODEL, "usb://04f9")]
+    # Gilt er einem anderen Eintrag (usb://04f9 dahinter), prüft ein neues Koppeln nichts: nur der Hinweis.
+    lager = PrinterConfig(name="lager", driver="brother_ql", model="QL-570", address="usb://04f9")
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"), lager)
+    assert run_pair(FakeStowly(), lite).notes == [pairing.EDITOR_LITE_HINT]
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9:2028"), ("QL-570", "usb://04f9")]
 
 
 def test_a_first_pairing_without_a_printer_names_the_default_model(paths, tmp_path):
@@ -830,20 +1026,793 @@ def test_pairing_again_with_the_printer_off_keeps_the_model_and_says_so(paths, t
     assert load_config(paths.config).printers[0].model == "QL-570"
 
 
-def test_without_a_brother_at_the_usb_in_the_configuration_there_is_no_hint(paths, tmp_path):
-    # Nur ein Bild-Treiber, oder der erste Brother hängt im Netz: Neu koppeln erkennt dafür nichts.
+def test_a_brother_at_the_usb_that_no_entry_uses_gets_a_hint_how_to_add_it(paths, tmp_path):
+    # Nur ein Bild-Treiber oder nur Brother im Netz: Was das Koppeln am USB erkennt, betrifft keinen davon.
     paths.config.parent.mkdir(parents=True)
-    keller, bild, netz = full_config(tmp_path).printers
-    for printers in ((bild,), (netz, keller)):
+    _keller, bild, netz = full_config(tmp_path).printers
+    for printers in ((bild,), (netz,), (bild, netz)):
         previous = dataclasses.replace(
             full_config(tmp_path), token="mein-eigenes-token-0123456789", printers=printers
         )
         paths.config.write_text(dump_config(previous), encoding="utf-8")
         again = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=tmp_path / "leer"))
         assert (again.printer_found, again.notes) == (False, [])
+        # Ein QL-570 am USB (aus ``paths``) ändert kein Modell; der Hinweis sagt, wie er hineinkommt.
+        found = run_pair(FakeStowly(), paths, model="QL-700")
+        assert (found.printer_found, found.model, found.detected) == (True, "QL-570", "QL-570")
+        assert found.notes == [
+            pairing.NO_USB_ENTRY_HINT.format(
+                model="QL-570", product="2028", config=paths.config, suggested="usb://04f9", name="usb"
+            )
+        ]
         assert [printer.model for printer in load_config(paths.config).printers] == [
             printer.model for printer in printers
         ]
+
+
+def write_config(paths: pairing.Paths, tmp_path: Path, *printers: PrinterConfig) -> None:
+    """Eine bisherige Konfiguration mit diesen Druckern, wie von Hand geschrieben."""
+    previous = dataclasses.replace(
+        full_config(tmp_path), token="mein-eigenes-token-0123456789", printers=printers
+    )
+    paths.config.parent.mkdir(parents=True, exist_ok=True)
+    paths.config.write_text(dump_config(previous), encoding="utf-8")
+
+
+def usb_brother(address: str, model: str = "QL-570") -> PrinterConfig:
+    """Der Drucker „keller" mit dieser Adresse, etwa einer mit Produktnummer."""
+    return PrinterConfig(name="keller", driver="brother_ql", model=model, address=address, media="62")
+
+
+def fresh_paths(tmp_path: Path, name: str, sysfs: Path) -> pairing.Paths:
+    """Orte für eine erste Kopplung: noch keine Konfiguration."""
+    return pairing.Paths(
+        config=tmp_path / name / "stowly-print.toml",
+        tls=tmp_path / name / "tls",
+        state=tmp_path / name / "pairing.json",
+        sysfs=sysfs,
+    )
+
+
+def test_the_recognised_model_wins_over_model_by_hand(paths, tmp_path):
+    stowly = FakeStowly()
+    first = run_pair(stowly, paths, model="QL-800")
+    assert (first.model, stowly.requests[-1][1]["model"]) == ("QL-570", "QL-570")
+    assert load_config(paths.config).printers[0].model == "QL-570"
+    again = run_pair(stowly, paths, model="QL-700")
+    assert (again.model, again.notes, stowly.requests[-1][1]["model"]) == ("QL-570", [], "QL-570")
+    assert load_config(paths.config).printers[0].model == "QL-570"
+    # Ohne erkannten Drucker gilt die Angabe von Hand: in der Konfiguration, für Stowly und im Ergebnis.
+    empty = tmp_path / "leer"
+    by_hand = run_pair(stowly, dataclasses.replace(paths, sysfs=empty), model="QL-700")
+    assert (by_hand.model, stowly.requests[-1][1]["model"]) == ("QL-700", "QL-700")
+    assert load_config(paths.config).printers[0].model == "QL-700"
+    fresh = fresh_paths(tmp_path, "neu", empty)
+    assert run_pair(FakeStowly(), fresh, model="QL-700").model == "QL-700"
+    assert load_config(fresh.config).printers[0].model == "QL-700"
+
+
+def test_the_brother_at_the_usb_gets_the_model_even_behind_one_in_the_network(paths, tmp_path):
+    _keller, bild, netz = full_config(tmp_path).printers
+    write_config(paths, tmp_path, netz, bild, usb_brother("usb://04f9"))
+    usb = tmp_path / "sys-ql600"
+    usb_device(usb, "1-1", "04f9", "20c0", "07")
+    stowly = FakeStowly()
+    outcome = run_pair(stowly, dataclasses.replace(paths, sysfs=usb))
+    assert (outcome.model, outcome.notes, stowly.requests[-1][1]["model"]) == ("QL-600", [], "QL-600")
+    models = ["QL-820NWB", None, "QL-600"]
+    assert [printer.model for printer in load_config(paths.config).printers] == models
+    # Die Hinweise gelten dem am USB.
+    nothing = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=tmp_path / "leer"))
+    assert nothing.notes == [pairing.NO_PRINTER_HINT.format(model="QL-600")]
+    unknown = tmp_path / "sys-neu"
+    usb_device(unknown, "1-1", "04f9", "20ff", "07")
+    strange = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=unknown))
+    assert strange.notes == [
+        pairing.UNKNOWN_MODEL_HINT.format(product="20ff", model="QL-600", config=paths.config)
+    ]
+    assert [printer.model for printer in load_config(paths.config).printers] == models
+
+
+def test_a_fixed_address_of_another_printer_stays_and_the_hint_says_what_to_enter(paths, tmp_path):
+    # Die Adresse nennt den alten QL-570 (2028); am USB hängt jetzt ein QL-600 (20c0).
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    usb = tmp_path / "sys-ql600"
+    usb_device(usb, "1-1", "04f9", "20c0", "07")
+    stowly = FakeStowly()
+    outcome = run_pair(stowly, dataclasses.replace(paths, sysfs=usb))
+    hint = pairing.ADDRESS_MISMATCH_HINT.format(
+        model="QL-600",
+        product="20c0",
+        config=paths.config,
+        address="usb://04f9:2028",
+        suggested="usb://04f9",
+    )
+    assert outcome.notes == [hint]
+    assert 'address = "usb://04f9"' in hint and 'model = "QL-600"' in hint and str(paths.config) in hint
+    # Stowly hört, was am USB hängt; die Konfiguration behält Modell und Adresse.
+    sent = stowly.requests[-1][1]
+    assert (outcome.model, outcome.printer_found, sent["model"], sent["printer_found"]) == (
+        "QL-600",
+        True,
+        "QL-600",
+        True,
+    )
+    printer = load_config(paths.config).printers[0]
+    assert (printer.model, printer.address) == ("QL-570", "usb://04f9:2028")
+    # Auch --model ändert nichts: Es gilt nur, wenn am USB keiner erkannt wird. Stowly hört weiter, was dort
+    # hängt.
+    stowly = FakeStowly()
+    by_hand = run_pair(stowly, dataclasses.replace(paths, sysfs=usb), model="QL-700")
+    assert (by_hand.model, by_hand.detected, by_hand.notes) == ("QL-600", "QL-600", [hint])
+    assert stowly.requests[-1][1]["model"] == "QL-600"
+    printer = load_config(paths.config).printers[0]
+    assert (printer.model, printer.address) == ("QL-570", "usb://04f9:2028")
+
+
+def test_with_two_brothers_the_one_the_address_names_is_chosen(paths, tmp_path):
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028", model="QL-800"))
+    usb = tmp_path / "sys-zwei"
+    usb_device(usb, "1-1", "04f9", "20c0", "07")  # in sysfs zuerst
+    usb_device(usb, "1-2", "04f9", "2028", "07")
+    stowly = FakeStowly()
+    outcome = run_pair(stowly, dataclasses.replace(paths, sysfs=usb))
+    assert (outcome.model, outcome.notes, stowly.requests[-1][1]["model"]) == ("QL-570", [], "QL-570")
+    printer = load_config(paths.config).printers[0]
+    assert (printer.model, printer.address) == ("QL-570", "usb://04f9:2028")
+
+
+def test_with_two_entries_the_printer_of_the_second_gets_no_advice_to_switch(paths, tmp_path):
+    # Zwei Brother mit je eigenem Eintrag; der erste (QL-570) ist aus, der zweite (QL-800) hängt am USB.
+    second = PrinterConfig(
+        name="buero", driver="brother_ql", model="QL-800", address="usb://04f9:209b", media="62"
+    )
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"), second)
+    usb = tmp_path / "sys-nur-zweiter"
+    usb_device(usb, "1-1", "04f9", "209b", "07")
+    stowly = FakeStowly()
+    outcome = run_pair(stowly, dataclasses.replace(paths, sysfs=usb))
+    # Kein Rat, den ersten Eintrag auf den QL-800 umzustellen: Der zweite spricht ihn schon an.
+    assert (outcome.notes, outcome.model, stowly.requests[-1][1]["model"]) == ([], "QL-800", "QL-800")
+    assert [(printer.model, printer.address) for printer in load_config(paths.config).printers] == [
+        ("QL-570", "usb://04f9:2028"),
+        ("QL-800", "usb://04f9:209b"),
+    ]
+    assert pairing.reached_by_another(load_config(paths.config).printers, pairing.find_printers(usb)[0])
+    assert not pairing.reached_by_another((usb_brother("usb://04f9:2028"),), pairing.find_printers(usb)[0])
+    # Auch --model gibt dem ersten kein Modell: Am USB hängt ja einer, nur nicht seiner.
+    by_hand = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb), model="QL-800")
+    assert (by_hand.notes, by_hand.detected) == ([], "QL-800")
+    assert [(printer.model, printer.address) for printer in load_config(paths.config).printers] == [
+        ("QL-570", "usb://04f9:2028"),
+        ("QL-800", "usb://04f9:209b"),
+    ]
+
+
+def buero(address: str = "usb://04f9:209b", model: str = "QL-800") -> PrinterConfig:
+    """Ein zweiter Brother „buero" mit eigener Adresse am USB."""
+    return PrinterConfig(name="buero", driver="brother_ql", model=model, address=address, media="62")
+
+
+def models_and_addresses(paths: pairing.Paths) -> list[tuple[str | None, str | None]]:
+    return [(printer.model, printer.address) for printer in load_config(paths.config).printers]
+
+
+def test_with_two_entries_at_the_usb_only_the_first_gets_the_model(paths, tmp_path):
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"), buero())
+    usb = tmp_path / "sys-beide"
+    usb_device(usb, "1-1", "04f9", "209b", "07")
+    usb_device(usb, "1-2", "04f9", "2028", "07")
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb))
+    assert (outcome.detected, outcome.notes) == ("QL-570", [])
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9:2028"), ("QL-800", "usb://04f9:209b")]
+    # Ohne Drucker am USB gilt --model, aber auch nur für den ersten Brother am USB.
+    empty = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=tmp_path / "leer"), model="QL-700")
+    assert empty.notes == [pairing.NO_PRINTER_HINT.format(model="QL-700")]
+    assert models_and_addresses(paths) == [("QL-700", "usb://04f9:2028"), ("QL-800", "usb://04f9:209b")]
+
+
+@pytest.mark.parametrize("ports", [("20c0", "209b"), ("209b", "20c0")])
+def test_after_a_swap_with_two_entries_the_advice_comes_whatever_the_port(paths, tmp_path, ports):
+    # keller war ein QL-570 (2028) und ist jetzt ein QL-600 (20c0); buero (QL-800) hängt daneben.
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"), buero())
+    usb = tmp_path / "sys-tausch"
+    for number, product in enumerate(ports, 1):
+        usb_device(usb, f"1-{number}", "04f9", product, "07")
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb), model="QL-700")
+    # Der Rat gilt dem QL-600, den kein Eintrag anspricht; neben dem QL-800 mit Produktnummer.
+    assert outcome.notes == [
+        pairing.ADDRESS_MISMATCH_HINT.format(
+            model="QL-600",
+            product="20c0",
+            config=paths.config,
+            address="usb://04f9:2028",
+            suggested="usb://04f9:20c0",
+        )
+    ]
+    assert (outcome.detected, outcome.model) == ("QL-600", "QL-600")
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9:2028"), ("QL-800", "usb://04f9:209b")]
+
+
+@pytest.mark.parametrize("lite_first", [True, False])
+def test_beside_a_brother_in_editor_lite_mode_the_one_the_driver_sees_counts(paths, tmp_path, lite_first):
+    usb = tmp_path / "sys-lite-und-ql600"
+    devices = [("209b", "08"), ("20c0", "07")]  # ein QL-800 im Editor-Lite-Modus und ein QL-600
+    for number, (product, interface_class) in enumerate(devices if lite_first else devices[::-1], 1):
+        usb_device(usb, f"1-{number}", "04f9", product, interface_class)
+    with_lite = dataclasses.replace(paths, sysfs=usb)
+    # usb://04f9: Der Treiber nimmt den QL-600, den QL-800 sieht er nicht; also gilt das Modell des QL-600.
+    write_config(paths, tmp_path, usb_brother("usb://04f9"))
+    outcome = run_pair(FakeStowly(), with_lite)
+    assert (outcome.detected, outcome.notes) == ("QL-600", [])
+    assert models_and_addresses(paths) == [("QL-600", "usb://04f9")]
+    # Die Adresse des alten QL-570: Der Rat gilt dem QL-600, mit Produktnummer (zwei Brother am USB).
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    fixed = run_pair(FakeStowly(), with_lite)
+    assert fixed.notes == [
+        pairing.ADDRESS_MISMATCH_HINT.format(
+            model="QL-600",
+            product="20c0",
+            config=paths.config,
+            address="usb://04f9:2028",
+            suggested="usb://04f9:20c0",
+        )
+    ]
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9:2028")]
+    # Nennt die Adresse den im Editor-Lite-Modus, geht es um ihn: nur der Hinweis dazu.
+    write_config(paths, tmp_path, usb_brother("usb://04f9:209b"))
+    lite = run_pair(FakeStowly(), with_lite)
+    assert (lite.detected, lite.notes) == ("QL-800", [pairing.EDITOR_LITE_HINT])
+
+
+@pytest.mark.parametrize("lite_first", [True, False])
+def test_beside_the_printer_of_another_entry_the_one_in_editor_lite_mode_counts(paths, tmp_path, lite_first):
+    # keller (usb://04f9) steckt im Editor-Lite-Modus und meldet dort eine unbekannte Nummer; daneben hängt der
+    # QL-800 von buero. Um ihn geht es nicht: keller bekommt nicht dessen Modell, und der Hinweis kommt.
+    write_config(paths, tmp_path, usb_brother("usb://04f9"), buero())
+    usb = tmp_path / "sys-lite-und-buero"
+    devices = [("20ee", "08"), ("209b", "07")]
+    for number, (product, interface_class) in enumerate(devices if lite_first else devices[::-1], 1):
+        usb_device(usb, f"1-{number}", "04f9", product, interface_class)
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb))
+    # Danach spräche usb://04f9 beide an: Den Rat dazu gibt erst ein neues Koppeln.
+    assert outcome.notes == [
+        f"{pairing.EDITOR_LITE_HINT} {pairing.EDITOR_LITE_AGAIN_HINT.format(config=paths.config)}"
+    ]
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9"), ("QL-800", "usb://04f9:209b")]
+
+
+@pytest.mark.parametrize("lite_first", [True, False])
+def test_the_model_of_a_brother_in_editor_lite_mode_never_goes_to_a_printer_the_driver_sees(
+    paths, tmp_path, lite_first
+):
+    # usb://04f9 spricht den QL-570 an, den lager gezielter nennt, und einen QL-800 im Editor-Lite-Modus. Um den
+    # geht es, doch drucken würde keller auf dem QL-570: keller bekommt keins der beiden Modelle.
+    lager = PrinterConfig(name="lager", driver="brother_ql", model="QL-570", address="usb://04f9:2028")
+    write_config(paths, tmp_path, usb_brother("usb://04f9", model="QL-700"), lager)
+    usb = tmp_path / "sys-lite-und-lager"
+    devices = [("209b", "08"), ("2028", "07")]
+    for number, (product, interface_class) in enumerate(devices if lite_first else devices[::-1], 1):
+        usb_device(usb, f"1-{number}", "04f9", product, interface_class)
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb), model="QL-810W")
+    assert outcome.detected == "QL-800"
+    assert outcome.notes == [
+        f"{pairing.EDITOR_LITE_HINT} {pairing.EDITOR_LITE_AGAIN_HINT.format(config=paths.config)}"
+    ]
+    assert models_and_addresses(paths) == [("QL-700", "usb://04f9"), ("QL-570", "usb://04f9:2028")]
+    # Steckt er allein am USB im Editor-Lite-Modus, gilt sein Modell wie bisher.
+    alone = tmp_path / "sys-lite-allein"
+    usb_device(alone, "1-1", "04f9", "209b", "08")
+    write_config(paths, tmp_path, usb_brother("usb://04f9", model="QL-700"))
+    assert run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=alone)).notes == [pairing.EDITOR_LITE_HINT]
+    assert models_and_addresses(paths) == [("QL-800", "usb://04f9")]
+
+
+def test_the_printer_another_entry_names_more_closely_lends_no_model(paths, tmp_path):
+    # Nur der QL-800 hängt am USB; buero nennt seine Produktnummer, keller nur den Hersteller. keller bleibt beim
+    # QL-570, auch gegen --model, und ein Hinweis ist nicht nötig.
+    usb = tmp_path / "sys-ql800"
+    usb_device(usb, "1-1", "04f9", "209b", "07")
+    write_config(paths, tmp_path, usb_brother("usb://04f9"), buero())
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb), model="QL-700")
+    assert (outcome.detected, outcome.notes) == ("QL-800", [])
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9"), ("QL-800", "usb://04f9:209b")]
+    # Umgekehrt nennt keller die Produktnummer des QL-600 und buero nur den Hersteller: Er ist kellers Drucker.
+    ql600 = tmp_path / "sys-ql600"
+    usb_device(ql600, "1-1", "04f9", "20c0", "07")
+    write_config(paths, tmp_path, usb_brother("usb://04f9:20c0"), buero("usb://04f9"))
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=ql600))
+    assert (outcome.detected, outcome.notes) == ("QL-600", [])
+    assert models_and_addresses(paths) == [("QL-600", "usb://04f9:20c0"), ("QL-800", "usb://04f9")]
+    # Auch mit unbekannter Produktnummer kein Hinweis: Er gälte buero, nennte aber kellers Modell.
+    strange = tmp_path / "sys-20ff"
+    usb_device(strange, "1-1", "04f9", "20ff", "07")
+    write_config(paths, tmp_path, usb_brother("usb://04f9"), buero("usb://04f9:20ff"))
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=strange), model="QL-700")
+    assert (outcome.detected, outcome.notes) == (None, [])
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9"), ("QL-800", "usb://04f9:20ff")]
+    # Spricht kellers Adresse dagegen mehrere an, die sich unterscheiden lassen, nennt der Rat sie trotzdem.
+    twins = tmp_path / "sys-zwei-ql800"
+    usb_device(twins, "1-1", "04f9", "209b", "07", serial="S1")
+    usb_device(twins, "1-2", "04f9", "209b", "07", serial="S2")
+    write_config(paths, tmp_path, usb_brother("usb://04f9"), buero())
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=twins))
+    choices = "QL-800: usb://04f9:209b/S1, QL-800: usb://04f9:209b/S2"
+    assert outcome.notes == [
+        pairing.AMBIGUOUS_ADDRESS_HINT.format(config=paths.config, address="usb://04f9", choices=choices)
+    ]
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9"), ("QL-800", "usb://04f9:209b")]
+
+
+@pytest.mark.parametrize("ports", [("2028", "20c0"), ("20c0", "2028")])
+def test_an_address_that_reaches_two_brothers_keeps_the_model_and_names_both(paths, tmp_path, ports):
+    # Beim Tausch hängen der alte QL-570 und der neue QL-600 am USB, und usb://04f9 spricht beide an. Welchen
+    # der Druckdienst nimmt, entscheidet die Reihenfolge von libusb, nicht die von sysfs.
+    write_config(paths, tmp_path, usb_brother("usb://04f9"))
+    usb = tmp_path / "sys-tausch-beide"
+    for number, product in enumerate(ports, 1):
+        usb_device(usb, f"1-{number}", "04f9", product, "07")
+    stowly = FakeStowly()
+    outcome = run_pair(stowly, dataclasses.replace(paths, sysfs=usb), model="QL-700")
+    named = {"2028": "QL-570: usb://04f9:2028", "20c0": "QL-600: usb://04f9:20c0"}
+    assert outcome.notes == [
+        pairing.AMBIGUOUS_ADDRESS_HINT.format(
+            config=paths.config, address="usb://04f9", choices=", ".join(named[product] for product in ports)
+        )
+    ]
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9")]
+    # Stowly und die Zeile „Am USB erkannt" bekommen das Modell des gewählten Geräts, nie --model.
+    first = {"2028": "QL-570", "20c0": "QL-600"}[ports[0]]
+    assert (outcome.detected, stowly.requests[-1][1]["model"]) == (first, first)
+
+
+@pytest.mark.parametrize("ports", [("20c0", "209b"), ("209b", "20c0")])
+def test_an_address_that_reaches_the_printer_of_another_entry_too_keeps_the_model(paths, tmp_path, ports):
+    # keller hat usb://04f9, buero usb://04f9:209b. Beim Tausch von kellers Drucker gegen einen QL-600 spricht
+    # usb://04f9 auch bueros QL-800 an: Der Druckdienst kann für keller auch ihn nehmen.
+    write_config(paths, tmp_path, usb_brother("usb://04f9"), buero())
+    usb = tmp_path / "sys-tausch-buero"
+    for number, product in enumerate(ports, 1):
+        usb_device(usb, f"1-{number}", "04f9", product, "07")
+    stowly = FakeStowly()
+    outcome = run_pair(stowly, dataclasses.replace(paths, sysfs=usb), model="QL-700")
+    named = {"20c0": "QL-600: usb://04f9:20c0", "209b": "QL-800: usb://04f9:209b"}
+    assert outcome.notes == [
+        pairing.AMBIGUOUS_ADDRESS_HINT.format(
+            config=paths.config, address="usb://04f9", choices=", ".join(named[product] for product in ports)
+        )
+    ]
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9"), ("QL-800", "usb://04f9:209b")]
+    # Gewählt ist der QL-600, den kein anderer Eintrag nennt.
+    assert (outcome.detected, stowly.requests[-1][1]["model"]) == ("QL-600", "QL-600")
+
+
+def test_two_brothers_of_one_model_at_one_address_are_named_by_serial_number(paths, tmp_path):
+    # Welchen der beiden QL-600 der Druckdienst nimmt, ist offen; ihr Modell nicht: Es gilt, auch gegen --model.
+    usb = tmp_path / "sys-zwei-ql600"
+    usb_device(usb, "1-1", "04f9", "20c0", "07", serial="A1B2C3")
+    usb_device(usb, "1-2", "04f9", "20c0", "07", serial="D4E5F6")
+    choices = "QL-600: usb://04f9:20c0/A1B2C3, QL-600: usb://04f9:20c0/D4E5F6"
+    for address in ("usb://04f9", "usb://04f9:20c0"):
+        write_config(paths, tmp_path, usb_brother(address))
+        outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb), model="QL-700")
+        assert outcome.notes == [
+            pairing.AMBIGUOUS_ADDRESS_HINT.format(config=paths.config, address=address, choices=choices)
+        ]
+        assert (outcome.detected, models_and_addresses(paths)) == ("QL-600", [("QL-600", address)])
+
+
+def test_two_brothers_of_one_model_no_address_can_tell_apart_get_their_model_without_a_hint(paths, tmp_path):
+    # Ohne brauchbare Seriennummer trennt keine Adresse die beiden: nichts zu wählen, also kein Rat.
+    usb = tmp_path / "sys-zwei-ohne"
+    usb_device(usb, "1-1", "04f9", "20c0", "07")
+    usb_device(usb, "1-2", "04f9", "20c0", "07", serial="mit Leerzeichen")
+    write_config(paths, tmp_path, usb_brother("usb://04f9"))
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb), model="QL-700")
+    assert (outcome.detected, outcome.notes) == ("QL-600", [])
+    assert models_and_addresses(paths) == [("QL-600", "usb://04f9")]
+    # Meldet nur einer eine brauchbare, lässt sich wenigstens der festlegen.
+    one = tmp_path / "sys-einer-mit"
+    usb_device(one, "1-1", "04f9", "20c0", "07", serial="A1B2C3")
+    usb_device(one, "1-2", "04f9", "20c0", "07")
+    write_config(paths, tmp_path, usb_brother("usb://04f9"))
+    assert run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=one)).notes == [
+        pairing.AMBIGUOUS_ADDRESS_HINT.format(
+            config=paths.config,
+            address="usb://04f9",
+            choices="QL-600: usb://04f9:20c0/A1B2C3, QL-600: usb://04f9:20c0",
+        )
+    ]
+    assert models_and_addresses(paths) == [("QL-600", "usb://04f9")]
+
+
+def test_the_choices_for_an_address_of_several_brothers_name_each_once():
+    ql570 = pairing.UsbPrinter(product="2028", model="QL-570", editor_lite=False)
+    ql600 = pairing.UsbPrinter(product="20c0", model="QL-600", editor_lite=False)
+    unknown = pairing.UsbPrinter(product="20ff", model=None, editor_lite=False)
+    printers = [ql600, ql570, ql600, unknown]
+    assert pairing.address_choices(printers, printers, []) == [
+        "QL-600: usb://04f9:20c0",
+        "QL-570: usb://04f9:2028",
+        "Produktnummer 20ff: usb://04f9:20ff",
+    ]
+    assert pairing.address_choices([ql600, ql600], [ql600, ql600], []) == ["QL-600: usb://04f9:20c0"]
+
+
+def test_a_new_configuration_at_an_address_of_two_brothers_takes_the_model_by_hand(tmp_path):
+    usb = tmp_path / "sys-beide"
+    usb_device(usb, "1-1", "04f9", "2028", "07")
+    usb_device(usb, "1-2", "04f9", "20c0", "07")
+    for name, model in (("vorgabe", None), ("von-hand", "QL-700")):
+        fresh = fresh_paths(tmp_path, name, usb)
+        outcome = run_pair(FakeStowly(), fresh, model=model)
+        assert outcome.notes == [
+            pairing.AMBIGUOUS_ADDRESS_HINT.format(
+                config=fresh.config,
+                address="usb://04f9",
+                choices="QL-570: usb://04f9:2028, QL-600: usb://04f9:20c0",
+            )
+        ]
+        assert models_and_addresses(fresh) == [(model or pairing.DEFAULT_MODEL, "usb://04f9")]
+
+
+def test_two_brothers_with_the_same_product_number_get_the_serial_number_in_the_advice(paths, tmp_path):
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+
+    def advice(name: str, *serials: str | None) -> list[str]:
+        usb = tmp_path / name
+        for number, serial in enumerate(serials, 1):
+            usb_device(usb, f"1-{number}", "04f9", "20c0", "07", serial=serial)
+        return run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb)).notes
+
+    def hint(suggested: str) -> list[str]:
+        return [
+            pairing.ADDRESS_MISMATCH_HINT.format(
+                model="QL-600",
+                product="20c0",
+                config=paths.config,
+                address="usb://04f9:2028",
+                suggested=suggested,
+            )
+        ]
+
+    # Zwei QL-600: usb://04f9:20c0 träfe womöglich den anderen.
+    assert advice("sys-mit", "A1B2C3", "D4E5F6") == hint("usb://04f9:20c0/A1B2C3")
+    # Ohne brauchbare Seriennummer bleibt nur die Produktnummer.
+    assert advice("sys-ohne", None, None) == hint("usb://04f9:20c0")
+    assert advice("sys-unbrauchbar", "mit Leerzeichen", "D4E5F6") == hint("usb://04f9:20c0")
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9:2028")]
+
+
+def test_a_second_entry_at_the_usb_that_is_off_keeps_the_product_number_in_the_advice(paths, tmp_path):
+    usb = tmp_path / "sys-ql600"
+    usb_device(usb, "1-1", "04f9", "20c0", "07", serial="A1B2C3")
+    alone = dataclasses.replace(paths, sysfs=usb)
+
+    def hint(suggested: str) -> list[str]:
+        return [
+            pairing.ADDRESS_MISMATCH_HINT.format(
+                model="QL-600",
+                product="20c0",
+                config=paths.config,
+                address="usb://04f9:2028",
+                suggested=suggested,
+            )
+        ]
+
+    # buero (QL-800) ist aus: usb://04f9 träfe ihn, sobald er wieder an ist.
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"), buero())
+    assert run_pair(FakeStowly(), alone).notes == hint("usb://04f9:20c0")
+    # Nennt der andere Eintrag dieselbe Produktnummer (für ein anderes Gerät), kommt die Seriennummer dazu.
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"), buero("usb://04f9:20c0/D4E5F6", "QL-600"))
+    assert run_pair(FakeStowly(), alone).notes == hint("usb://04f9:20c0/A1B2C3")
+    assert models_and_addresses(paths) == [
+        ("QL-570", "usb://04f9:2028"),
+        ("QL-600", "usb://04f9:20c0/D4E5F6"),
+    ]
+
+
+@pytest.mark.parametrize("product", ["", "20c"])
+def test_a_device_without_a_proper_product_number_is_skipped(paths, tmp_path, product):
+    # Etwa leer, weil das Gerät beim Lesen verschwand; daneben hängt ein QL-800. Ohne Produktnummer gäbe es
+    # weder Modell noch Adresse, und der Rat hieße "usb://04f9:".
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    usb = tmp_path / "sys-kaputt"
+    usb_device(usb, "1-1", "04f9", product, "07")
+    usb_device(usb, "1-2", "04f9", "209b", "07")
+    assert pairing.find_printers(usb) == [
+        pairing.UsbPrinter(product="209b", model="QL-800", editor_lite=False)
+    ]
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb))
+    assert outcome.notes == [
+        pairing.ADDRESS_MISMATCH_HINT.format(
+            model="QL-800",
+            product="209b",
+            config=paths.config,
+            address="usb://04f9:2028",
+            suggested="usb://04f9",
+        )
+    ]
+    # Ruft jemand suggested_address doch mit so einem Gerät auf, bleibt es bei einer brauchbaren Adresse.
+    broken = pairing.UsbPrinter(product=product, model=None, editor_lite=False)
+    assert pairing.suggested_address(broken, [broken, broken], []) == "usb://04f9"
+
+
+def test_the_suggested_address_is_as_short_as_it_safely_can_be(tmp_path):
+    suggest = pairing.suggested_address
+    ql600 = pairing.UsbPrinter(product="20c0", model="QL-600", editor_lite=False, serial="A1B2C3")
+    lite = pairing.UsbPrinter(product="209b", model="QL-800", editor_lite=True)
+    keller = usb_brother("usb://04f9:2028")  # der Eintrag, den das Koppeln anpasst, zählt nicht
+    _keller, bild, netz = full_config(tmp_path).printers
+    assert suggest(ql600, [ql600], []) == suggest(ql600, [ql600], [keller, bild, netz]) == "usb://04f9"
+    # Neben einem zweiten Brother am USB, auch einem im Editor-Lite-Modus: mit Produktnummer.
+    assert suggest(ql600, [ql600, lite], [keller]) == "usb://04f9:20c0"
+    # Ein weiterer Eintrag ohne Produktnummer oder mit derselben (gleich geschrieben wie beim Treiber) könnte
+    # dasselbe Modell treffen: dann mit Seriennummer.
+    for address in ("usb://04f9/D4E5F6", "USB://0x04F9:0x20C0/D4E5F6"):
+        assert suggest(ql600, [ql600], [keller, buero(address)]) == "usb://04f9:20c0/A1B2C3"
+    assert suggest(ql600, [ql600], [keller, buero("usb://04f9:209b")]) == "usb://04f9:20c0"
+
+
+def test_only_brother_entries_count_and_the_adjusted_one_need_not_come_first(tmp_path):
+    suggest = pairing.suggested_address
+    ql600 = pairing.UsbPrinter(product="20c0", model="QL-600", editor_lite=False, serial="A1B2C3")
+    keller = usb_brother("usb://04f9:2028")
+    # Ein Bild-Drucker mit einer Adresse am USB spricht keinen Brother an.
+    image_at_usb = PrinterConfig(name="bild", driver="image", address="usb://04f9", directory=tmp_path)
+    assert not pairing.reached_by_another([keller, image_at_usb], ql600)
+    assert pairing.reached_by_another([keller, buero("usb://04f9")], ql600)
+    assert suggest(ql600, [ql600], [keller, image_at_usb]) == "usb://04f9"
+    assert suggest(ql600, [ql600], [keller, buero("usb://04f9")]) == "usb://04f9:20c0/A1B2C3"
+    image_closer = dataclasses.replace(image_at_usb, address="usb://04f9:20c0")
+    by_maker = usb_brother("usb://04f9")
+    assert not pairing.reached_closer_by_another([by_maker, image_closer], ql600, "usb://04f9")
+    # Der Eintrag, den das Koppeln anpasst, zählt auch hinter einem Drucker im Netz nicht mit.
+    _keller, _bild, netz = full_config(tmp_path).printers
+    assert suggest(ql600, [ql600], [netz, keller]) == "usb://04f9"
+
+
+def test_how_closely_an_address_names_a_printer():
+    closeness = pairing.address_specificity
+    named = ["usb://04f9", "USB://0x04F9:0x20C0", "usb://04f9/A1B2C3", "usb://04f9:20c0/A1B2C3"]
+    assert [closeness(address) for address in named] == [0, 1, 2, 2]
+    unnamed = ["tcp://192.168.1.60:9100", "usb://04f9:20c", "", None]
+    assert [closeness(address) for address in unnamed] == [-1, -1, -1, -1]
+    closer = pairing.reached_closer_by_another
+    ql800 = pairing.UsbPrinter(product="209b", model="QL-800", editor_lite=False, serial="S1")
+    by_product = usb_brother("usb://04f9:209b")
+    # Gezielter als die Adresse des Eintrags, den das Koppeln anpasst; gleich gezielt zählt nicht.
+    assert closer([usb_brother("usb://04f9"), buero()], ql800, "usb://04f9")
+    assert not closer([by_product, buero()], ql800, "usb://04f9:209b")
+    assert closer([by_product, buero("usb://04f9:209b/S1")], ql800, "usb://04f9:209b")
+    assert not closer([by_product, buero("usb://04f9")], ql800, "usb://04f9:209b")
+
+
+def test_choosing_falls_back_to_a_printer_nobody_else_names_then_to_the_first():
+    ql800 = pairing.UsbPrinter(product="209b", model="QL-800", editor_lite=False)
+    ql570 = pairing.UsbPrinter(product="2028", model="QL-570", editor_lite=False)
+    lite = pairing.UsbPrinter(product="2042", model="QL-700", editor_lite=True)
+    # keller nennt den alten QL-570, buero spricht den QL-800 an: Es geht um den im Editor-Lite-Modus, den kein
+    # anderer Eintrag anspricht.
+    keller = usb_brother("usb://04f9:2028")
+    assert pairing.choose_printer([ql800, lite], "usb://04f9:2028", [keller, buero()]) is lite
+    # Spricht jeden ein anderer Eintrag an, zählt der erste in sysfs.
+    lager = PrinterConfig(name="lager", driver="brother_ql", model="QL-570", address="usb://04f9:2028")
+    entries = [usb_brother("usb://04f9:20c0"), buero(), lager]
+    assert pairing.choose_printer([ql800, ql570], "usb://04f9:20c0", entries) is ql800
+    assert pairing.choose_printer([ql570, ql800], "usb://04f9:20c0", entries) is ql570
+
+
+def test_beside_other_brothers_the_hint_names_the_product_number(paths, tmp_path):
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    usb = tmp_path / "sys-zwei-andere"
+    usb_device(usb, "1-1", "04f9", "20c0", "07")  # in sysfs zuerst: um ihn geht der Hinweis
+    usb_device(usb, "1-2", "04f9", "209b", "07")
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb))
+    assert outcome.notes == [
+        pairing.ADDRESS_MISMATCH_HINT.format(
+            model="QL-600",
+            product="20c0",
+            config=paths.config,
+            address="usb://04f9:2028",
+            suggested="usb://04f9:20c0",
+        )
+    ]
+    # usb://04f9 allein spräche den ersten Brother an, also womöglich den falschen.
+    assert 'address = "usb://04f9"' not in outcome.notes[0]
+    printer = load_config(paths.config).printers[0]
+    assert (printer.model, printer.address) == ("QL-570", "usb://04f9:2028")
+
+
+def test_a_serial_number_in_the_address_must_match_exactly(paths, tmp_path):
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028/ABC", model="QL-800"))
+    other = tmp_path / "sys-xyz"
+    usb_device(other, "1-1", "04f9", "2028", "07", serial="XYZ")
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=other))
+    assert outcome.notes == [
+        pairing.ADDRESS_MISMATCH_HINT.format(
+            model="QL-570",
+            product="2028",
+            config=paths.config,
+            address="usb://04f9:2028/ABC",
+            suggested="usb://04f9",
+        )
+    ]
+    assert load_config(paths.config).printers[0].model == "QL-800"
+    same = tmp_path / "sys-abc"
+    usb_device(same, "1-1", "04f9", "2028", "07", serial="ABC")
+    assert run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=same)).notes == []
+    printer = load_config(paths.config).printers[0]
+    assert (printer.model, printer.address) == ("QL-570", "usb://04f9:2028/ABC")
+
+
+def test_a_fixed_address_and_an_unknown_brother_get_the_hint_without_a_model(paths, tmp_path):
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    usb = tmp_path / "sys-neu"
+    usb_device(usb, "1-1", "04f9", "20ff", "07")
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb))
+    assert outcome.notes == [
+        pairing.ADDRESS_MISMATCH_UNKNOWN_HINT.format(
+            product="20ff", config=paths.config, address="usb://04f9:2028", suggested="usb://04f9"
+        )
+    ]
+    assert "bei model das richtige Modell" in outcome.notes[0] and outcome.model is None
+    printer = load_config(paths.config).printers[0]
+    assert (printer.model, printer.address) == ("QL-570", "usb://04f9:2028")
+
+
+def test_a_fixed_address_and_editor_lite_give_only_the_editor_lite_hint(paths, tmp_path):
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    # Den Rat zur Adresse gibt erst ein neues Koppeln, wenn er nicht mehr im Editor-Lite-Modus steckt.
+    again = f"{pairing.EDITOR_LITE_HINT} {pairing.EDITOR_LITE_AGAIN_HINT.format(config=paths.config)}"
+    for product in ("209b", "20ee"):  # QL-800, und eine unbekannte Nummer, beide im Editor-Lite-Modus
+        usb = tmp_path / f"sys-lite-{product}"
+        usb_device(usb, "1-1", "04f9", product, "08")
+        assert run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb)).notes == [again]
+        printer = load_config(paths.config).printers[0]
+        assert (printer.model, printer.address) == ("QL-570", "usb://04f9:2028")
+
+
+def test_a_fixed_address_without_a_printer_names_the_configured_model(paths, tmp_path):
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=tmp_path / "leer"))
+    assert (outcome.printer_found, outcome.notes) == (False, [pairing.NO_PRINTER_HINT.format(model="QL-570")])
+    printer = load_config(paths.config).printers[0]
+    assert (printer.model, printer.address) == ("QL-570", "usb://04f9:2028")
+
+
+def test_a_new_configuration_with_a_fixed_address_of_another_printer(tmp_path):
+    usb = tmp_path / "sys-ql600"
+    usb_device(usb, "1-1", "04f9", "20c0", "07")
+    for name, model in (("vorgabe", None), ("von-hand", "QL-700")):
+        paths = fresh_paths(tmp_path, name, usb)
+        outcome = run_pair(FakeStowly(), paths, address="usb://04f9:2028", model=model)
+        assert outcome.notes == [
+            pairing.ADDRESS_MISMATCH_HINT.format(
+                model="QL-600",
+                product="20c0",
+                config=paths.config,
+                address="usb://04f9:2028",
+                suggested="usb://04f9",
+            )
+        ]
+        printer = load_config(paths.config).printers[0]
+        assert (printer.model, printer.address) == (model or pairing.DEFAULT_MODEL, "usb://04f9:2028")
+
+
+def test_a_new_configuration_with_a_printer_in_the_network_ignores_the_usb(paths, tmp_path):
+    # Am USB hängt ein QL-570 (aus ``paths``); eingetragen wird ein Drucker im Netz.
+    unknown = tmp_path / "sys-neu"
+    usb_device(unknown, "1-1", "04f9", "20ff", "07")
+    for name, model in (("vorgabe", None), ("von-hand", "QL-820NWB")):
+        fresh = fresh_paths(tmp_path, name, paths.sysfs)
+        stowly = FakeStowly()
+        outcome = run_pair(stowly, fresh, address="tcp://192.168.1.60:9100", model=model)
+        # Stowly hört wie bisher, was am USB hängt; der Drucker im Netz bekommt davon nichts, und der Hinweis
+        # sagt, wie der am USB in die Konfiguration käme.
+        assert (outcome.printer_found, outcome.model) == (True, "QL-570")
+        assert outcome.notes == [
+            pairing.NO_USB_ENTRY_HINT.format(
+                model="QL-570", product="2028", config=fresh.config, suggested="usb://04f9", name="usb"
+            )
+        ]
+        assert stowly.requests[-1][1]["model"] == "QL-570"
+        printer = load_config(fresh.config).printers[0]
+        assert (printer.model, printer.address) == (model or pairing.DEFAULT_MODEL, "tcp://192.168.1.60:9100")
+        # Ein unbekannter Brother am USB: dieselbe Auskunft, ohne Modell.
+        strange = run_pair(FakeStowly(), dataclasses.replace(fresh, sysfs=unknown), model=model)
+        assert strange.notes == [
+            pairing.NO_USB_ENTRY_UNKNOWN_HINT.format(
+                product="20ff", config=fresh.config, suggested="usb://04f9", name="usb"
+            )
+        ]
+        assert load_config(fresh.config).printers[0].model == (model or pairing.DEFAULT_MODEL)
+
+
+def test_model_by_hand_without_a_brother_at_the_usb_in_the_configuration_gets_a_hint(paths, tmp_path):
+    # Nur ein Brother im Netz und ein Bild-Drucker, am USB keiner: --model ändert nichts, und das steht da.
+    _keller, bild, netz = full_config(tmp_path).printers
+    write_config(paths, tmp_path, netz, bild)
+    empty = dataclasses.replace(paths, sysfs=tmp_path / "leer")
+    outcome = run_pair(FakeStowly(), empty, model="QL-810W")
+    assert outcome.notes == [pairing.MODEL_UNUSED_HINT.format(model="QL-810W", config=paths.config)]
+    assert models_and_addresses(paths) == [("QL-820NWB", "tcp://192.168.1.60:9100"), (None, None)]
+    # Ohne --model kein Hinweis; hängt ein Brother am USB, sagt der Hinweis dazu, wie er hineinkommt.
+    assert run_pair(FakeStowly(), empty).notes == []
+    assert run_pair(FakeStowly(), paths, model="QL-810W").notes == [
+        pairing.NO_USB_ENTRY_HINT.format(
+            model="QL-570", product="2028", config=paths.config, suggested="usb://04f9", name="usb"
+        )
+    ]
+    # Eine neue Konfiguration im Netz übernimmt --model: kein Hinweis.
+    fresh = fresh_paths(tmp_path, "netz", tmp_path / "leer")
+    assert run_pair(FakeStowly(), fresh, address="tcp://192.168.1.60:9100", model="QL-820NWB").notes == []
+    assert models_and_addresses(fresh) == [("QL-820NWB", "tcp://192.168.1.60:9100")]
+
+
+def test_editor_lite_with_advice_to_come_asks_to_pair_again(paths, tmp_path):
+    usb = tmp_path / "sys-lite"
+    usb_device(usb, "1-1", "04f9", "209b", "08")
+    lite = dataclasses.replace(paths, sysfs=usb)
+    again = f"{pairing.EDITOR_LITE_HINT} {pairing.EDITOR_LITE_AGAIN_HINT.format(config=paths.config)}"
+    _keller, _bild, netz = full_config(tmp_path).printers
+    # Kein Brother der Konfiguration am USB, oder eine Adresse, die ihn nicht anspricht: Den Rat dazu gibt erst
+    # ein neues Koppeln, wenn er nicht mehr im Editor-Lite-Modus steckt.
+    for printers in ((netz,), (usb_brother("usb://04f9:2028"),)):
+        write_config(paths, tmp_path, *printers)
+        assert run_pair(FakeStowly(), lite).notes == [again]
+    fresh = fresh_paths(tmp_path, "neu-im-netz", usb)
+    assert run_pair(FakeStowly(), fresh, address="tcp://192.168.1.60:9100").notes == [
+        f"{pairing.EDITOR_LITE_HINT} {pairing.EDITOR_LITE_AGAIN_HINT.format(config=fresh.config)}"
+    ]
+    # Spricht ihn die Adresse an und nennt seine Nummer ein Modell, oder spricht ihn ein anderer Eintrag an, käme
+    # ohnehin kein Rat.
+    for printers in ((usb_brother("usb://04f9"),), (usb_brother("usb://04f9:2028"), buero())):
+        write_config(paths, tmp_path, *printers)
+        assert run_pair(FakeStowly(), lite).notes == [pairing.EDITOR_LITE_HINT]
+    # Spricht die Adresse daneben zwei an, die der Treiber sieht (beide anderer Einträge), kommt der Rat dazu
+    # ebenfalls erst danach.
+    many = tmp_path / "sys-lite-und-zwei"
+    usb_device(many, "1-1", "04f9", "209b", "07")
+    usb_device(many, "1-2", "04f9", "2028", "07")
+    usb_device(many, "1-3", "04f9", "20ee", "08")
+    lager = PrinterConfig(name="lager", driver="brother_ql", model="QL-570", address="usb://04f9:2028")
+    write_config(paths, tmp_path, usb_brother("usb://04f9"), buero(), lager)
+    assert run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=many)).notes == [again]
+
+
+def test_the_hint_to_add_the_brother_names_a_free_name_and_counts_a_broken_address_as_none(paths, tmp_path):
+    assert pairing.free_printer_name([]) == "usb"
+    assert pairing.free_printer_name(["keller", "usb"]) == "usb-2"
+    assert pairing.free_printer_name(["USB", "usb-2", "bild"]) == "usb-3"
+    hint = functools.partial(
+        pairing.NO_USB_ENTRY_HINT.format,
+        model="QL-570",
+        product="2028",
+        config=paths.config,
+        suggested="usb://04f9",
+    )
+    # Ein Drucker im Netz heißt schon usb: Der Rat nennt usb-2.
+    _keller, bild, netz = full_config(tmp_path).printers
+    write_config(paths, tmp_path, dataclasses.replace(netz, name="usb"), bild)
+    assert run_pair(FakeStowly(), paths).notes == [hint(name="usb-2")]
+    # Eine kaputte Adresse am USB (eine Ziffer zu wenig) zählt wie keine; der Eintrag bleibt, wie er ist.
+    write_config(paths, tmp_path, usb_brother("usb://04f9:20c"))
+    outcome = run_pair(FakeStowly(), paths, model="QL-700")
+    assert outcome.notes == [hint(name="usb")]
+    assert "kein Brother-Drucker eine gültige Adresse am USB" in outcome.notes[0]
+    assert models_and_addresses(paths) == [("QL-570", "usb://04f9:20c")]
+
+
+@pytest.mark.parametrize("address", ["USB://04F9:20C0", "usb://0x04f9:0x20c0"])
+def test_other_spellings_of_the_address_find_the_printer_when_pairing(paths, tmp_path, address):
+    write_config(paths, tmp_path, usb_brother(address))
+    usb = tmp_path / "sys-ql600"
+    usb_device(usb, "1-1", "04f9", "20c0", "07")
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb))
+    assert (outcome.model, outcome.notes) == ("QL-600", [])
+    printer = load_config(paths.config).printers[0]
+    assert (printer.model, printer.address) == ("QL-600", address)
 
 
 def test_a_swapped_printer_is_recognised_when_pairing_again(paths, tmp_path):
@@ -867,7 +1836,7 @@ def test_an_unknown_brother_keeps_the_model_and_the_hint_says_how_to_change_it(p
     ]
     assert "QL-570" in again.notes[0] and str(paths.config) in again.notes[0]
     assert load_config(paths.config).printers[0].model == "QL-570"
-    # Mit --model gilt das Modell von Hand, und der Hinweis nennt genau das.
+    # Erkannt ist nichts: Mit --model gilt das Modell von Hand, und der Hinweis nennt genau das.
     by_hand = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=usb), model="QL-700")
     assert by_hand.notes == [
         pairing.UNKNOWN_MODEL_HINT.format(product="20ff", model="QL-700", config=paths.config)
@@ -875,7 +1844,7 @@ def test_an_unknown_brother_keeps_the_model_and_the_hint_says_how_to_change_it(p
     assert load_config(paths.config).printers[0].model == "QL-700"
 
 
-def test_the_hints_name_the_model_of_the_first_brother_printer_if_it_is_at_the_usb():
+def test_the_hints_name_the_model_of_the_first_brother_printer_at_the_usb():
     image = PrinterConfig(name="bild", driver="image")
     usb = PrinterConfig(name="keller", driver="brother_ql", model="QL-570", address="USB://04f9:2028")
     network = PrinterConfig(
@@ -884,16 +1853,99 @@ def test_the_hints_name_the_model_of_the_first_brother_printer_if_it_is_at_the_u
     path = Path("stowly-print.toml")
     assert pairing.usb_brother_model(SimpleNamespace(printers=[image])) is None
     assert pairing.usb_brother_model(SimpleNamespace(printers=[image, usb, network])) == "QL-570"
-    # Das Koppeln passt den ersten Brother an und erkennt nur Drucker am USB: Hängt der im Netz, gilt keiner.
-    assert pairing.usb_brother_model(SimpleNamespace(printers=[network, usb])) is None
+    # Das Koppeln erkennt nur Drucker am USB: Ein Brother im Netz davor zählt nicht.
+    assert pairing.usb_brother_model(SimpleNamespace(printers=[network, usb])) == "QL-570"
+    assert pairing.usb_brother_index([network, image, usb]) == 2
+    assert pairing.usb_brother_index([network, image]) is None
+    # Nur eine lesbare USB-Adresse zählt, und nur beim Brother-Treiber.
     without_address = PrinterConfig(name="k", driver="brother_ql", model="QL-570")
+    unreadable = dataclasses.replace(usb, address="usb://ignoriert")
+    image_at_usb = dataclasses.replace(image, address="usb://04f9")
     assert pairing.usb_brother_model(SimpleNamespace(printers=[without_address])) is None
-    assert pairing.unknown_model_hint("20ff", SimpleNamespace(printers=[network]), path) == (
-        "Ein Brother mit unbekannter Produktnummer 20ff hängt am USB."
-    )
+    assert pairing.usb_brother_index([without_address, unreadable, image_at_usb, usb]) == 3
     assert pairing.unknown_model_hint("20ff", SimpleNamespace(printers=[image, usb]), path) == (
         pairing.UNKNOWN_MODEL_HINT.format(product="20ff", model="QL-570", config=path)
     )
+    # Steht beim Brother am USB kein Modell (von Hand geschrieben), bleibt nur der erste Satz.
+    without_model = dataclasses.replace(usb, model=None)
+    assert pairing.unknown_model_hint("20ff", SimpleNamespace(printers=[network, without_model]), path) == (
+        "Ein Brother mit unbekannter Produktnummer 20ff hängt am USB."
+    )
+
+
+def test_each_hint_word_for_word(paths, tmp_path):
+    # Wörtlich statt über die Vorlage: So fällt auch ein weggefallener Platzhalter auf.
+    config = str(paths.config)
+
+    def notes(sysfs: Path) -> list[str]:
+        return run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=sysfs)).notes
+
+    unknown = tmp_path / "sys-20ff"
+    usb_device(unknown, "1-1", "04f9", "20ff", "07")
+    ql600 = tmp_path / "sys-20c0"
+    usb_device(ql600, "1-1", "04f9", "20c0", "07")
+    run_pair(FakeStowly(), paths)  # keller an usb://04f9 mit dem QL-570 aus ``paths``
+    assert notes(unknown) == [
+        "Ein Brother mit unbekannter Produktnummer 20ff hängt am USB; der Druckdienst nimmt ihn als QL-570. "
+        f"Ist es ein anderes Modell: in {config} bei model das richtige eintragen, dann sudo systemctl "
+        "restart stowly-print."
+    ]
+    assert notes(tmp_path / "leer") == [
+        "Ohne Drucker am USB gilt das eingetragene Modell QL-570. Ist der Drucker ein anderes Modell, ihn "
+        "einschalten und den Pi neu koppeln, auch wenn er erst später kommt."
+    ]
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    assert notes(ql600) == [
+        f"Am USB hängt ein Brother QL-600 (Produktnummer 20c0), doch in {config} steht "
+        'address = "usb://04f9:2028": So findet der Druckdienst ihn nicht. Soll Stowly über ihn drucken: dort '
+        'address = "usb://04f9" und model = "QL-600" eintragen, dann sudo systemctl restart stowly-print.'
+    ]
+    assert notes(unknown) == [
+        f"Am USB hängt ein Brother mit unbekannter Produktnummer 20ff, doch in {config} steht "
+        'address = "usb://04f9:2028": So findet der Druckdienst ihn nicht. Soll Stowly über ihn drucken: dort '
+        'address = "usb://04f9" und bei model das richtige Modell eintragen, dann sudo systemctl restart '
+        "stowly-print."
+    ]
+    _keller, _bild, netz = full_config(tmp_path).printers
+    write_config(paths, tmp_path, netz)
+    assert notes(paths.sysfs) == [
+        f"Am USB hängt ein Brother QL-570 (Produktnummer 2028), doch in {config} hat kein Brother-Drucker eine "
+        "gültige Adresse am USB; der Druckdienst nutzt ihn nicht. Soll Stowly über ihn drucken: dort einen Drucker "
+        '([[printers]]) mit name = "usb", driver = "brother_ql", model = "QL-570" und address = "usb://04f9" '
+        "eintragen (als ersten, wenn er der Standarddrucker sein soll), dann sudo systemctl restart stowly-print."
+    ]
+    # Die Fassung für eine unbekannte Nummer, neben einem zweiten Brother: Der Rat nennt die Produktnummer.
+    usb_device(unknown, "1-2", "04f9", "209b", "07")
+    assert notes(unknown) == [
+        f"Am USB hängt ein Brother mit unbekannter Produktnummer 20ff, doch in {config} hat kein Brother-Drucker "
+        "eine gültige Adresse am USB; der Druckdienst nutzt ihn nicht. Soll Stowly über ihn drucken: dort einen "
+        'Drucker ([[printers]]) mit name = "usb", driver = "brother_ql", address = "usb://04f9:20ff" und dem '
+        "richtigen Modell bei model eintragen (als ersten, wenn er der Standarddrucker sein soll), dann sudo "
+        "systemctl restart stowly-print."
+    ]
+    # --model ohne Brother am USB in der Konfiguration und ohne einen am USB.
+    outcome = run_pair(FakeStowly(), dataclasses.replace(paths, sysfs=tmp_path / "leer"), model="QL-810W")
+    assert outcome.notes == [
+        f"--model QL-810W gilt nur für einen Brother-Drucker mit gültiger Adresse am USB; in {config} hat "
+        "keiner eine."
+    ]
+    # Eine Adresse, die zwei Brother am USB anspricht (dieselbe unbekannte Nummer 20ff und der QL-800 von oben).
+    write_config(paths, tmp_path, usb_brother("usb://04f9"))
+    assert notes(unknown) == [
+        f'In {config} steht address = "usb://04f9"; das spricht mehrere Brother am USB an, und welchen der '
+        "Druckdienst nimmt, hängt von der Reihenfolge am USB ab. Dort die Adresse des gewünschten eintragen "
+        "(Produktnummer 20ff: usb://04f9:20ff, QL-800: usb://04f9:209b) und bei model sein Modell, dann sudo "
+        "systemctl restart stowly-print."
+    ]
+    # Im Editor-Lite-Modus, mit einer Adresse, die ihn nicht anspricht.
+    lite = tmp_path / "sys-lite"
+    usb_device(lite, "1-1", "04f9", "209b", "08")
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    assert notes(lite) == [
+        'Der Drucker steckt im Editor-Lite-Modus (grüne Lampe „Editor Lite"). Bitte die Taste halten, bis die '
+        "Lampe aus ist; erst dann druckt er. Danach den Pi noch einmal koppeln; erst dann prüft das Koppeln "
+        f"Modell und Adresse in {config}."
+    ]
 
 
 def test_openssl_makes_a_p256_key_and_a_request(tmp_path):
@@ -1094,6 +2146,74 @@ def test_pair_on_the_command_line_shows_no_token(paths, monkeypatch, capsys):
     assert "abgelaufen" in capsys.readouterr().err
 
 
+def test_the_console_names_only_the_model_recognised_at_the_usb(paths, tmp_path, monkeypatch, capsys):
+    stowly = FakeStowly()
+    sysfs = [tmp_path / "sys-ql600"]
+    usb_device(sysfs[0], "1-1", "04f9", "20c0", "07")
+    original = pairing.pair
+
+    def pair(*args: Any, **kwargs: Any) -> pairing.Outcome:
+        kwargs["paths"] = dataclasses.replace(kwargs["paths"], sysfs=sysfs[0])
+        return original(
+            *args,
+            **kwargs,
+            post=stowly,
+            hostname="stowly-drucker",
+            addresses=["192.168.1.20"],
+            make_csr=key_and_csr,
+        )
+
+    monkeypatch.setattr(pairing, "pair", pair)
+    arguments = ["pair", "--server", SERVER, "--code", CODE, "--config", str(paths.config)]
+    arguments += ["--tls-dir", str(paths.tls), "--state", str(paths.state), "--model", "QL-700"]
+    # Die Adresse nennt den alten QL-570; erkannt ist der QL-600, und der Hinweis kommt am Ende.
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    assert main(arguments) == 0
+    output = capsys.readouterr().out
+    assert "    Am USB erkannt: Brother QL-600.\n" in output
+    assert "    Hinweis: Am USB hängt ein Brother QL-600 (Produktnummer 20c0)" in output
+    # Eine unbekannte Nummer: --model gilt, erscheint aber nicht als erkannt.
+    sysfs[0] = tmp_path / "sys-20ff"
+    usb_device(sysfs[0], "1-1", "04f9", "20ff", "07")
+    write_config(paths, tmp_path, usb_brother("usb://04f9"))
+    assert main(arguments) == 0
+    output = capsys.readouterr().out
+    assert "Am USB erkannt: Brother QL-700" not in output
+    assert "Am USB erkannt" not in output and "noch kein Brother-Drucker" not in output
+    assert (
+        "    Hinweis: Ein Brother mit unbekannter Produktnummer 20ff hängt am USB; der Druckdienst nimmt "
+        "ihn als QL-700." in output
+    )
+
+
+def test_the_console_says_when_no_brother_hangs_at_the_usb(paths, tmp_path, monkeypatch, capsys):
+    stowly = FakeStowly()
+    original = pairing.pair
+
+    def pair(*args: Any, **kwargs: Any) -> pairing.Outcome:
+        # Ausdrücklich ein leerer Ordner statt der Vorgabe /sys/bus/usb/devices, die auf einem Rechner mit
+        # Brother am USB einen fände.
+        kwargs["paths"] = dataclasses.replace(kwargs["paths"], sysfs=tmp_path / "leer")
+        return original(
+            *args,
+            **kwargs,
+            post=stowly,
+            hostname="stowly-drucker",
+            addresses=["192.168.1.20"],
+            make_csr=key_and_csr,
+        )
+
+    monkeypatch.setattr(pairing, "pair", pair)
+    arguments = ["pair", "--server", SERVER, "--code", CODE, "--config", str(paths.config)]
+    arguments += ["--tls-dir", str(paths.tls), "--state", str(paths.state), "--model", "QL-700"]
+    assert main(arguments) == 0
+    output = capsys.readouterr().out
+    assert "    Am USB hängt noch kein Brother-Drucker; er kann auch später kommen.\n" in output
+    # --model gilt dann, erscheint aber nicht als erkannt.
+    assert "Am USB erkannt" not in output
+    assert load_config(paths.config).printers[0].model == "QL-700"
+
+
 def test_pair_start_on_the_command_line(monkeypatch, capsys):
     stowly = FakeStowly()
     monkeypatch.setattr(pairing, "http_post", stowly)
@@ -1103,6 +2223,33 @@ def test_pair_start_on_the_command_line(monkeypatch, capsys):
     assert main(["pair", "--start", "--server", SERVER, "--code", "abcd-efgh"]) == 0
     assert "stowly-drucker" in capsys.readouterr().out
     assert stowly.requests[0][0] == "/api/pi/pair/start"
+
+
+def test_pairing_needs_neither_pillow_nor_the_brother_driver():
+    """``pair --start`` läuft auf einem frischen Pi mit dem python3 des Systems, bevor ein Paket da ist
+    (pi/install.sh). Darum hier ohne site-packages (``-S``), das Paket aus seinem Ordner: Nur die
+    Standardbibliothek ist da. ``pairing`` lädt ``drivers.base`` (für ``USB_ADDRESS`` und ``parse_address``),
+    nie den Brother-Treiber."""
+    script = (
+        "import importlib.util, sys\n"
+        "assert importlib.util.find_spec('PIL') is None  # wirklich ohne die installierten Pakete\n"
+        "from stowly_print import __main__, pairing\n"
+        "printer = pairing.UsbPrinter(product='20c0', model='QL-600', editor_lite=False)\n"
+        "assert pairing.reaches('usb://04f9:20c0', printer)\n"
+        "pairing.check_model_and_address('QL-600', 'tcp://192.168.1.60:9100')\n"
+        "assert 'stowly_print.drivers.brother_ql' not in sys.modules\n"
+        "print('ok')\n"
+    )
+    package_folder = Path(pairing.__file__).resolve().parents[1]
+    result = subprocess.run(
+        [sys.executable, "-S", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        cwd=package_folder,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "ok"
 
 
 def test_selftest_on_the_command_line(services, capsys):
@@ -1135,3 +2282,30 @@ def test_a_hostname_without_stowly_gets_a_hint_instead_of_a_local_name(paths):
     assert outcome.urls == ["https://192.168.1.20:8443", "http://192.168.1.20:8080"]
     assert outcome.notes == [pairing.LOCAL_NAME_HINT.format(hostname="raspberrypi")]
     assert run_pair(FakeStowly(), paths).notes == []  # stowly-drucker bekommt seinen Namen
+
+
+def test_the_hint_on_the_local_name_comes_before_the_one_on_the_address(paths, tmp_path):
+    write_config(paths, tmp_path, usb_brother("usb://04f9:2028"))
+    usb = tmp_path / "sys-ql600"
+    usb_device(usb, "1-1", "04f9", "20c0", "07")
+    outcome = pairing.pair(
+        SERVER,
+        CODE,
+        paths=dataclasses.replace(paths, sysfs=usb),
+        post=FakeStowly(),
+        hostname="raspberrypi",
+        make_csr=key_and_csr,
+        addresses=["192.168.1.20"],
+    )
+    assert outcome.notes == [
+        'Der Name „raspberrypi.local" steht nicht im Zertifikat; Stowly nimmt dafür nur Namen, die mit „stowly" '
+        "beginnen. Die App erreicht den Pi über seine IP-Adresse. Wer den Namen will: sudo raspi-config → "
+        "System Options → Hostname (etwa stowly-drucker), dann neu koppeln.",
+        pairing.ADDRESS_MISMATCH_HINT.format(
+            model="QL-600",
+            product="20c0",
+            config=paths.config,
+            address="usb://04f9:2028",
+            suggested="usb://04f9",
+        ),
+    ]

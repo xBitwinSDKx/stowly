@@ -9,7 +9,9 @@ dem python3 des Systems, ``pair`` nach der Installation und ``selftest`` nach de
 
 ``pair``
 
-1. erkennt den Brother-Drucker am USB (sysfs, Hersteller 04f9),
+1. prüft ``--model`` und ``--address``, liest die bisherige Konfiguration und erkennt den Brother-Drucker
+   am USB (sysfs, Hersteller 04f9), zuerst den, den die Adresse ihres ersten Brothers am USB anspricht
+   (``choose_printer``),
 2. nimmt das vorhandene Token oder erzeugt eines, ermittelt Hostname und Adressen im Heimnetz,
 3. erzeugt Schlüssel (P-256) und Zertifikatsantrag mit openssl in einem eigenen Ordner; der Schlüssel
    verlässt den Pi nie,
@@ -46,7 +48,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -66,6 +68,7 @@ from stowly_print.config import (
     parse_config,
 )
 from stowly_print.drivers import PrinterConfig
+from stowly_print.drivers.base import USB_ADDRESS, ConfigError, parse_address
 
 # --- Orte auf dem Pi (pi/install.sh legt sie an) ------------------------------------------------
 
@@ -126,11 +129,22 @@ BROTHER_MODELS = {
     "20a8": "QL-1110NWB",
     "20ab": "QL-1115NWB",
 }
-# Ein Brother als USB-Massenspeicher (Schnittstellenklasse 08) ist im Editor-Lite-Modus.
+# Produkt- und Seriennummer, wie sie in einer Adresse am USB stehen dürfen (wie in ``USB_ADDRESS``).
+PRODUCT_NUMBER = re.compile(r"[0-9a-f]{4}")
+SERIAL_NUMBER = re.compile(r"[A-Za-z0-9._-]{1,64}")
+# Ein Brother als USB-Massenspeicher (Schnittstellenklasse 08) ist im Editor-Lite-Modus. Der Treiber sieht
+# ihn dann nicht: Die Bibliothek listet nur Geräte mit der Klasse 07 (Drucker).
 MASS_STORAGE_CLASS = "08"
 EDITOR_LITE_HINT = (
     'Der Drucker steckt im Editor-Lite-Modus (grüne Lampe „Editor Lite"). Bitte die Taste halten, '
     "bis die Lampe aus ist; erst dann druckt er."
+)
+# Hängt an EDITOR_LITE_HINT, wenn ohne den Editor-Lite-Modus ein Rat zur Konfiguration käme (kein Eintrag am
+# USB, eine Adresse, die ihn nicht anspricht, oder eine, die daneben einen Brother anspricht, den der Treiber
+# sieht) oder wenn seine Nummer kein Modell nennt: Den Rat gibt das Koppeln erst danach, denn im
+# Editor-Lite-Modus meldet er womöglich eine andere Produktnummer (beim QL-700 etwa 2049 statt 2042).
+EDITOR_LITE_AGAIN_HINT = (
+    "Danach den Pi noch einmal koppeln; erst dann prüft das Koppeln Modell und Adresse in {config}."
 )
 
 UNKNOWN_MODEL_HINT = (
@@ -141,12 +155,63 @@ NO_PRINTER_HINT = (
     "Ohne Drucker am USB gilt das eingetragene Modell {model}. "
     "Ist der Drucker ein anderes Modell, ihn einschalten und den Pi neu koppeln, auch wenn er erst später kommt."
 )
+# Die Adresse in der Konfiguration legt ein anderes Modell oder Gerät fest (Produkt- oder Seriennummer). Das
+# Koppeln schreibt sie nicht um: Bei zwei Brothern am Pi kann der eingetragene schlicht aus sein. {suggested}
+# ist die Adresse, die den Brother am USB anspricht (``suggested_address``): usb://04f9, wenn nur er am USB
+# hängt und kein weiterer Brother-Eintrag eine Adresse am USB hat, sonst mit seiner Produktnummer, bei
+# Verwechslungsgefahr auch mit seiner Seriennummer.
+ADDRESS_MISMATCH_HINT = (
+    'Am USB hängt ein Brother {model} (Produktnummer {product}), doch in {config} steht address = "{address}": '
+    'So findet der Druckdienst ihn nicht. Soll Stowly über ihn drucken: dort address = "{suggested}" und '
+    'model = "{model}" eintragen, dann sudo systemctl restart stowly-print.'
+)
+ADDRESS_MISMATCH_UNKNOWN_HINT = (
+    "Am USB hängt ein Brother mit unbekannter Produktnummer {product}, doch in {config} steht "
+    'address = "{address}": So findet der Druckdienst ihn nicht. Soll Stowly über ihn drucken: dort '
+    'address = "{suggested}" und bei model das richtige Modell eintragen, dann sudo systemctl restart stowly-print.'
+)
+# In der Konfiguration hat kein Brother eine lesbare Adresse am USB (nur Bild-Drucker, nur Brother im Netz,
+# eine kaputte Adresse wie usb://04f9:20c): Den am USB nutzt der Druckdienst nicht. {suggested} wie oben. Ein
+# Drucker braucht auch einen Namen, den noch keiner trägt ({name}, ``free_printer_name``); Stowly druckt ohne
+# Angabe über den ersten.
+NO_USB_ENTRY_HINT = (
+    "Am USB hängt ein Brother {model} (Produktnummer {product}), doch in {config} hat kein Brother-Drucker eine "
+    "gültige Adresse am USB; der Druckdienst nutzt ihn nicht. Soll Stowly über ihn drucken: dort einen Drucker "
+    '([[printers]]) mit name = "{name}", driver = "brother_ql", model = "{model}" und address = "{suggested}" '
+    "eintragen (als ersten, wenn er der Standarddrucker sein soll), dann sudo systemctl restart stowly-print."
+)
+NO_USB_ENTRY_UNKNOWN_HINT = (
+    "Am USB hängt ein Brother mit unbekannter Produktnummer {product}, doch in {config} hat kein Brother-Drucker "
+    "eine gültige Adresse am USB; der Druckdienst nutzt ihn nicht. Soll Stowly über ihn drucken: dort einen "
+    'Drucker ([[printers]]) mit name = "{name}", driver = "brother_ql", address = "{suggested}" und dem richtigen '
+    "Modell bei model eintragen (als ersten, wenn er der Standarddrucker sein soll), dann sudo systemctl restart "
+    "stowly-print."
+)
+# Die Adresse spricht mehrere Brother am USB an, die der Treiber sieht (nicht im Editor-Lite-Modus): Er nimmt
+# den ersten in der Reihenfolge von libusb, und die kennt das Koppeln nicht (sysfs ordnet anders). {choices}
+# nennt jeden mit Modell und eigener Adresse (``address_choices``); der Hinweis kommt nur, wenn sich so
+# wenigstens zwei unterscheiden lassen.
+AMBIGUOUS_ADDRESS_HINT = (
+    'In {config} steht address = "{address}"; das spricht mehrere Brother am USB an, und welchen der '
+    "Druckdienst nimmt, hängt von der Reihenfolge am USB ab. Dort die Adresse des gewünschten eintragen "
+    "({choices}) und bei model sein Modell, dann sudo systemctl restart stowly-print."
+)
+# --model ohne Wirkung: Die bisherige Konfiguration hat keinen Brother mit lesbarer Adresse am USB, und am USB
+# hängt keiner. Hängt dort einer, sagt NO_USB_ENTRY_HINT, wie er hineinkommt.
+MODEL_UNUSED_HINT = (
+    "--model {model} gilt nur für einen Brother-Drucker mit gültiger Adresse am USB; "
+    "in {config} hat keiner eine."
+)
 
 # Für eine neue Konfiguration (wie pi/install.sh ohne --pair).
 DEFAULT_PRINTER_NAME = "keller"
 DEFAULT_MODEL = "QL-800"
 DEFAULT_ADDRESS = "usb://04f9"
 DEFAULT_MEDIA = "62"
+# Ein Modell von Hand (--model), wie es pi/install.sh annimmt.
+MODEL_NAME = re.compile(r"[A-Za-z0-9-]{2,40}")
+# Der Name, den der Rat für einen neuen Drucker am USB vorschlägt (``free_printer_name``).
+USB_PRINTER_NAME = "usb"
 
 # --- Anfragen ------------------------------------------------------------------------------------
 
@@ -225,6 +290,7 @@ class UsbPrinter:
     product: str  # idProduct, vier Hex-Ziffern
     model: str | None  # aus BROTHER_MODELS; None = unbekannte Produktnummer
     editor_lite: bool  # meldet sich als Massenspeicher statt als Drucker
+    serial: str | None = None  # Seriennummer (sysfs: serial); None = meldet keine
 
 
 def _read_text(path: Path) -> str | None:
@@ -245,6 +311,10 @@ def find_printers(root: Path = SYSFS_USB) -> list[UsbPrinter]:
         if (_read_text(device / "idVendor") or "").lower() != BROTHER_VENDOR:
             continue
         product = (_read_text(device / "idProduct") or "").lower()
+        if not PRODUCT_NUMBER.fullmatch(product):
+            # Der Kernel legt idVendor und idProduct gemeinsam an: Fehlt die Produktnummer, verschwand das
+            # Gerät gerade. Ohne sie gäbe es weder Modell noch Adresse.
+            continue
         classes: set[str] = set()
         with contextlib.suppress(OSError):
             for child in device.iterdir():
@@ -256,9 +326,32 @@ def find_printers(root: Path = SYSFS_USB) -> list[UsbPrinter]:
                 product=product,
                 model=BROTHER_MODELS.get(product),
                 editor_lite=MASS_STORAGE_CLASS in classes,
+                serial=_read_text(device / "serial") or None,
             )
         )
     return found
+
+
+def reaches(address: str | None, printer: UsbPrinter) -> bool:
+    """Passt ``address`` zu diesem Drucker? Verglichen wird wie in ``UsbTransport`` im Brother-Treiber:
+    Hersteller 04f9, die Produktnummer (falls angegeben, Groß- oder Kleinschreibung egal) und die
+    Seriennummer (falls angegeben, genau). Eine Adresse im Netz oder eine unlesbare passt zu keinem.
+
+    Mehr prüft es nicht: weder die Schnittstellenklasse (Geräte im Editor-Lite-Modus sieht der Treiber gar
+    nicht) noch die Reihenfolge, in der libusb die Geräte liefert (bei ``usb://04f9`` nimmt der Treiber das
+    erste, das passt). Darum wählt ``choose_printer`` Geräte im Editor-Lite-Modus nur nachrangig, und spricht
+    eine Adresse mehrere mit verschiedenen Produktnummern an, die der Treiber sieht (``reached_printers``), gilt
+    für sie keins ihrer Modelle.
+    """
+    match = USB_ADDRESS.match((address or "").strip())
+    if match is None:
+        return False
+    vendor, product, serial = match.groups()
+    return (
+        vendor.lower() == BROTHER_VENDOR
+        and (product is None or product.lower() == printer.product.lower())
+        and (serial is None or serial == printer.serial)
+    )
 
 
 # --- Hostname, Adressen, Token -------------------------------------------------------------------
@@ -669,10 +762,12 @@ class Outcome:
     not_after: str
     hostname: str
     addresses: list[str]
-    model: str | None
+    model: str | None  # wie für Stowly: das erkannte Modell, sonst das von Hand (``--model``)
     printer_found: bool
     token_new: bool
     notes: list[str] = field(default_factory=list)
+    # Das erkannte Modell des gewählten Druckers am USB; None ohne Drucker oder bei unbekannter Produktnummer.
+    detected: str | None = None
 
 
 def announce(server_text: str, code_text: str, *, post: Post = http_post, hostname: str | None = None) -> str:
@@ -695,6 +790,24 @@ def _code(text: str) -> str:
         return normalise_code(text)
     except ValueError as exc:
         raise PairingError(f"{exc} Bitte den Befehl genau so aus der App kopieren.") from None
+
+
+def check_model_and_address(model: str | None, address: str | None) -> None:
+    """Prüft ``--model`` und ``--address`` (ohne Rand, ``None`` = nicht angegeben), bevor etwas an Stowly geht.
+
+    Ein Modell wie in pi/install.sh, eine Adresse, die der Treiber liest (``parse_address``). Sonst fiele erst
+    nach der Anfrage auf, dass sich die neue Konfiguration nicht lesen ließe, und der Code wäre verbraucht.
+    """
+    if model is not None and not MODEL_NAME.fullmatch(model):
+        raise PairingError(f'--model „{model}" ist kein Modellname (etwa QL-800).')
+    if address is not None:
+        try:
+            parse_address(address)
+        except ConfigError:
+            raise PairingError(
+                f'--address „{address}" ist keine Adresse eines Druckers '
+                "(erwartet usb://04f9:209b oder tcp://Adresse:9100)."
+            ) from None
 
 
 def _origin(text: str) -> str:
@@ -734,20 +847,21 @@ def build_config(
 ) -> ServiceConfig:
     """Die neue Konfiguration: Token, Ursprünge, beide Zugänge und die Drucker.
 
-    Aus der bisherigen bleiben ``log_level`` und alle Drucker; der erste Brother bekommt das erkannte
-    Modell (oder ``model``). Ohne bisherige Konfiguration entsteht ein Brother am USB.
+    Das Modell ist das erkannte (``detected_model``), sonst ``model`` von Hand. Aus der bisherigen
+    Konfiguration bleiben ``log_level`` und alle Drucker; nur der erste Brother am USB
+    (``usb_brother_index``) bekommt das Modell, ein Brother im Netz behält seines. Ohne bisherige
+    Konfiguration entsteht ein Brother an ``address`` (Vorgabe ``usb://04f9``), mit dem Modell oder
+    ``DEFAULT_MODEL``.
     """
     log_level = previous.log_level if previous is not None else None
     if log_level is None and raw is not None and str(raw.get("log_level", "")).lower() in LOG_LEVELS:
         log_level = str(raw["log_level"]).lower()
-    wanted_model = model or detected_model
+    wanted_model = detected_model or model
     if previous is not None:
         printers = list(previous.printers)
-        for index, printer in enumerate(printers):
-            if printer.driver == "brother_ql":
-                if wanted_model is not None:
-                    printers[index] = dataclasses.replace(printer, model=wanted_model)
-                break
+        index = usb_brother_index(printers)
+        if index is not None and wanted_model is not None:
+            printers[index] = dataclasses.replace(printers[index], model=wanted_model)
     else:
         printers = [
             PrinterConfig(
@@ -815,24 +929,77 @@ def pair(
 ) -> Outcome:
     """Koppelt den Pi (``POST /api/pi/pair``) und schreibt danach Schlüssel, Zertifikate und Konfiguration.
 
+    Das erkannte Modell geht vor ``model``. Es gilt nur, wenn die Adresse des Eintrags, den das Koppeln
+    anpasst, den gewählten Brother am USB anspricht, aber keinen zweiten mit anderer Produktnummer, den der
+    Treiber sieht, und kein anderer Eintrag ihn gezielter anspricht. Sonst behält eine bisherige Konfiguration Modell und Adresse, auch
+    gegen ``model``, und ein Hinweis sagt, was zu tun ist. ``model`` und ``address`` gelten ohne Rand, leer wie
+    nicht angegeben, und werden vor jeder Anfrage geprüft; ``address`` gilt nur für eine neue Konfiguration.
+
     ``addresses`` ersetzt die Erkennung der Adressen (für Tests); sonst die Quelladresse zum Server,
     dann ``ip -j -4 addr``. Während der Anfrage beantwortet ``respond`` die Rückprüfung (Vorgabe:
     ``proof_responder``); der Druckdienst ruht so lange (``service``) und startet danach wieder.
     """
+    model = (model or "").strip() or None
+    address = (address or "").strip() or None
+    check_model_and_address(model, address)
     paths = paths or Paths()
     server = parse_server(server_text)
     code = _code(code_text)
     name = pi_hostname(hostname)
     notes: list[str] = []
 
+    raw = read_raw_config(paths.config)
+    previous = _existing_config(paths.config)
+    if paths.config.exists() and previous is None:
+        notes.append(
+            f"Die bisherige Konfiguration ließ sich nicht lesen; sie bleibt als {paths.config.name}.bak."
+        )
+    token, token_new = keep_or_new_token(raw)
+
+    # Gewählt wird zuerst ein Brother am USB, den die Adresse des Eintrags anspricht, den das Koppeln anpasst
+    # (``target_address``), sonst einer, der keinem anderen Eintrag gehört (``choose_printer``). Spricht die
+    # Adresse den gewählten nicht an, findet ihn der Druckdienst so nicht: Der Eintrag behält Modell und
+    # Adresse, und ein Hinweis sagt, was zu tun ist.
+    target = target_address(previous, address)
+    entries = previous.printers if previous is not None else ()
     printers = find_printers(paths.sysfs)
-    first = printers[0] if printers else None
-    detected = first.model if first is not None else None
-    unknown_product = None
-    if first is not None and first.editor_lite:
-        notes.append(EDITOR_LITE_HINT)
-    elif first is not None and first.model is None:
-        unknown_product = first.product
+    chosen = choose_printer(printers, target, entries)
+    drives = chosen is not None and reaches(target, chosen)
+    detected = chosen.model if chosen is not None else None
+    # Spricht die Adresse mehrere an, die der Treiber sieht, nimmt er den ersten in der Reihenfolge von libusb;
+    # welcher das ist, weiß das Koppeln nicht. Gewiss ist das Modell dann nur, wenn alle dieselbe Produktnummer
+    # haben. Der Rat nennt jeden mit eigener Adresse, wenn sich wenigstens zwei so unterscheiden lassen.
+    reached = reached_printers(target, printers)
+    choices = address_choices(reached, printers, entries)
+    ambiguous = len(choices) > 1
+    uncertain = len({printer.product for printer in reached}) > 1
+    # Den gewählten im Editor-Lite-Modus sieht der Treiber nicht. Spricht die Adresse daneben einen an, den er
+    # sieht, druckt der Druckdienst dort; das Modell des gewählten gälte dann einem anderen Gerät.
+    hidden = chosen is not None and chosen.editor_lite and bool(reached)
+    # Spricht ein anderer Eintrag den gewählten gezielter an (etwa usb://04f9:209b neben usb://04f9), ist es
+    # dessen Drucker.
+    foreign = chosen is not None and reached_closer_by_another(entries, chosen, target)
+    # Erkannt ist für den Eintrag nur ein Drucker, den seine Adresse anspricht, ohne einen zweiten mit anderer
+    # Produktnummer, den der Treiber sieht, den kein anderer Eintrag gezielter anspricht und der nicht im
+    # Editor-Lite-Modus neben einem steckt, den der Treiber sieht.
+    recognised = drives and not uncertain and not foreign and not hidden
+    # ``model`` gilt nur, wenn für den Eintrag kein Modell erkannt wird. Hängt am USB ein Brother, der das nicht
+    # ist, bleibt das Modell der bisherigen Konfiguration, auch gegen ``model``; eine neue hat keins, das bleiben
+    # könnte.
+    manual = None if chosen is not None and not recognised and previous is not None else model
+    if chosen is not None and chosen.editor_lite:
+        # Im Editor-Lite-Modus meldet er womöglich eine andere Produktnummer: nur dieser Hinweis. Käme sonst ein
+        # Rat zur Konfiguration, gibt ihn erst ein neues Koppeln danach; ebenso, wenn die Adresse daneben einen
+        # anspricht, den der Treiber sieht (danach spräche sie beide an), und wenn sie ihn anspricht, seine
+        # Nummer aber kein Modell nennt (meist die des Massenspeichers): Das Modell bleibt dann ungeprüft.
+        advice = (
+            target is None
+            or bool(reached)
+            or (not drives and not reached_by_another(entries, chosen))
+            or (recognised and chosen.model is None)
+        )
+        again = f" {EDITOR_LITE_AGAIN_HINT.format(config=paths.config)}" if advice else ""
+        notes.append(EDITOR_LITE_HINT + again)
 
     if addresses is None:
         found = pi_addresses(source_address(server), interface_addresses())
@@ -842,14 +1009,6 @@ def pair(
         raise PairingError(
             "Der Pi hat keine Adresse im Heimnetz (10.x, 172.16–31.x, 192.168.x). Ist er im WLAN des Hauses?"
         )
-
-    raw = read_raw_config(paths.config)
-    previous = _existing_config(paths.config)
-    if paths.config.exists() and previous is None:
-        notes.append(
-            f"Die bisherige Konfiguration ließ sich nicht lesen; sie bleibt als {paths.config.name}.bak."
-        )
-    token, token_new = keep_or_new_token(raw)
 
     with tempfile.TemporaryDirectory(prefix="stowly-pair-") as work:
         folder = Path(work)
@@ -861,7 +1020,7 @@ def pair(
             "csr": csr,
             "token": token,
             "model": detected or model,
-            "printer_found": first is not None,
+            "printer_found": chosen is not None,
             "printer_id": _previous_printer(paths.state),
             "version": __version__,
         }
@@ -894,15 +1053,33 @@ def pair(
                     token=token,
                     origins=[*server_origins, *origins],
                     tls=paths.tls,
-                    detected_model=detected,
-                    model=model,
+                    # Erkannt ist nur, was der Druckdienst mit der Adresse auch anspricht, und nur bei ihm.
+                    detected_model=detected if recognised else None,
+                    model=manual,
                     address=address,
                 )
-                if unknown_product is not None:
-                    notes.append(unknown_model_hint(unknown_product, config, paths.config))
-                elif first is None and (configured := usb_brother_model(config)) is not None:
+                if chosen is not None and not chosen.editor_lite:
+                    if target is None:
+                        # Kein Brother der Konfiguration hat eine Adresse am USB: Den dort nutzt keiner.
+                        suggested = suggested_address(chosen, printers, entries)
+                        new_name = free_printer_name(printer.name for printer in config.printers)
+                        notes.append(no_usb_entry_hint(chosen, paths.config, suggested, new_name))
+                    elif ambiguous:
+                        notes.append(ambiguous_address_hint(target, choices, paths.config))
+                    elif not drives:
+                        # Die Adresse legt ein anderes Gerät fest, etwa usb://04f9:2028 vom alten QL-570. Spricht
+                        # ihn schon ein anderer Eintrag an, ist nur der eingetragene aus: dann kein Rat zum Umstellen.
+                        if not reached_by_another(entries, chosen):
+                            suggested = suggested_address(chosen, printers, entries)
+                            notes.append(address_mismatch_hint(chosen, target, paths.config, suggested))
+                    elif chosen.model is None and not foreign:
+                        notes.append(unknown_model_hint(chosen.product, config, paths.config))
+                elif chosen is None and (configured := usb_brother_model(config)) is not None:
                     # Etwa ein QL-600, der sich selbst ausgeschaltet hat: Das alte Modell bliebe sonst still stehen.
                     notes.append(NO_PRINTER_HINT.format(model=configured))
+                elif chosen is None and previous is not None and target is None and model is not None:
+                    # Kein Brother der Konfiguration hat eine Adresse am USB: --model hätte sonst still nichts getan.
+                    notes.append(MODEL_UNUSED_HINT.format(model=model, config=paths.config))
                 text = config_text(config, paths.config.parent)
                 state = {
                     "server": server.url,
@@ -928,29 +1105,235 @@ def pair(
         hostname=name,
         addresses=found,
         model=detected or model,
-        printer_found=first is not None,
+        printer_found=chosen is not None,
         token_new=token_new,
         notes=notes,
+        detected=detected,
     )
 
 
-def usb_brother_model(config: ServiceConfig) -> str | None:
-    """Das Modell des ersten Brother-Druckers (den ``build_config`` anpasst), wenn er am USB hängt; sonst None.
+def usb_brother_index(printers: Sequence[PrinterConfig]) -> int | None:
+    """Der erste Brother-Drucker mit einer Adresse am USB (``USB_ADDRESS``); ``None``, wenn es keinen gibt.
 
-    Nur dann gelten die Hinweise dazu: Das Koppeln erkennt Drucker nur am USB.
+    Nur ihn passt ``build_config`` an, und um ihn gehen die Hinweise zu Modell und Adresse: Das Koppeln
+    erkennt Drucker nur am USB, ein Brother im Netz behält sein Modell. Gibt es keinen, sagt ein Hinweis,
+    wie der Brother am USB in die Konfiguration käme.
     """
-    printer = next((printer for printer in config.printers if printer.driver == "brother_ql"), None)
-    if printer is None or not (printer.address or "").strip().lower().startswith("usb://"):
-        return None
-    return printer.model
+    for index, printer in enumerate(printers):
+        if printer.driver == "brother_ql" and USB_ADDRESS.match((printer.address or "").strip()):
+            return index
+    return None
+
+
+def usb_brother_model(config: ServiceConfig) -> str | None:
+    """Das Modell des ersten Brother-Druckers am USB (``usb_brother_index``); ``None``, wenn es keinen gibt."""
+    index = usb_brother_index(config.printers)
+    return None if index is None else config.printers[index].model
+
+
+def reached_by_another(printers: Sequence[PrinterConfig], printer: UsbPrinter) -> bool:
+    """Spricht ein anderer Brother-Eintrag als der erste am USB diesen Drucker schon an (``reaches``)? Dann
+    gehört er dorthin, etwa bei zwei Brothern am Pi, deren erster aus ist."""
+    first = usb_brother_index(printers)
+    return any(
+        index != first and entry.driver == "brother_ql" and reaches(entry.address, printer)
+        for index, entry in enumerate(printers)
+    )
+
+
+def address_specificity(address: str | None) -> int:
+    """Wie gezielt eine Adresse am USB ein Gerät anspricht: 0 nur über den Hersteller (``usb://04f9``), 1 mit
+    Produktnummer, 2 mit Seriennummer; -1, wenn sie keine lesbare Adresse am USB ist."""
+    match = USB_ADDRESS.match((address or "").strip())
+    if match is None:
+        return -1
+    _vendor, product, serial = match.groups()
+    return 2 if serial is not None else 1 if product is not None else 0
+
+
+def reached_closer_by_another(
+    printers: Sequence[PrinterConfig], printer: UsbPrinter, target: str | None
+) -> bool:
+    """Spricht ein anderer Brother-Eintrag als der erste am USB diesen Drucker gezielter an als ``target``
+    (``address_specificity``)? Dann ist es sein Drucker, und der Eintrag, den das Koppeln anpasst, bekommt
+    dessen Modell nicht: etwa ``usb://04f9`` vor ``usb://04f9:209b`` mit nur dem QL-800 am USB."""
+    first = usb_brother_index(printers)
+    level = address_specificity(target)
+    return any(
+        index != first
+        and entry.driver == "brother_ql"
+        and reaches(entry.address, printer)
+        and address_specificity(entry.address) > level
+        for index, entry in enumerate(printers)
+    )
+
+
+def reached_printers(target: str | None, printers: Sequence[UsbPrinter]) -> list[UsbPrinter]:
+    """Die Brother am USB, die ``target`` anspricht und die der Treiber sieht (nicht im Editor-Lite-Modus), in
+    der Reihenfolge von sysfs. Sind es mehrere, nimmt der Treiber den ersten in der Reihenfolge von libusb."""
+    return [printer for printer in printers if reaches(target, printer) and not printer.editor_lite]
+
+
+def choose_printer(
+    printers: Sequence[UsbPrinter], target: str | None, entries: Sequence[PrinterConfig]
+) -> UsbPrinter | None:
+    """Der Brother am USB, um den es beim Koppeln geht; ``None``, wenn keiner dort hängt.
+
+    ``target`` ist die Adresse des Eintrags, den das Koppeln anpasst (``target_address``), ``entries`` sind
+    die Drucker der bisherigen Konfiguration (bei einer neuen keine). Der erste in der Reihenfolge von sysfs,
+    1. den ``target`` anspricht, den kein anderer Brother-Eintrag anspricht (``reached_by_another``) und der
+       nicht im Editor-Lite-Modus steckt (nur solche sieht der Treiber),
+    2. den ``target`` anspricht und kein anderer Eintrag, im Editor-Lite-Modus,
+    3. den ``target`` anspricht, nicht im Editor-Lite-Modus,
+    4. den ``target`` anspricht,
+    5. den kein anderer Eintrag anspricht, nicht im Editor-Lite-Modus,
+    6. den kein anderer Eintrag anspricht,
+    7. sonst der erste überhaupt.
+    So kommt der Rat nach einem Tausch unabhängig vom USB-Anschluss. Ein Gerät, das auch ein anderer Eintrag
+    anspricht, zählt erst nach einem, das nur ``target`` anspricht, auch nach einem im Editor-Lite-Modus: Dann
+    kommt dessen Hinweis, statt dass der Eintrag das Modell des anderen bekommt. Sonst gilt bei ``usb://04f9``
+    neben einem Gerät im Editor-Lite-Modus das Modell des Druckers, den der Treiber sieht.
+    """
+
+    def addressed(printer: UsbPrinter) -> bool:
+        return reaches(target, printer)
+
+    def nobody_else(printer: UsbPrinter) -> bool:
+        return not reached_by_another(entries, printer)
+
+    def visible(printer: UsbPrinter) -> bool:
+        return not printer.editor_lite
+
+    rules: tuple[Callable[[UsbPrinter], bool], ...] = (
+        lambda printer: addressed(printer) and nobody_else(printer) and visible(printer),
+        lambda printer: addressed(printer) and nobody_else(printer),
+        lambda printer: addressed(printer) and visible(printer),
+        addressed,
+        lambda printer: nobody_else(printer) and visible(printer),
+        nobody_else,
+    )
+    for rule in rules:
+        found = next((printer for printer in printers if rule(printer)), None)
+        if found is not None:
+            return found
+    return printers[0] if printers else None
+
+
+def target_address(previous: ServiceConfig | None, address: str | None) -> str | None:
+    """Die Adresse des Eintrags, den das Koppeln anpasst: mit bisheriger Konfiguration die des ersten Brothers
+    am USB, sonst ``address`` (Vorgabe ``usb://04f9``). ``None``, wenn dieser Drucker nicht am USB hängt; dann
+    betrifft ihn nicht, was das Koppeln am USB erkennt.
+    """
+    if previous is not None:
+        index = usb_brother_index(previous.printers)
+        return None if index is None else previous.printers[index].address
+    wanted = address or DEFAULT_ADDRESS
+    return wanted if USB_ADDRESS.match(wanted.strip()) else None
+
+
+def suggested_address(
+    printer: UsbPrinter, printers: Sequence[UsbPrinter], entries: Sequence[PrinterConfig]
+) -> str:
+    """Die Adresse, die der Rat für ``printer`` (einen der ``printers`` am USB) nennt; ``entries`` sind die
+    Drucker der Konfiguration (bei einer neuen keine).
+
+    ``usb://04f9`` nur, wenn er allein am USB hängt und kein weiterer Brother-Eintrag (außer dem, den das
+    Koppeln anpasst) eine Adresse am USB hat; sonst mit seiner Produktnummer. Träfe die auch ein anderes
+    Gerät (ein weiteres mit derselben Produktnummer am USB, ein weiterer Eintrag ohne Produktnummer oder mit
+    derselben), kommt seine Seriennummer dazu, wenn er eine brauchbare meldet. Ist die Produktnummer keine
+    (etwa leer, weil das Gerät beim Lesen verschwand), bleibt es bei ``usb://04f9``.
+    """
+    product = printer.product.lower()
+    if not PRODUCT_NUMBER.fullmatch(product):
+        return DEFAULT_ADDRESS
+    adjusted = usb_brother_index(entries)
+    # Die Produktnummern der übrigen Brother-Einträge am USB; None = ohne Produktnummer.
+    others = [
+        match.group(2)
+        for index, entry in enumerate(entries)
+        if index != adjusted
+        and entry.driver == "brother_ql"
+        and (match := USB_ADDRESS.match((entry.address or "").strip())) is not None
+    ]
+    if len(printers) == 1 and not others:
+        return DEFAULT_ADDRESS
+    shared = sum(other.product.lower() == product for other in printers) > 1 or any(
+        other is None or other.lower() == product for other in others
+    )
+    if shared and printer.serial is not None and SERIAL_NUMBER.fullmatch(printer.serial):
+        return f"{DEFAULT_ADDRESS}:{product}/{printer.serial}"
+    return f"{DEFAULT_ADDRESS}:{product}"
 
 
 def unknown_model_hint(product: str, config: ServiceConfig, path: Path) -> str:
-    """Der Hinweis zu einem Brother, den ``BROTHER_MODELS`` nicht kennt: welches Modell gilt, wie man es ändert."""
+    """Der Hinweis zu einem Brother, den ``BROTHER_MODELS`` nicht kennt und den der erste Brother am USB der
+    Konfiguration anspricht: welches Modell gilt, wie man es ändert. Steht bei diesem kein Modell (von Hand
+    geschrieben), nur der erste Satz."""
     model = usb_brother_model(config)
     if model is None:
         return f"Ein Brother mit unbekannter Produktnummer {product} hängt am USB."
     return UNKNOWN_MODEL_HINT.format(product=product, model=model, config=path)
+
+
+def address_mismatch_hint(printer: UsbPrinter, address: str, path: Path, suggested: str) -> str:
+    """Der Hinweis, wenn die Adresse in der Konfiguration den Brother am USB nicht anspricht (``reaches``):
+    welcher dort hängt und was einzutragen ist, damit der Druckdienst ihn findet (``suggested``, aus
+    ``suggested_address``)."""
+    if printer.model is None:
+        return ADDRESS_MISMATCH_UNKNOWN_HINT.format(
+            product=printer.product, config=path, address=address, suggested=suggested
+        )
+    return ADDRESS_MISMATCH_HINT.format(
+        model=printer.model, product=printer.product, config=path, address=address, suggested=suggested
+    )
+
+
+def no_usb_entry_hint(printer: UsbPrinter, path: Path, suggested: str, name: str) -> str:
+    """Der Hinweis, wenn ein Brother am USB hängt, in der Konfiguration aber kein Brother eine lesbare Adresse
+    am USB hat: Der Druckdienst nutzt ihn nicht; so käme er hinein (``suggested``, aus ``suggested_address``,
+    unter dem Namen ``name``, aus ``free_printer_name``)."""
+    if printer.model is None:
+        return NO_USB_ENTRY_UNKNOWN_HINT.format(
+            product=printer.product, config=path, suggested=suggested, name=name
+        )
+    return NO_USB_ENTRY_HINT.format(
+        model=printer.model, product=printer.product, config=path, suggested=suggested, name=name
+    )
+
+
+def free_printer_name(names: Iterable[str]) -> str:
+    """Ein Name für einen neuen Drucker, den keiner der ``names`` trägt: ``usb``, sonst ``usb-2``, ``usb-3`` …
+    Groß- und Kleinschreibung zählt dabei nicht, damit kein Name nur darin von einem anderen abweicht."""
+    taken = {name.lower() for name in names}
+    candidate = USB_PRINTER_NAME
+    number = 1
+    while candidate in taken:
+        number += 1
+        candidate = f"{USB_PRINTER_NAME}-{number}"
+    return candidate
+
+
+def address_choices(
+    reached: Sequence[UsbPrinter], printers: Sequence[UsbPrinter], entries: Sequence[PrinterConfig]
+) -> list[str]:
+    """Die Wahl für den Rat bei einer Adresse, die mehrere Brother am USB anspricht (``reached``, aus
+    ``reached_printers``): jeder in der Reihenfolge von sysfs mit Modell (bei einer unbekannten Nummer mit
+    dieser) und einer Adresse, die nur ihn anspricht (``suggested_address``: mit Produktnummer, bei gleicher
+    auch mit Seriennummer, falls er eine brauchbare meldet). Doppelte stehen nur einmal da: Zwei gleiche ohne
+    brauchbare Seriennummer trennt keine Adresse; zwischen ihnen gibt es nichts zu wählen."""
+    return list(
+        dict.fromkeys(
+            f"{printer.model or f'Produktnummer {printer.product}'}: "
+            f"{suggested_address(printer, printers, entries)}"
+            for printer in reached
+        )
+    )
+
+
+def ambiguous_address_hint(address: str, choices: Sequence[str], path: Path) -> str:
+    """Der Hinweis, wenn ``address`` mehrere Brother am USB anspricht, die der Treiber sieht, und sich
+    wenigstens zwei über eine eigene Adresse unterscheiden lassen (``choices``, aus ``address_choices``)."""
+    return AMBIGUOUS_ADDRESS_HINT.format(config=path, address=address, choices=", ".join(choices))
 
 
 # --- Dateien schreiben ---------------------------------------------------------------------------

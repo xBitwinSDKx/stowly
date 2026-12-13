@@ -2,6 +2,18 @@
 
 Jede Version, die auf GitHub erscheint, steht hier. Der Abschnitt einer Version wird zum Text ihres Releases; die App zeigt ihn unter Einstellungen → Aktualisierung. Muss beim Umstieg etwas von Hand geschehen (Compose-Datei, Umgebungsvariablen, der Updater), steht es unter „Von Hand“.
 
+## 0.8.0
+
+Von Hand: nichts. Den neuen Druckdienst bekommt der Pi wie gewohnt beim nächsten Koppeln vom laufenden Stowly. Wer eine Version überspringt, braucht zusätzlich deren Schritte „Von Hand“ (Releases auf GitHub).
+
+Koppeln des Raspberry Pi: Das erkannte Modell kommt zum richtigen Drucker.
+
+- **Erkanntes Modell geht vor:** Erkennt das Koppeln den Brother am USB, gilt sein Modell, auch wenn `--model` (`pi/install.sh --pair`) ein anderes nennt. `--model` gilt nur, wenn es für den Drucker keins erkennt. Ungültige Angaben zu `--model` oder `--address` weist es ab, bevor es den Code einlöst.
+- **Brother im Netz:** Steht in der Konfiguration des Pi ein Brother im Netz vor dem am USB, behält er sein Modell; das erkannte bekommt der am USB. Bisher bekam es der erste Brother, auch einer im Netz.
+- **Feste Adresse:** Nennt die Adresse in der Konfiguration ein bestimmtes Modell oder Gerät (Produkt- oder Seriennummer), etwa `usb://04f9:2028` vom alten QL-570, und hängt ein anderer Brother am USB, bleiben Modell und Adresse. Der Pi nennt im Terminal am Ende des Koppelns, vor dem Selbsttest, was einzutragen ist; die App meldet die Kopplung trotzdem als gelungen. Bisher stand danach das neue Modell bei der alten Adresse, und der Drucker blieb ohne Hinweis „offline“.
+- **Mehrere Brother am USB:** Es geht um den, den die Adresse nennt und kein anderer Eintrag, auch wenn er im Editor-Lite-Modus steckt. Spricht die Adresse mehrere an (etwa `usb://04f9` beim Tausch mit beiden am USB), hängt von der Reihenfolge am USB ab, welchen der Druckdienst nimmt: Dann nennt das Koppeln für jeden eine eigene Adresse, und sind es verschiedene Modelle, bekommt der Drucker keins davon. Steckt der Brother im Editor-Lite-Modus, nennt das Koppeln zuerst das; danach noch einmal koppeln.
+- **Kein Drucker am USB eingetragen:** Hängt ein Brother am USB, hat aber kein Brother in der Konfiguration des Pi eine gültige Adresse am USB (etwa nur einer im Netz), nennt das Koppeln am Ende, wie er unter einem freien Namen hineinkommt. Hängt dort keiner, sagt es, dass `--model` dann nichts ändert.
+
 ## 0.7.1
 
 Von Hand: Hängt am Pi ein QL-600 oder seit dem letzten Koppeln ein anderes Brother-Modell: erst Stowly auf 0.7.1 aktualisieren, dann den Drucker einschalten und den Pi neu koppeln (Drucker → „Raspberry Pi koppeln“, dann „Vorhandenen Drucker übernehmen“). Dabei holt der Pi den neuen Druckdienst vom laufenden Stowly. Sonst nichts. Wer von 0.6.x kommt, braucht zusätzlich die Schritte „Von Hand“ von 0.7.0 (Release 0.7.0 auf GitHub).

@@ -25,19 +25,29 @@ Geschnitten wird nach jedem Etikett.
 
 import errno
 import logging
-import re
 import socket
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
-from urllib.parse import urlsplit
 
 from PIL import Image
 
 from stowly_print import media as catalog
-from stowly_print.drivers.base import Reading, catalog_media, fits, mismatch_message, reported_paper
+
+# Adresse und ConfigError stehen in drivers.base, weil das Koppeln sie ohne PIL prüft; hier bleiben die
+# Namen, wie sie Aufrufer und Tests kennen.
+from stowly_print.drivers.base import (
+    Address,
+    ConfigError,
+    Reading,
+    catalog_media,
+    fits,
+    mismatch_message,
+    parse_address,
+    reported_paper,
+)
 from stowly_print.model import Capabilities, DriverStatus, Paper, PrinterError, PrintOutcome
 
 log = logging.getLogger("stowly_print.brother_ql")
@@ -45,8 +55,6 @@ log = logging.getLogger("stowly_print.brother_ql")
 DPI = catalog.DPI
 # Vorgabe für Vorlagen ohne Papier, wenn die Konfiguration keine Rolle nennt.
 DEFAULT_MEDIA = catalog.DEFAULT_PAPER_ID
-TCP_PORT = 9100
-BROTHER_VENDOR_ID = 0x04F9
 
 STATUS_LENGTH = 32
 STATUS_HEADER = b"\x80\x20\x42"
@@ -86,13 +94,6 @@ _MODEL_ALIASES = {
     "QL-820NWBC": "QL-820NWB",
     "QL-810WC": "QL-810W",
 }
-_USB_ADDRESS = re.compile(
-    r"^usb://(?:0x)?([0-9a-f]{4})(?::(?:0x)?([0-9a-f]{4}))?(?:/([A-Za-z0-9._-]{1,64}))?$", re.I
-)
-
-
-class ConfigError(Exception):
-    """Mit diesen Angaben zum Drucker kann der Treiber nichts anfangen (Fehlercode ``config``)."""
 
 
 class Unreachable(Exception):
@@ -121,47 +122,6 @@ class Transport(Protocol):
         ...
 
     def close(self) -> None: ...
-
-
-@dataclass(frozen=True)
-class Address:
-    kind: str  # "usb" oder "tcp"
-    vendor: int = BROTHER_VENDOR_ID
-    product: int | None = None  # None = der erste Drucker dieses Herstellers
-    serial: str | None = None
-    host: str = ""
-    port: int = TCP_PORT
-
-
-def parse_address(text: str | None) -> Address:
-    """Liest ``usb://04f9:209b`` oder ``tcp://192.168.1.60:9100``. ``ConfigError`` bei allem anderen.
-
-    Bei USB darf das Produkt fehlen (``usb://04f9``): Dann gilt der erste Drucker des Herstellers.
-    Bei TCP ist der Port freiwillig (Vorgabe 9100).
-    """
-    if not isinstance(text, str) or not text.strip():
-        raise ConfigError("Die Adresse des Druckers fehlt.")
-    text = text.strip()
-    usb = _USB_ADDRESS.match(text)
-    if usb:
-        vendor, product, serial = usb.groups()
-        return Address(
-            kind="usb",
-            vendor=int(vendor, 16),
-            product=None if product is None else int(product, 16),
-            serial=serial,
-        )
-    if text.lower().startswith("tcp://"):
-        try:
-            parts = urlsplit(text)
-            host, port = parts.hostname, parts.port
-        except ValueError as exc:
-            raise ConfigError(f"Die Adresse '{text}' ist nicht lesbar.") from exc
-        if host and parts.path in ("", "/") and not parts.query and not parts.username:
-            return Address(kind="tcp", host=host, port=TCP_PORT if port is None else port)
-    raise ConfigError(
-        f"Die Adresse '{text}' ist nicht lesbar (erwartet usb://04f9:209b oder tcp://Adresse:9100)."
-    )
 
 
 def normalise_model(model: str | None) -> str:
