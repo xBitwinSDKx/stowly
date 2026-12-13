@@ -1,0 +1,24 @@
+# WLAN des Stowly-Druckers beim Start: stellt den gespeicherten Modus ein, Heim-WLAN oder eigenes WLAN
+# (pi/network.sh, seit 0.8.0; installiert von pi/install.sh nach /etc/systemd/system/).
+#
+#   sudo bash /opt/stowly-print/pi/network.sh status     Modus, Adresse, letzter Fehler
+#   journalctl -u stowly-network -b                      was beim Start geschah
+
+[Unit]
+Description=WLAN des Stowly-Druckers: gespeicherter Modus beim Start (pi/network.sh)
+Documentation=file:///opt/stowly-print/pi/README.md
+# Nach NetworkManager: Fürs eigene WLAN nimmt der Helfer ihm wlan0 wieder ab, wie bei einem Wechsel aus der
+# App. hostapd und dnsmasq startet nur der Helfer; die Dienste aus Debian kämen, falls jemand sie einschaltet,
+# erst nach ihm.
+After=NetworkManager.service
+Before=hostapd.service dnsmasq.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash /opt/stowly-print/pi/network.sh boot
+# Kommt das eigene WLAN nicht binnen 60 s hoch, gilt das Heim-WLAN; länger dauert es nie.
+TimeoutStartSec=5min
+
+[Install]
+WantedBy=multi-user.target

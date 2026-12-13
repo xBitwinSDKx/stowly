@@ -5,6 +5,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement } from "react";
+import { createMemoryRouter, RouterProvider } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CoreError, CoreProvider, PI_CERT_WARN_DAYS, ROUTES, setupPath, type SetupStatus, type SyncStatus, type UpdateStatus } from "@/contract";
@@ -22,7 +23,7 @@ import { ToastProvider } from "@/ui/base";
 import { setTestViewport } from "@/ui/testing";
 
 import { navigateAway, securePage, SETUP_MOVED_KEY } from "./navigateAway";
-import { certificateUrl, phoneHost, SecureStep } from "./SecureStep";
+import { certificateUrl, phoneHost, SecureStep, stowlyHttpsOrigin } from "./SecureStep";
 import { doneCount, firstOpenStep, isOlderVersion, nextStep, previousStep, progressOf, stepNumber, stepOf } from "./steps";
 import { guideFor, TrustGuide } from "./TrustGuide";
 import { COMPOSE_UPDATE } from "./UpdatesStep";
@@ -473,6 +474,18 @@ describe("Rahmen", () => {
 // Sichere Verbindung
 // ------------------------------------------------------------------------------------------
 
+/** Nur der Schritt „Sichere Verbindung“ (über HTTPS), mit Router für die Links. */
+function renderSecure(core: MockCore, status: SetupStatus): void {
+  const router = createMemoryRouter([{ path: "*", element: <SecureStep status={status} update={vi.fn()} secure /> }]);
+  render(
+    <CoreProvider core={core}>
+      <ToastProvider>
+        <RouterProvider router={router} />
+      </ToastProvider>
+    </CoreProvider>,
+  );
+}
+
 describe("Sichere Verbindung", () => {
   it("führt über http durch Zertifikat, Anleitung und Prüfung, und wechselt dann zur HTTPS-Adresse", async () => {
     const core = await openStep({ scenarios: ["setup-open"] }, "https");
@@ -571,18 +584,66 @@ describe("Sichere Verbindung", () => {
     expect(screen.queryByRole("link", { name: "Zertifikat laden" })).not.toBeInTheDocument();
   });
 
-  it("sagt über HTTPS, dass alles erledigt ist, und zeigt am Desktop die Codes für weitere Geräte", async () => {
+  it("sagt über das HTTPS von Stowly, dass alles erledigt ist, und zeigt am Desktop die Codes für weitere Geräte", async () => {
     const status = await statusOf({ scenarios: ["setup-open"] });
-    render(
-      <CoreProvider core={createMockCore({ latency: 0 })}>
-        <ToastProvider>
-          <SecureStep status={status} update={vi.fn()} secure />
-        </ToastProvider>
-      </CoreProvider>,
-    );
+    const core = createMockCore({ latency: 0 });
+    const check = vi.spyOn(core.setup, "reachesSecurely");
+    renderSecure(core, { ...status, https: { ...status.https, via_https: true } });
     expect(screen.getByText("Diese Seite läuft über HTTPS.")).toBeInTheDocument();
+    expect(screen.getByText("Scannen, Offline-Betrieb und Direktdruck gehen damit auf diesem Gerät.")).toBeInTheDocument();
     expect(screen.getByTitle("QR-Code: Stowly über HTTPS")).toBeInTheDocument();
     expect(screen.getByTitle("QR-Code: Zertifikat laden")).toBeInTheDocument();
+    // Über das eigene HTTPS ist die CA schon im Spiel: nichts zu prüfen.
+    expect(check).not.toHaveBeenCalled();
+  });
+
+  it("verspricht über einen fremden HTTPS-Weg keinen Direktdruck und prüft die CA von Stowly (seit 0.8.0)", async () => {
+    const status = await statusOf({ scenarios: ["setup-open"] });
+    const core = createMockCore({ latency: 0 });
+    const check = vi.spyOn(core.setup, "reachesSecurely");
+    renderSecure(core, status);
+    expect(screen.getByText("Diese Seite läuft über HTTPS.")).toBeInTheDocument();
+    expect(screen.getByText(/^Scannen und Offline-Betrieb gehen damit auf diesem Gerät\. Sie kommt aber nicht über das HTTPS von Stowly/)).toBeInTheDocument();
+    expect(screen.queryByText(/Direktdruck gehen damit/)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Direktdruck auf einen Pi", level: 3 })).toBeInTheDocument();
+    // Geprüft wird an der eigenen HTTPS-Adresse von Stowly, nicht an der des Reverse Proxy.
+    const unconfirmed = await screen.findByText("Nicht bestätigt, dass dieses Gerät der CA von Stowly vertraut.");
+    expect(check).toHaveBeenCalledWith("https://192.168.1.10:8443");
+    const notice = unconfirmed.closest("[role=status]") as HTMLElement;
+    expect(notice).toHaveTextContent("Geprüft wurde https://192.168.1.10:8443. Das scheitert auch, wenn dieses Gerät die Adresse gar nicht erreicht.");
+    expect(within(notice).getByRole("link", { name: "Zertifikat laden" })).toHaveAttribute("href", "/api/setup/ca.crt?download=true");
+    expect(within(notice).getByText("So vertraut dieses Gerät der CA")).toBeInTheDocument();
+    expect(screen.getByText("Mit der Kamera des Handys scannen. Das Zertifikat braucht ein Handy nur, wenn es direkt auf einen Pi drucken soll.")).toBeInTheDocument();
+
+    core.control.setSecureTrusted(true);
+    await userEvent.click(within(notice).getByRole("button", { name: "Erneut prüfen" }));
+    expect(await screen.findByText("Dieses Gerät vertraut der CA von Stowly.")).toBeInTheDocument();
+  });
+
+  it("sagt, wenn sich das Vertrauen nicht prüfen lässt, und schweigt ohne eigene CA", async () => {
+    const status = await statusOf({ scenarios: ["setup-open"] });
+    const core = createMockCore({ latency: 0 });
+    const check = vi.spyOn(core.setup, "reachesSecurely");
+    const withoutAddress = { ...status.https, addresses: status.https.addresses.map((entry) => ({ ...entry, in_certificate: false })) };
+    renderSecure(core, { ...status, https: withoutAddress });
+    const notice = screen.getByText("Nicht bestätigt, dass dieses Gerät der CA von Stowly vertraut.").closest("[role=status]") as HTMLElement;
+    expect(notice).toHaveTextContent("Prüfen lässt es sich von hier nicht: Stowly kennt keine eigene HTTPS-Adresse im Heimnetz.");
+    expect(within(notice).queryByRole("button", { name: "Erneut prüfen" })).not.toBeInTheDocument();
+    expect(check).not.toHaveBeenCalled();
+    cleanup();
+
+    renderSecure(core, { ...status, https: { ...status.https, ca: null } });
+    expect(screen.getByText("Diese Seite läuft über HTTPS.")).toBeInTheDocument();
+    expect(screen.queryByText("Direktdruck auf einen Pi")).not.toBeInTheDocument();
+  });
+
+  it("nimmt für die Prüfung keine Adresse von außen und keine des eigenen Rechners", () => {
+    expect(stowlyHttpsOrigin({ port: 8443, addresses: [{ address: "127.0.0.1", source: "learned", in_certificate: true }, { address: "nas.fritz.box", source: "manual", in_certificate: true }] })).toBe(
+      "https://nas.fritz.box:8443",
+    );
+    expect(stowlyHttpsOrigin({ port: 8443, addresses: [{ address: "fd00::10", source: "learned", in_certificate: true }] })).toBe("https://[fd00::10]:8443");
+    expect(stowlyHttpsOrigin({ port: null, addresses: [{ address: "192.168.1.10", source: "learned", in_certificate: true }] })).toBeNull();
+    expect(stowlyHttpsOrigin({ port: 8443, addresses: [{ address: "192.168.1.10", source: "learned", in_certificate: false }] })).toBeNull();
   });
 });
 
@@ -618,6 +679,8 @@ describe("Drucker", () => {
     const core = await openStep({ scenarios: ["setup-open", "empty"] }, "printer");
     const update = vi.spyOn(core.setup, "update");
     expect(screen.getByText(/„Raspberry Pi OS Lite \(64-bit\)“/)).toBeInTheDocument();
+    // Seit 0.8.0: Der Pi Zero W braucht das 32-Bit-System.
+    expect(screen.getByText(/beim Pi Zero W „Raspberry Pi OS Lite \(32-bit\)“/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Code erzeugen" }));
     const command = await screen.findByRole("group", { name: "Befehl für den Pi" });
     expect(command).toHaveTextContent(/^curl -fsSL http:\/\/localhost:3000\/api\/pi\/install\.sh \| sudo sh -s -- [0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}/);

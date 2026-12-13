@@ -38,8 +38,8 @@
  *                Tabs), bricht das Nachfragen ab, die laufende Abfrage auch: Sie ändert am Dienst
  *                nichts, und der neue Versuch fragt selbst wieder nach.
  */
-import type { DriverStatus, Printer, PrintJob, PrintJobState, ServiceHealth, ServiceJob } from "@/contract/api.gen";
-import type { PrinterProbe, PrinterProblem, PrintFlushReport } from "@/contract/core";
+import type { DriverStatus, Printer, PrintJob, PrintJobState, ServiceHealth, ServiceJob, ServiceNetworkRequest } from "@/contract/api.gen";
+import type { PiNetworkResult, PrinterProbe, PrinterProblem, PrintFlushReport } from "@/contract/core";
 import { CoreError } from "@/contract/errors";
 import { progressAfterOutcome } from "@/contract/labels";
 
@@ -50,7 +50,7 @@ import type { PermissionReader } from "./address";
 import type { PrintServiceClient, ServiceReply } from "./client";
 import { connect, type Connection, type ConnectResult } from "./connect";
 import { buildContent, byRequestOrder, householdPaper, printerFor, templateFor, templateNeeds } from "./content";
-import { PRINT_TEXTS, PROBLEM_TEXTS } from "./texts";
+import { NETWORK_TEXTS, outdatedText, PRINT_TEXTS, PROBLEM_TEXTS } from "./texts";
 
 /** Name der Sperre, die Zustellversuche über Tabs hinweg hintereinander reiht. */
 export const PRINT_LOCK_NAME = "stowly-print";
@@ -84,6 +84,11 @@ export interface DeliveryDeps {
   lockName: string;
   /** Läuft die App in einem sicheren Kontext? Ohne ihn gibt es keinen Direktdruck. */
   isSecureContext: () => boolean;
+  /**
+   * Seit 0.8.0: Kam die Seite über HTTPS? Dann sperrt ein Browser ohne Local Network Access eine
+   * http-Adresse des Pi als gemischten Inhalt (src/core/print/connect.ts).
+   */
+  isHttpsPage: () => boolean;
   readPermission: PermissionReader;
   /** Ein Befehl ist in die Outbox gekommen: Abgleich vormerken. */
   onChange(): void;
@@ -180,6 +185,12 @@ function accessOf(printer: Printer): string {
  */
 function renders(health: ServiceHealth, template: { [key: string]: unknown }): boolean {
   return (health.template_schemas ?? [1]).includes(templateNeeds(template).schema as number);
+}
+
+/** Das Format einer Vorlage als Zahl; ohne Angabe Format 1. */
+function schemaOf(template: { [key: string]: unknown }): number {
+  const schema = templateNeeds(template).schema;
+  return typeof schema === "number" ? schema : 1;
 }
 
 function sameStatus(a: DriverStatus | null, b: DriverStatus | null): boolean {
@@ -391,9 +402,9 @@ export class DeliveryEngine {
     }
   }
 
-  private problem(attempt: Attempt, printerId: string, problem: PrinterProblem): void {
+  private problem(attempt: Attempt, printerId: string, problem: PrinterProblem, message: string = PROBLEM_TEXTS[problem]): void {
     if (!attempt.outcome.problems.some((entry) => entry.printer_id === printerId)) {
-      attempt.outcome.problems.push({ printer_id: printerId, problem, message: PROBLEM_TEXTS[problem] });
+      attempt.outcome.problems.push({ printer_id: printerId, problem, message });
     }
   }
 
@@ -414,6 +425,7 @@ export class DeliveryEngine {
       },
       // Der Dienst vergleicht die eingelegte Rolle mit dem Papier des Haushalts.
       media: householdPaper(this.deps.store.snapshot.view),
+      httpsPage: this.deps.isHttpsPage(),
     });
   }
 
@@ -517,7 +529,7 @@ export class DeliveryEngine {
       if (!renders(connection.health, content.template)) {
         // Ein zu alter Druckdienst für das Papier: Das Etikett bleibt ausstehend, statt falsch
         // gedruckt zu werden. Neu koppeln aktualisiert einen Pi (docs/etiketten.md, 4.1).
-        this.problem(attempt, connection.printer.id, "outdated");
+        this.problem(attempt, connection.printer.id, "outdated", outdatedText(schemaOf(content.template), connection.health.version));
         return "done";
       }
       const wanted: DeliveryEntry = {
@@ -868,19 +880,76 @@ export class DeliveryEngine {
       this.deps.requestSync();
     }
     // Kennt der Dienst das Format einer Vorlage des Haushalts nicht, ist er zu alt für das Papier.
+    // Der Satz nennt das höchste fehlende Format: Das braucht den neuesten Druckdienst.
     const view = this.deps.store.snapshot.view;
-    const tooOld = (["package", "zone"] as const).some((kind) => {
+    let missing = 0;
+    for (const kind of ["package", "zone"] as const) {
       const template = templateFor(view, kind);
-      return template !== null && !renders(connection.health, template);
-    });
-    const problem = result.problem ?? (tooOld ? "outdated" : null);
+      if (template !== null && !renders(connection.health, template)) {
+        missing = Math.max(missing, schemaOf(template));
+      }
+    }
+    if (result.problem) {
+      return { reachable: true, url: connection.url, health: connection.health, problem: result.problem, error: PROBLEM_TEXTS[result.problem] };
+    }
     return {
       reachable: true,
       url: connection.url,
       health: connection.health,
-      problem,
-      error: problem ? PROBLEM_TEXTS[problem] : null,
+      problem: missing > 0 ? "outdated" : null,
+      error: missing > 0 ? outdatedText(missing, connection.health.version) : null,
     };
+  }
+
+  /**
+   * Seit 0.8.0: ein Auftrag für das WLAN des Pi (`printers.network`). Geht über die Adresse, die
+   * sich eben ausgewiesen hat; darf wie `probe` die Nachfrage des Browsers auslösen.
+   */
+  async network(printerId: string, request: ServiceNetworkRequest): Promise<PiNetworkResult> {
+    const printer = this.deps.store.snapshot.view.printers.get(printerId);
+    if (!printer || printer.deleted_at !== null) {
+      throw new CoreError("not_found", "Den Drucker gibt es nicht.");
+    }
+    if (printer.connection !== "direct" || !printer.direct) {
+      throw new CoreError("not_found", NETWORK_TEXTS.only_direct);
+    }
+    const mode = request.mode ?? null;
+    const power = request.power ?? null;
+    if (mode === null && power === null) {
+      throw new CoreError("invalid", NETWORK_TEXTS.nothing);
+    }
+    const result = await this.connect(printer.id, this.session()?.token ?? "", true);
+    if (!result) {
+      throw new CoreError("not_found", "Den Drucker gibt es nicht.");
+    }
+    if (!result.ok) {
+      throw new CoreError("offline", PROBLEM_TEXTS[result.problem], { problem: result.problem });
+    }
+    this.refused.delete(printer.id);
+    const connection = result.connection;
+    await this.reportPrinter(connection, true);
+    const reply = await this.deps.client.network(connection.endpoint, { mode, power });
+    if (reply.ok) {
+      return { outcome: reply.status === 202 ? "accepted" : "unchanged", network: reply.value };
+    }
+    if (!reply.reached) {
+      // Ob der Pi den Auftrag noch bekommen hat, ist offen: Ein Wechsel nähme ihn ohnehin aus diesem WLAN.
+      throw new CoreError("offline", NETWORK_TEXTS.lost, { problem: "unreachable", lost: true });
+    }
+    if (reply.status === 401 || reply.code === "unauthorized") {
+      throw new CoreError("offline", PROBLEM_TEXTS.not_verified, { problem: "not_verified" });
+    }
+    if (reply.status === 404) {
+      throw new CoreError("not_supported", NETWORK_TEXTS.not_supported);
+    }
+    if (reply.status === 409 || reply.code === "network_conflict") {
+      const reason = reply.details?.reason;
+      throw new CoreError("conflict", reply.message || NETWORK_TEXTS.conflict, { reason: typeof reason === "string" ? reason : "unavailable" });
+    }
+    if (reply.status === 400) {
+      throw new CoreError("invalid", reply.message || NETWORK_TEXTS.invalid);
+    }
+    throw new CoreError("internal", reply.message || NETWORK_TEXTS.failed);
   }
 
   /**

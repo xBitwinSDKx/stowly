@@ -4,6 +4,7 @@
     python -m stowly_print sample --out /tmp/etiketten
     python -m stowly_print pair --server http://192.168.1.10:8010 --code ABCD-EFGH
     python -m stowly_print selftest
+    python -m stowly_print cert [--own ZERTIFIKAT SCHLÜSSEL | --stowly]
 
 ``serve`` bedient HTTP und HTTPS im selben Prozess. Der Auftragsspeicher liegt im RAM: Jeder
 Start ist ein neuer Lauf mit neuer ``boot_id`` (docs/etiketten.md, 5.4).
@@ -12,19 +13,23 @@ Start ist ein neuer Lauf mit neuer ``boot_id`` (docs/etiketten.md, 5.4).
 dieses Rechners. So lässt sich ansehen, wie die Etiketten hier aussehen, ohne zu drucken.
 
 ``pair`` koppelt den Pi mit Stowly, ``selftest`` prüft danach HTTP, HTTPS und druckt ein Testetikett
-(``stowly_print.pairing``; beides ruft ``pi/install.sh --pair`` auf).
+(``stowly_print.pairing``; beides ruft ``pi/install.sh --pair`` auf). ``cert`` zeigt seit 0.8.0 das Zertifikat
+für HTTPS, spielt ein eigenes ein oder stellt zurück auf das von Stowly.
 """
 
 import argparse
 import logging
+import os
 import signal
-import ssl
 import sys
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 from stowly_print import __version__, pairing
+from stowly_print.certificate import WARN_DAYS, TlsProblem, check_pair, inspect
 from stowly_print.config import ConfigurationError, Listener, ServiceConfig, load_config
+from stowly_print.model import CertificateInfo, CertificateOrigin
 
 log = logging.getLogger("stowly_print")
 
@@ -77,8 +82,13 @@ def build_service(config: ServiceConfig):
     return PrintService(StaticPrinters(entries), MemoryStore())
 
 
-def build_app(config: ServiceConfig, service):
-    """Die HTTP-Schnittstelle des eigenständigen Dienstes: mit CORS, Seite ``/p`` und Zustand des Rechners."""
+def build_app(config: ServiceConfig, service, certificate: CertificateInfo | None = None):
+    """Die HTTP-Schnittstelle des eigenständigen Dienstes: mit CORS, Seite ``/p`` und Zustand des Rechners.
+
+    Seit 0.8.0 dazu das Zertifikat für HTTPS (``certificate``, beim Start gelesen) und, wo es das gibt, das
+    Umschalten des WLANs (``network.control``).
+    """
+    from stowly_print import network
     from stowly_print.health import read_host_health
     from stowly_print.http import TokenAuthorizer, create_app
 
@@ -88,38 +98,70 @@ def build_app(config: ServiceConfig, service):
         origins=config.origins,
         standalone=True,
         host_health=read_host_health,
+        certificate=certificate,
+        network=network.control(),
     )
 
 
 def _usable_tls(listener: Listener) -> bool:
-    """Prüft Zertifikat und Schlüssel vorab, damit ein Fehler dort den HTTP-Zugang nicht mitreißt."""
+    """Prüft Zertifikat und Schlüssel vorab, damit ein Fehler dort den HTTP-Zugang nicht mitreißt.
+
+    Ein Schlüssel mit Kennwort hielte den Start nicht an: Der Rückruf bricht sofort ab (``check_pair``), und das
+    Log nennt den Grund im Klartext.
+    """
+    assert listener.certificate is not None and listener.key is not None
     try:
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(str(listener.certificate), str(listener.key))
-    except (OSError, ssl.SSLError) as exc:
-        log.error(
-            "HTTPS bleibt aus: Zertifikat %s oder Schlüssel %s ist nicht brauchbar (%s).",
-            listener.certificate,
-            listener.key,
-            exc,
-        )
+        check_pair(listener.certificate, listener.key)
+    except TlsProblem as exc:
+        log.error("HTTPS bleibt aus: %s", exc)
         return False
     return True
 
 
-def serve(config: ServiceConfig) -> int:
+def _certificate(listener: Listener, state: Path, now: datetime) -> CertificateInfo:
+    """Herkunft, Aussteller und Ablauf des Zertifikats, einmal beim Start gelesen, für ``/v1/health`` und das Log.
+
+    Ein abgelaufenes schaltet HTTPS nicht ab: Der Pi hat keine Uhr, die beim Start sicher stimmt.
+    """
+    assert listener.certificate is not None
+    info, facts = inspect(listener.certificate, pairing.read_state(state))
+    ours = info.origin is CertificateOrigin.STOWLY
+    log.info(
+        "HTTPS mit %s %s, Aussteller %s, gültig bis %s.",
+        "dem Zertifikat von Stowly" if ours else "eigenem Zertifikat",
+        listener.certificate,
+        info.issuer or "unbekannt",
+        info.not_after or "unbekannt",
+    )
+    remedy = (
+        "Neu koppeln stellt ein neues aus (Befehl aus der App)."
+        if ours
+        else f"Ein neues einspielen: {pairing.CERT_COMMAND} --own ZERTIFIKAT SCHLÜSSEL"
+    )
+    days = facts.days_left(now) if facts is not None else None
+    if facts is not None and facts.expired(now):
+        log.error("Das Zertifikat für HTTPS ist abgelaufen; Geräte lehnen es ab. %s", remedy)
+    elif days is not None and days <= WARN_DAYS:
+        log.warning("Das Zertifikat für HTTPS läuft in %d Tagen ab. %s", days, remedy)
+    return info
+
+
+def serve(config: ServiceConfig, state: Path = pairing.STATE) -> int:
+    """Startet den Dienst. ``state`` ist ``pairing.json``: Daran erkennt er das Zertifikat von Stowly."""
     import uvicorn
 
     listeners = [config.http] if config.http is not None else []
+    certificate = None
     if config.https is not None and _usable_tls(config.https):
         listeners.append(config.https)
+        certificate = _certificate(config.https, state, datetime.now(UTC))
     if not listeners:
         log.error("Kein Zugang lässt sich öffnen: Der Dienst startet nicht.")
         return 1
 
     service = build_service(config)
     service.start()
-    app = build_app(config, service)
+    app = build_app(config, service, certificate)
 
     servers: list[uvicorn.Server] = []
     for listener in listeners:
@@ -234,10 +276,15 @@ def _paths_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def pair(arguments: argparse.Namespace) -> int:
-    """``pair``: mit Stowly koppeln (oder mit ``--start`` nur melden). Das Token erscheint nie."""
+    """``pair``: mit Stowly koppeln (oder mit ``--start`` nur melden). Das Token erscheint nie.
+
+    Hält es an, ohne etwas zu ändern (fremdes Zertifikat, Schreibschutz), endet es seit 0.8.0 mit
+    ``pairing.STOPPED``; die Meldung sagt für sich allein, was zu tun ist.
+    """
+    paths = pairing.Paths(config=arguments.config, tls=arguments.tls_dir, state=arguments.state)
     try:
         if arguments.start:
-            hostname = pairing.announce(arguments.server, arguments.code)
+            hostname = pairing.announce(arguments.server, arguments.code, paths=paths)
             print(f'    Stowly kennt den Code; der Pi „{hostname}" richtet sich jetzt ein.')
             return 0
         outcome = pairing.pair(
@@ -246,8 +293,11 @@ def pair(arguments: argparse.Namespace) -> int:
             origins=arguments.origin,
             model=arguments.model,
             address=arguments.address,
-            paths=pairing.Paths(config=arguments.config, tls=arguments.tls_dir, state=arguments.state),
+            paths=paths,
         )
+    except pairing.PairingStopped as exc:
+        print(str(exc), file=sys.stderr)
+        return pairing.STOPPED
     except pairing.PairingError as exc:
         print(f"Koppeln: {exc}", file=sys.stderr)
         return 1
@@ -259,7 +309,13 @@ def pair(arguments: argparse.Namespace) -> int:
         print("    Am USB hängt noch kein Brother-Drucker; er kann auch später kommen.")
     print(f"    Adressen für die App: {', '.join(outcome.urls)}")
     print(f"    Erlaubte Ursprünge: {', '.join(outcome.origins)}")
-    print(f"    Zertifikat gültig bis {outcome.not_after[:10]}.")
+    if outcome.own_certificate is not None:
+        print(f"    HTTPS nutzt weiter das eigene Zertifikat {outcome.own_certificate}.")
+        print(
+            f"    Das von Stowly (gültig bis {outcome.not_after[:10]}) liegt als Rückweg in {arguments.tls_dir}."
+        )
+    else:
+        print(f"    Zertifikat gültig bis {outcome.not_after[:10]}.")
     if outcome.token_new:
         print("    Neues Token für den Drucker; Stowly hat es schon eingetragen.")
     for note in outcome.notes:
@@ -268,11 +324,48 @@ def pair(arguments: argparse.Namespace) -> int:
 
 
 def selftest(arguments: argparse.Namespace) -> int:
-    """``selftest``: HTTP, HTTPS gegen ``ca.crt`` und ein Testetikett. 1, wenn HTTP oder HTTPS scheitert."""
-    checks = pairing.selftest(arguments.config, tls=arguments.tls_dir, test_print=not arguments.no_test_print)
+    """``selftest``: HTTP, HTTPS, die Rolle und ein Testetikett. 1, wenn etwas FEHLER meldet; Hinweise zählen nicht."""
+    checks = pairing.selftest(
+        arguments.config, tls=arguments.tls_dir, state=arguments.state, test_print=not arguments.no_test_print
+    )
     for check in checks:
-        print(f"    {check.name}: {'ok' if check.ok else 'FEHLER'}, {check.message}")
+        verdict = "FEHLER" if not check.ok else "Hinweis" if check.note else "ok"
+        print(f"    {check.name}: {verdict}, {check.message}")
     return 0 if all(check.ok for check in checks) else 1
+
+
+def cert(arguments: argparse.Namespace) -> int:
+    """``cert``: das Zertifikat für HTTPS zeigen, ein eigenes einspielen oder zurück auf das von Stowly (seit 0.8.0).
+
+    Ohne Schalter 0, wenn HTTPS damit geht; sonst 1. Mit ``--own`` oder ``--stowly`` 1, wenn es nichts geändert hat.
+    """
+    folder = arguments.config.parent
+    paths = pairing.Paths(
+        config=arguments.config,
+        tls=arguments.tls_dir,
+        state=arguments.state or folder / pairing.STATE.name,
+        own=folder / pairing.OWN_DIR.name,
+    )
+    try:
+        if arguments.own is not None:
+            lines = pairing.use_own_certificate(paths, *arguments.own)
+        elif arguments.stowly:
+            lines = pairing.use_stowly_certificate(paths)
+        else:
+            lines, usable = pairing.certificate_report(paths)
+            if hasattr(os, "geteuid") and os.geteuid() != 0:
+                lines.append(
+                    f"Ohne sudo lassen sich Schlüssel und Rechte nicht ganz prüfen: {pairing.CERT_COMMAND}"
+                )
+            for line in lines:
+                print(f"    {line}")
+            return 0 if usable else 1
+    except pairing.PairingError as exc:
+        print(f"cert: {exc}", file=sys.stderr)
+        return 1
+    for line in lines:
+        print(f"    {line}")
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -304,7 +397,27 @@ def main(argv: list[str] | None = None) -> int:
     pair_parser.add_argument("--state", type=Path, default=pairing.STATE, help="Stand der Kopplung (JSON)")
     selftest_parser = commands.add_parser("selftest", help="HTTP, HTTPS und ein Testetikett prüfen")
     _paths_arguments(selftest_parser)
+    selftest_parser.add_argument(
+        "--state", type=Path, help="Stand der Kopplung (Vorgabe: pairing.json neben der Konfiguration)"
+    )
     selftest_parser.add_argument("--no-test-print", action="store_true", help="kein Testetikett drucken")
+    cert_parser = commands.add_parser(
+        "cert",
+        help="Zertifikat für HTTPS zeigen, ein eigenes einspielen oder zurück auf das von Stowly (als root)",
+    )
+    _paths_arguments(cert_parser)
+    cert_parser.add_argument(
+        "--state", type=Path, help="Stand der Kopplung (Vorgabe: pairing.json neben der Konfiguration)"
+    )
+    choice = cert_parser.add_mutually_exclusive_group()
+    choice.add_argument(
+        "--own",
+        nargs=2,
+        type=Path,
+        metavar=("ZERTIFIKAT", "SCHLÜSSEL"),
+        help="eigenes Zertifikat (mit Kette) und Schlüssel prüfen, nach /etc/stowly-print/eigen legen und nutzen",
+    )
+    choice.add_argument("--stowly", action="store_true", help="zurück auf das Zertifikat von Stowly in tls/")
     arguments = parser.parse_args(argv)
 
     if arguments.command == "sample":
@@ -314,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
         return pair(arguments)
     if arguments.command == "selftest":
         return selftest(arguments)
+    if arguments.command == "cert":
+        return cert(arguments)
 
     try:
         config = load_config(arguments.config)
@@ -321,7 +436,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Konfiguration: {exc}", file=sys.stderr)
         return 2
     configure_logging(config.log_level)
-    return serve(config)
+    return serve(config, arguments.config.parent / pairing.STATE.name)
 
 
 if __name__ == "__main__":

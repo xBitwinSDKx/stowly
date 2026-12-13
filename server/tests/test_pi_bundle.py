@@ -426,3 +426,20 @@ def test_python_never_takes_modules_from_the_working_directory():
     assert found >= 10
     template = (Path(pi_bundle.__file__).with_name("pi_install.sh")).read_text(encoding="utf-8")
     assert "python3 -I -c" in template and "python3 -c" not in template
+
+
+@pytest.mark.parametrize(("name", "least"), [("access-point.sh", 3), ("network.sh", 1)])
+def test_the_wlan_scripts_call_python_only_with_dash_p(name, least):
+    """Seit 0.8.0: Die Skripte für das WLAN des Pi laufen als root und rufen das Python des Druckdienstes
+    (``"$PY"``) immer mit -P auf, das python3 des Systems gar nicht."""
+    invocation = re.compile(r'(?:^|\$\(|\||&&|;|\{|\bthen\b|\bif\b|!)\s*(?:python3|"\$PY")\s+(\S+)')
+    script = (REPO_ROOT / "pi" / name).read_text(encoding="utf-8")
+    found = 0
+    for number, line in enumerate(script.splitlines(), start=1):
+        if line.lstrip().startswith("#"):
+            continue
+        assert "python3" not in line, f"pi/{name}, Zeile {number}: {line.strip()}"
+        for argument in invocation.findall(line):
+            found += 1
+            assert argument == "-P", f"pi/{name}, Zeile {number}: {line.strip()}"
+    assert found >= least

@@ -511,11 +511,14 @@ class CookService:
     ) -> dict[str, Any]:
         """``POST /api/cook/ideas``: prüft, zählt und startet einen Auftrag; ``CookJob`` (running).
 
-        Reihenfolge nach der Prüfung des Vertrags (422): 503 ``not_configured`` ohne wirksamen Schlüssel
-        (``details.reason``: ``missing`` oder ``lost``), 409 ohne Produkt mit Namen im Bestand, 429 bei einer
-        Bremse (``details.reason`` und ``retry_after_s``). Erst danach zählt die Anfrage für heute.
+        Reihenfolge nach der Prüfung des Vertrags (422): seit 0.8.0 zuerst 503 ``not_configured`` mit
+        ``details.reason: disabled``, wenn die KI in den Einstellungen aus ist (auch ohne Schlüssel und für eine
+        ältere App); dann 503 ohne wirksamen Schlüssel (``missing`` oder ``lost``), 409 ohne Produkt mit Namen
+        im Bestand, 429 bei einer Bremse (``details.reason`` und ``retry_after_s``). Erst danach zählt die
+        Anfrage für heute.
         """
         current = aiconfig.effective(self._settings, con, self._store)
+        aiconfig.refuse_when_off(current)
         if current.key is None:
             raise aiconfig.not_configured(current)
         tz = self._settings.tz

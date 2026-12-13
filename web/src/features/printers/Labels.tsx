@@ -29,6 +29,8 @@ export interface LabelsProps {
   onAssign: () => void;
   /** Ganz oben im Abschnitt: Papier und „Etiketten gestalten" (seit 0.5.0). */
   design?: ReactNode;
+  /** Seit 0.8.0: das höchste Format der Vorlagen des Haushalts, für „zu alt" im Ergebnis des Druckversuchs. */
+  schema?: number;
 }
 
 /** Der Drucker eines Etiketts in Worten. Nur solange es aussteht, ist „kein Drucker" eine Auskunft; danach wird sie ausgelassen. */
@@ -68,7 +70,7 @@ function ImageDialog({ view, onClose }: { view: JobView; onClose: () => void }) 
 /**
  * Die Etiketten des Haushalts: was zu klären ist, was aussteht und der Verlauf der letzten 30 Tage.
  */
-export function Labels({ printing, actions, now, onAssign, design }: LabelsProps) {
+export function Labels({ printing, actions, now, onAssign, design, schema }: LabelsProps) {
   const [report, setReport] = useState<PrintFlushReport | null>(null);
   const [shown, setShown] = useState(HISTORY_STEP);
   const [viewing, setViewing] = useState<string | null>(null);
@@ -267,6 +269,7 @@ export function Labels({ printing, actions, now, onAssign, design }: LabelsProps
                 onHandoff={(target) => void actions.handoff(target)}
                 onAssign={onAssign}
                 busy={printer ? actions.busy === `handoff:${printer.id}` : false}
+                schema={schema}
               />
             );
           })}

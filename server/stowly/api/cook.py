@@ -15,8 +15,9 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path, Request, Response
 
+from stowly import aiconfig
 from stowly.api.aiconfig import NO_STORE, NOT_RUNNING
-from stowly.api.deps import CurrentDevice, Db
+from stowly.api.deps import CurrentDevice, Db, get_settings
 from stowly.contract.api import CookIdeasInput, CookJob, ErrorCode
 from stowly.cook import CookService
 from stowly.errors import ApiError
@@ -44,6 +45,9 @@ def start_cook_ideas(
     (dieses Gerät vor weniger als ``AI_DEVICE_GAP_S``) oder ``daily_limit`` (``AI_DAILY_MAX`` erreicht),
     jeweils mit ``retry_after_s``. Erst dann zählt die Anfrage für heute.
     """
+    # Seit 0.8.0 vor allem anderen, auch bevor es die Aufträge gibt: Ist die KI in den Einstellungen aus,
+    # 503 mit details.reason disabled. So geht nichts an Anthropic, auch nicht von einer älteren App.
+    aiconfig.refuse_when_off(aiconfig.effective(get_settings(request), con, request.app.state.secrets))
     job = _service(request).begin(con, device_id=device["id"], wish=body.wish, focus=body.focus)
     response.headers["Cache-Control"] = NO_STORE
     return CookJob.model_validate(job)

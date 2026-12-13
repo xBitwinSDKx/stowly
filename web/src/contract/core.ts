@@ -84,6 +84,8 @@ import type {
   ServerConfigChanges,
   ServerPrinterConfig,
   ServiceHealth,
+  ServiceNetwork,
+  ServiceNetworkRequest,
   SettingsChanges,
   SetupChanges,
   SetupStatus,
@@ -1004,8 +1006,30 @@ export type PrinterProblem =
    * starten, `/print` antwortet mit 503; der Grund steht im Log des Servers). Abgleichen geht.
    */
   | "unavailable"
-  /** Auf keiner Adresse hat in der Zeit etwas geantwortet: falsches WLAN, Pi aus, Zertifikat nicht installiert. */
+  /**
+   * Auf keiner Adresse hat in der Zeit etwas geantwortet: falsches WLAN, Pi aus. Seit 0.8.0 ohne
+   * die Fälle, die `certificate` und `mixed_content` erkennen.
+   */
   | "unreachable"
+  /**
+   * Seit 0.8.0: Eine https-Adresse mit IP scheiterte sofort, auch ohne CORS. Meist vertraut dieses
+   * Gerät dem Zertifikat des Pi nicht (die CA fehlt), oder HTTPS ist am Pi aus. Den Fehler selbst
+   * nennt kein Browser; der Grund ist deshalb nur naheliegend, nicht sicher. Nicht, wenn an derselben
+   * IP eine andere Adresse ohne erkennbaren Grund ebenso sofort scheiterte: Dann ist der Pi dort gar
+   * nicht erreichbar.
+   */
+  | "certificate"
+  /**
+   * Seit 0.8.0: Die App läuft über HTTPS, eine http-Adresse des Pi scheiterte sofort, und der
+   * Browser kennt keine Erlaubnis für das lokale Netzwerk. Dann sperrt er http aus einer HTTPS-Seite
+   * (gemischte Inhalte); erst Browser mit Local Network Access (Chrome ab 142) lassen es zu.
+   *
+   * Hat ein Drucker mehrere Adressen, gilt der Grund, der am meisten hilft: "permission", dann was
+   * geantwortet hat ("blocked", "not_verified"), dann "certificate", dann "mixed_content", zuletzt
+   * "unreachable". "mixed_content" gilt nur, wenn keine Adresse bis zur Zeitgrenze schwieg: Sonst
+   * ist der Pi womöglich gar nicht da (src/core/print/connect.ts).
+   */
+  | "mixed_content"
   /** Der Browser hat den Zugriff auf das lokale Netzwerk abgelehnt (Local Network Access). */
   | "permission"
   /** Es antwortet etwas, aber diese App darf nicht mitlesen: Ihr Ursprung fehlt in der Konfiguration des Druckdienstes. */
@@ -1088,9 +1112,51 @@ export interface PrintersApi {
 }
 
 /**
+ * Seit 0.8.0: Antwort des Pi auf einen Auftrag für sein WLAN (`POST /v1/network`, nur am Pi).
+ * - "accepted" (202): Der Pi hat den Auftrag abgelegt und führt ihn in wenigen Sekunden aus. Mit
+ *   `network.switching` wechselt er das WLAN; danach erreicht ihn dieses Gerät nur in dem WLAN, in
+ *   das er gewechselt ist. Das ist erwartet und kein Fehler. Ohne `switching` übernimmt er nur die
+ *   Reichweite.
+ * - "unchanged" (200): Es war nichts zu tun.
+ * `network` ist der Stand, den der Pi mit der Antwort meldet.
+ */
+export interface PiNetworkResult {
+  outcome: "accepted" | "unchanged";
+  network: ServiceNetwork;
+}
+
+/**
+ * Seit 0.8.0: warum ein Pi sein WLAN gerade nicht umschaltet (409 `network_conflict`,
+ * `details.reason`): eigenes WLAN nicht eingerichtet, ein Wechsel läuft schon, oder es geht gerade
+ * nicht (der Satz des Pi sagt, warum).
+ */
+export type PiNetworkConflict = "not_set_up" | "switching" | "unavailable";
+
+/** Seit 0.8.0: das WLAN eines Pi umschalten (docs/plan-0.8.md, Teil 4). Gehört zu `Core.printers`. */
+export interface PiNetworkApi {
+  /**
+   * Schickt dem Pi eines direkten Druckers einen Auftrag für sein WLAN: wechseln (`mode`), die
+   * Reichweite im eigenen WLAN (`power`), oder beides; was fehlt, bleibt. Der Auftrag geht wie ein
+   * Druckauftrag direkt an den Pi (`text/plain`, das Token im Rumpf), über die Adresse, die sich
+   * eben ausgewiesen hat. Den Server braucht das nicht, wohl aber den Pi. Wie `probe` darf der
+   * Aufruf die Nachfrage des Browsers nach dem lokalen Netzwerk auslösen; die Oberfläche ruft ihn
+   * deshalb nur auf eine Handlung des Anwenders hin.
+   * @throws CoreError not_found (kein direkter Drucker)
+   *   | invalid (weder `mode` noch `power`, oder 400 vom Pi; `message` sagt, was)
+   *   | offline (der Pi ist von hier aus nicht benutzbar: `details.problem` ist der `PrinterProblem`,
+   *     bei 401 "not_verified"; oder die Antwort ging verloren, dann "unreachable" mit `details.lost`:
+   *     Ob der Pi den Auftrag bekommen hat, ist offen)
+   *   | not_supported (404: ein Druckdienst vor 0.8.0, oder der Helfer fürs WLAN fehlt)
+   *   | conflict (409 `network_conflict`: `details.reason` ist ein `PiNetworkConflict`, `message` der Satz des Pi)
+   */
+  network(id: string, request: ServiceNetworkRequest): Promise<PiNetworkResult>;
+}
+
+/**
  * So viele Tage vor dem Ablauf seines Zertifikats rät die App, einen Pi neu zu koppeln
  * (`PI_CERT_WARN_DAYS` in server/stowly/contract/api.py; das Zertifikat gilt `PI_CERT_DAYS`, 825).
- * Den Ablauf je Drucker nennt `SetupStatus.paired_printers`.
+ * Den Ablauf je Drucker nennt `SetupStatus.paired_printers`; seit 0.8.0 gilt zuerst, was der Pi
+ * beim Prüfen selbst meldet (`ServiceHealth.certificate`), auch für ein eigenes Zertifikat.
  */
 export const PI_CERT_WARN_DAYS = 60;
 
@@ -1332,7 +1398,8 @@ export interface Core {
   readonly zones: ZonesApi;
   readonly settings: SettingsApi;
   readonly prefs: PrefsApi;
-  readonly printers: PrintersApi;
+  /** Seit 0.8.0 mit dem WLAN des Pi (`PiNetworkApi`). */
+  readonly printers: PrintersApi & PiNetworkApi;
   readonly print: PrintApi;
   readonly devices: DevicesApi;
   /** Die verschlüsselte Sicherung im Ordner des Servers (Stufe B). Braucht den Server. */

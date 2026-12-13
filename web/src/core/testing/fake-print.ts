@@ -19,9 +19,9 @@
  * anders macht:
  *
  * - Es wird nichts gerendert. „Rendern" gelingt, wenn die Vorlage ein Objekt mit einem Format ist,
- *   das der Dienst kann (`schema` 1 oder 2; mit `templateSchemas: null` wie ein Druckdienst vor
- *   0.5.0 nur 1), Format 2 ein Papier des Katalogs nennt und die Daten Zeichenketten sind; sonst
- *   `render_failed`. Die Mindestgröße der Module, Schriften und Maße prüft sie nicht. Bilder sind
+ *   das der Dienst kann (`schema` 1 bis 3; mit `templateSchemas: null` wie ein Druckdienst vor
+ *   0.5.0 nur 1, mit `version: "0.7.1"` 1 und 2), ab Format 2 ein Papier des Katalogs nennt und die
+ *   Daten Zeichenketten sind; sonst `render_failed`. Die Mindestgröße der Module, Schriften und Maße prüft sie nicht. Bilder sind
  *   ein weißes Feld mit Rahmen in der Größe des Papiers (fake-labels.ts): bei `/v1/render` so, wie
  *   man es liest, beim Bild-Treiber quer × längs.
  * - Die eingelegte Rolle (`loaded`) gibt der Test je Drucker vor. Nennt die Abfrage ein Papier
@@ -41,19 +41,68 @@
  * - CORS, die Vorabanfrage (`OPTIONS`) und Local Network Access gehören zum Transport und zum
  *   Browser, nicht hierher (siehe `createFakeNetwork` in fake-api.ts).
  * - Die Seite `/p` (Notweg) ist nur ein Platzhalter.
+ * - Seit 0.8.0 meldet der Dienst am Pi sein Zertifikat (`certificate`) und sein WLAN (`network`),
+ *   und `POST /v1/network` schaltet um. Den Wechsel selbst führt die Nachbildung erst auf
+ *   `finishSwitch` aus (mit `realWait` nach drei Sekunden). Dass der Pi danach aus dem WLAN des
+ *   Geräts verschwindet, gehört zum Netz: Dafür setzt der Test seine Adressen auf nicht erreichbar.
+ *   Ein Dienst vor 0.8.0 (`version`) und der Dienst am Server melden beides nicht und kennen
+ *   `/v1/network` nicht (404).
  *
  * Ohne DOM und ohne Node: läuft in den Tests (jsdom) und im Entwicklungsserver.
  */
-import type { DriverStatus, HostHealth, Printer, PrintJob, PrintJobState, ServiceHealth, ServiceJob, ServiceJobState, ServicePaper, ServicePrinter } from "@/contract/api.gen";
+import type {
+  DriverStatus,
+  HostHealth,
+  Printer,
+  PrintJob,
+  PrintJobState,
+  ServiceCertificate,
+  ServiceHealth,
+  ServiceJob,
+  ServiceJobState,
+  ServiceNetwork,
+  ServicePaper,
+  ServicePrinter,
+} from "@/contract/api.gen";
 import { isUuid, newUuid } from "@/contract/ids";
 
 import { fakePaper, framePng, imageSize } from "./fake-labels";
 import type { FakeRequestData, FakeResponseData } from "./fake-server";
 
-export const FAKE_PRINT_VERSION = "0.0.0-fake";
+/** Seit 0.8.0 ist die Nachbildung ein Druckdienst 0.8.0: Format 1 bis 3, Zertifikat, WLAN. */
+export const FAKE_PRINT_VERSION = "0.8.0";
 export const FAKE_PRINT_TOKEN = "pi-token-0123456789";
-/** Die Formate der Vorlage, die die Nachbildung rendert, wie ein Druckdienst ab 0.5.0. */
-export const FAKE_TEMPLATE_SCHEMAS: readonly number[] = [1, 2];
+/** Die Formate der Vorlage, die die Nachbildung rendert, wie ein Druckdienst ab 0.8.0. */
+export const FAKE_TEMPLATE_SCHEMAS: readonly number[] = [1, 2, 3];
+/** Der Name des eigenen WLANs der Nachbildung am Pi. */
+export const FAKE_OWN_SSID = "Stowly-Keller";
+/** Das WLAN der Nachbildung am Pi: im Heim-WLAN, das eigene ist eingerichtet. */
+export const FAKE_NETWORK: ServiceNetwork = { mode: "home", address: "192.168.1.20", own_ssid: FAKE_OWN_SSID, power: "normal", switching: false, persistent: true, error: null };
+/** Das Zertifikat der Nachbildung am Pi: eines von Stowly, wie nach dem Koppeln. */
+export const FAKE_CERTIFICATE: ServiceCertificate = { origin: "stowly", issuer: "Stowly CA", not_after: "2029-03-13T12:00:00Z" };
+/** Ein Pi mit Druckdienst 0.7.1: Format 1 und 2, weder Zertifikat noch WLAN, kein `/v1/network`. */
+export const FAKE_PI_0_7: Readonly<FakePrintOptions> = { version: "0.7.1" };
+
+/** Wie lange der Wechsel des WLANs mit `realWait` dauert. */
+const SWITCH_MS = 3_000;
+
+/** Ist die Version eines Druckdienstes älter als (Haupt, Neben)? Eine unlesbare gilt als neu. */
+function olderThan(version: string, major: number, minor: number): boolean {
+  const match = /^(\d+)\.(\d+)/.exec(version);
+  if (!match) {
+    return false;
+  }
+  const [have, sub] = [Number(match[1]), Number(match[2])];
+  return have !== major ? have < major : sub < minor;
+}
+
+/** Die Formate, die ein Druckdienst dieser Version rendert; null vor 0.5.0 (ohne Angabe, nur Format 1). */
+function schemasOf(version: string): readonly number[] | null {
+  if (olderThan(version, 0, 5)) {
+    return null;
+  }
+  return olderThan(version, 0, 8) ? [1, 2] : FAKE_TEMPLATE_SCHEMAS;
+}
 
 export interface FakeServicePrinter {
   name: string;
@@ -95,9 +144,22 @@ export interface FakePrintOptions {
   printMs?: number;
   /**
    * Die Formate der Vorlage, die der Dienst rendert (`template_schemas`). null: ein Druckdienst vor
-   * 0.5.0, der die Angabe nicht kennt und nur Format 1 rendert (und keine Rolle meldet). Vorgabe [1, 2].
+   * 0.5.0, der die Angabe nicht kennt und nur Format 1 rendert (und keine Rolle meldet). Vorgabe:
+   * nach `version`, also [1, 2, 3].
    */
   templateSchemas?: readonly number[] | null;
+  /**
+   * Seit 0.8.0: die Version des Druckdienstes. Vorgabe "0.8.0", mit `templateSchemas: null` "0.4.0".
+   * Vor 0.8.0 meldet er weder Zertifikat noch WLAN und kennt `/v1/network` nicht (`FAKE_PI_0_7`).
+   */
+  version?: string;
+  /** Seit 0.8.0: das Zertifikat am Pi; null: HTTPS ist aus. Vorgabe `FAKE_CERTIFICATE`. */
+  certificate?: ServiceCertificate | null;
+  /**
+   * Seit 0.8.0: das WLAN am Pi; null: Er kann nicht umschalten (der Helfer fehlt), `/v1/network`
+   * ist 404. Vorgabe `FAKE_NETWORK`.
+   */
+  network?: ServiceNetwork | null;
 }
 
 /** Papier eines Auftrags laut Vorlage; ohne Angabe (Format 1 der mitgelieferten Vorlagen) die 62-mm-Endlosrolle. */
@@ -151,6 +213,11 @@ function failure(status: number, code: string, details: Record<string, unknown> 
   return json(status, { error: { code, message: ERROR_TEXTS[code] ?? code, details } });
 }
 
+/** Seit 0.8.0: 409 `network_conflict` mit dem Grund und dem Satz des Pi. */
+function networkConflict(reason: "not_set_up" | "switching" | "unavailable", message: string): FakeResponseData {
+  return json(409, { error: { code: "network_conflict", message, details: { reason } } });
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -171,6 +238,7 @@ function templatePaper(template: Record<string, unknown>, schemas: readonly numb
     // Format 1: Ein Druckdienst vor 0.5.0 übergeht `id`; ohne Angabe gilt die 62-mm-Endlosrolle.
     return { id: "62", length: length ?? 29 };
   }
+  // Ab Format 2 (Format 3 dreht nur, seit 0.8.0) nennt die Vorlage ein Papier des Katalogs.
   return id !== null && fakePaper(id) ? { id, length } : null;
 }
 
@@ -272,6 +340,23 @@ export class FakePrintService {
 
   /** Die Formate, die der Dienst rendert; null = ein Druckdienst vor 0.5.0 (nur Format 1, ohne Angabe). */
   templateSchemas: readonly number[] | null;
+  /** Seit 0.8.0: die Version, die `/v1/health` meldet. Davor kein Zertifikat, kein WLAN. */
+  version: string;
+  /** Seit 0.8.0: das Zertifikat am Pi (null: HTTPS aus). */
+  certificate: ServiceCertificate | null;
+  /** Seit 0.8.0: das WLAN am Pi (null: kann nicht umschalten). */
+  network: ServiceNetwork | null;
+  /**
+   * Seit 0.8.0: Der Pi schaltet gerade nicht um und sagt warum (409 `network_conflict` mit `reason`
+   * "unavailable"). null: Er schaltet um, wenn nichts anderes dagegen spricht.
+   */
+  networkUnavailable: string | null = null;
+  /** Seit 0.8.0: Bleibt der nächste Wechsel über einen Neustart (false: Schreibschutz, gilt bis zum Ausschalten)? */
+  networkPersistent = true;
+  /** Seit 0.8.0: die Aufträge an `/v1/network`, wie der Pi sie angenommen hat (ohne Token). */
+  readonly networkOrders: { mode: ServiceNetwork["mode"] | null; power: ServiceNetwork["power"] | null }[] = [];
+  /** Das WLAN, in das der laufende Wechsel führt. */
+  private switchTo: ServiceNetwork["mode"] | null = null;
 
   private readonly now: () => Date;
   private readonly backend: FakePrintBackend | null;
@@ -297,7 +382,10 @@ export class FakePrintService {
     this.backend = options.backend ?? null;
     this.realWait = options.realWait ?? false;
     this.printMs = options.printMs ?? 800;
-    this.templateSchemas = options.templateSchemas === undefined ? FAKE_TEMPLATE_SCHEMAS : options.templateSchemas;
+    this.version = options.version ?? (options.templateSchemas === null ? "0.4.0" : FAKE_PRINT_VERSION);
+    this.templateSchemas = options.templateSchemas === undefined ? schemasOf(this.version) : options.templateSchemas;
+    this.certificate = options.certificate === undefined ? { ...FAKE_CERTIFICATE } : options.certificate;
+    this.network = options.network === undefined ? { ...FAKE_NETWORK } : options.network;
     this.piPrinters = options.printers ?? [{ name: "brother", driver: "brother_ql", model: "QL-820NWB", confirms: true }];
     this.host = options.host === undefined ? (this.backend ? null : { uptime_s: 120, temperature_c: 48.5, throttled: false, undervoltage: null, storage_errors: 0, storage_read_only: false, overlay_used_pct: 2, memory_available_mb: 300 }) : options.host;
     this.startedAt = this.now().getTime();
@@ -357,6 +445,20 @@ export class FakePrintService {
   /** Ersetzt die Drucker des Dienstes am Pi. */
   setPrinters(printers: FakeServicePrinter[]): void {
     this.piPrinters = printers;
+  }
+
+  /**
+   * Seit 0.8.0: Der laufende Wechsel des WLANs ist durch. Mit `error` misslang er: Der Pi bleibt,
+   * wo er war, und meldet den Grund (der Rückfall des echten Helfers). Ohne laufenden Wechsel nichts.
+   */
+  finishSwitch(error: string | null = null): void {
+    const network = this.network;
+    const target = this.switchTo;
+    if (!network || target === null) {
+      return;
+    }
+    this.switchTo = null;
+    this.network = error === null ? { ...network, mode: target, switching: false, persistent: this.networkPersistent, error: null } : { ...network, switching: false, error };
   }
 
   /**
@@ -617,6 +719,54 @@ export class FakePrintService {
     return given === this.token;
   }
 
+  /**
+   * Seit 0.8.0: `POST /v1/network` wie am Pi (docs/plan-0.8.md, Teil 4). Am Server, vor 0.8.0 und
+   * ohne Helfer 404; dann das Token (401), die Nutzlast (400), was dagegen spricht (409), und am Ende
+   * 200 (nichts zu tun) oder 202 (abgelegt; `switching` nur bei einem Wechsel des Modus).
+   */
+  private switchNetwork(request: FakeRequestData, body: unknown): FakeResponseData {
+    if (this.backend || olderThan(this.version, 0, 8) || !this.network) {
+      return failure(404, "not_found");
+    }
+    if (!this.mayWrite(request, body)) {
+      return failure(401, "unauthorized");
+    }
+    const mode = isRecord(body) ? (body.mode ?? null) : undefined;
+    const power = isRecord(body) ? (body.power ?? null) : undefined;
+    const modeValid = mode === null || mode === "home" || mode === "own";
+    const powerValid = power === null || power === "normal" || power === "medium" || power === "low";
+    if (!isRecord(body) || !modeValid || !powerValid || (mode === null && power === null)) {
+      return failure(400, "invalid_request");
+    }
+    // Die Reihenfolge des echten Pi (print/stowly_print/network.py): ein laufender Wechsel, ein nicht
+    // eingerichtetes eigenes WLAN, nichts zu tun, und erst beim Ablegen ein Helfer, der nicht kann.
+    const network = this.network;
+    if (network.switching) {
+      return networkConflict("switching", "Der Pi wechselt gerade das WLAN.");
+    }
+    const switches = mode !== null && mode !== network.mode;
+    const powers = power !== null && power !== network.power;
+    if (switches && mode === "own" && network.own_ssid === null) {
+      return networkConflict("not_set_up", "Das eigene WLAN ist nicht eingerichtet.");
+    }
+    if (!switches && !powers) {
+      return json(200, { ...network });
+    }
+    if (this.networkUnavailable !== null) {
+      return networkConflict("unavailable", this.networkUnavailable);
+    }
+    this.networkOrders.push({ mode, power });
+    // Die Reichweite gilt sofort (im Heim-WLAN bleibt sie gespeichert); den Modus wechselt der Helfer.
+    this.network = { ...network, power: power ?? network.power, switching: switches, error: null };
+    if (switches) {
+      this.switchTo = mode;
+      if (this.realWait) {
+        setTimeout(() => this.finishSwitch(), SWITCH_MS);
+      }
+    }
+    return json(202, { ...this.network });
+  }
+
   /** Beantwortet einen Aufruf. `request.path` ist der Pfad unterhalb der Basis, z. B. "/v1/health". */
   async handle(request: FakeRequestData): Promise<FakeResponseData> {
     this.requests.push(request);
@@ -648,7 +798,7 @@ export class FakePrintService {
       this.writeStatuses();
       const health: ServiceHealth = {
         app: "stowly-print",
-        version: this.templateSchemas === null ? "0.4.0" : FAKE_PRINT_VERSION,
+        version: this.version,
         protocol: 1,
         boot_id: this.bootId,
         uptime_s: Math.max(0, (this.now().getTime() - this.startedAt) / 1_000),
@@ -657,8 +807,19 @@ export class FakePrintService {
         host: this.host,
         printers: this.printers(query.get("media")),
       };
-      // Ein Druckdienst vor 0.5.0 kennt die Angabe nicht.
-      return json(200, this.templateSchemas === null ? health : { ...health, template_schemas: [...this.templateSchemas] });
+      if (this.templateSchemas !== null) {
+        // Ein Druckdienst vor 0.5.0 kennt die Angabe nicht.
+        health.template_schemas = [...this.templateSchemas];
+      }
+      if (!this.backend && !olderThan(this.version, 0, 8)) {
+        // Seit 0.8.0, nur am Pi. Ein älterer Druckdienst kennt die Felder nicht.
+        health.certificate = this.certificate === null ? null : { ...this.certificate };
+        health.network = this.network === null ? null : { ...this.network };
+      }
+      return json(200, health);
+    }
+    if (method === "POST" && path === "/v1/network") {
+      return this.switchNetwork(request, body);
     }
     if (method === "GET" && path === "/v1/printers") {
       return json(200, { printers: this.printers() });

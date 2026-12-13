@@ -19,8 +19,8 @@
 # Konfiguration samt Token stehen. Bei einem Fehler bricht es ab.
 #
 # Es braucht Internet für fehlende Pakete (Debian/Raspberry Pi) und die Brother-Bibliothek von PyPI,
-# außer mit --offline. Den Access Point richtet erst access-point.sh ein: erst installieren, dann
-# umschalten.
+# außer mit --offline. Das eigene WLAN richtet erst access-point.sh ein: erst installieren, dann
+# umschalten (seit 0.8.0 aus der App oder mit network.sh, ohne Neustart).
 set -euo pipefail
 # Python läuft überall mit -P: Der Arbeitsordner (etwa das Home des Benutzers) kommt so nicht in
 # sys.path, und keine Datei dort ersetzt ein Modul wie json oder ssl. (python3 --version braucht es nicht.)
@@ -34,7 +34,14 @@ SERVICE_USER=stowly-print
 UNIT=/etc/systemd/system/stowly-print.service
 UDEV_RULE=/etc/udev/rules.d/99-stowly-brother.rules
 JOURNALD_CONF=/etc/systemd/journald.conf.d/stowly.conf
-AP_MARKER=/etc/dnsmasq.d/stowly-ap.conf
+# Das eigene WLAN aus 0.7.x: Solange es diese Datei gibt, startet es beim Start von selbst (access-point.sh
+# --migrate übernimmt es ins neue Schema).
+OLD_AP_MARKER=/etc/dnsmasq.d/stowly-ap.conf
+# Seit 0.8.0: der WLAN-Helfer (pi/network.sh) und seine Units. hostapd und dnsmasq starten nur durch ihn.
+NETWORK_UNITS=(
+  stowly-network.service stowly-network-request.path stowly-network-request.service
+  stowly-hostapd.service stowly-dnsmasq.service
+)
 # So lange wartet apt auf eine Sperre: Gleich nach dem ersten Start lädt apt-daily im Hintergrund.
 APT_LOCK_TIMEOUT=300
 
@@ -43,12 +50,13 @@ APT_LOCK_TIMEOUT=300
 # archive.raspberrypi.com. python3-setuptools (78.1.1) baut Druckdienst und packbits
 # (--no-build-isolation), ohne dass pip etwas ungeprüft lädt. overlayroot braucht erst
 # overlay.sh, ganz am Ende, wenn es im WLAN des Pi kein Internet mehr gibt; raspi-config holte es
-# sonst aus dem Netz.
+# sonst aus dem Netz. iw (seit 0.8.0: Reichweite und Prüfung des eigenen WLANs) gehört zum Image von
+# Raspberry Pi OS; in der Liste steht es für schlanke Images ohne.
 PACKAGES=(
   python3-pil python3-usb python3-segno python3-starlette python3-uvicorn
   python3-venv python3-setuptools
   fonts-dejavu-core libusb-1.0-0 openssl qrencode
-  hostapd dnsmasq overlayroot
+  hostapd dnsmasq iw overlayroot
 )
 
 ORIGINS=()
@@ -172,16 +180,18 @@ note "$(python3 --version)"
 
 # ---------------------------------------------------------------- Bei Stowly melden
 if [ -n "$PAIR_SERVER" ]; then
-  if [ -f "$AP_MARKER" ]; then
-    step "Hinweis: Der Pi ist als Access Point eingerichtet"
-    note "Als Access Point erreicht er den Stowly-Server meist nicht. Dann zuerst den Access Point"
-    note "entfernen (sudo bash access-point.sh --remove), neu starten und den Befehl aus der App wiederholen."
+  if systemctl is-active --quiet stowly-hostapd.service 2>/dev/null \
+    || systemctl is-active --quiet hostapd.service 2>/dev/null; then
+    step "Hinweis: Der Pi ist gerade in seinem eigenen WLAN"
+    note "Von dort erreicht er den Stowly-Server meist nicht. Dann zuerst in Stowly aufs Heim-WLAN umschalten"
+    note "(Drucker → „WLAN des Pi …\") oder per SSH: sudo bash $PREFIX/pi/network.sh home"
+    note "und danach den Befehl aus der App wiederholen. Das eigene WLAN bleibt eingerichtet."
   fi
   step "Bei Stowly melden ($PAIR_SERVER)"
   # Noch mit dem python3 des Systems und dem Druckdienst aus diesem Ordner: Installiert ist noch nichts.
   PYTHONPATH="$REPO_DIR/print" PYTHONDONTWRITEBYTECODE=1 \
     python3 -P -m stowly_print pair --start --server "$PAIR_SERVER" --code "$PAIR_CODE" \
-    || fail "Stowly nimmt den Code nicht an (Meldung oben)."
+    || fail "Koppeln abgebrochen (Meldung oben)."
 fi
 
 # ---------------------------------------------------------------- Pakete
@@ -209,13 +219,15 @@ else
   apt-get -o DPkg::Lock::Timeout="$APT_LOCK_TIMEOUT" install -y --no-install-recommends "${missing[@]}"
 fi
 
-if [ -f "$AP_MARKER" ]; then
-  step "Access Point ist eingerichtet: hostapd und dnsmasq bleiben, wie sie sind"
+if [ -f "$OLD_AP_MARKER" ]; then
+  # Das eigene WLAN aus 0.7.x läuft womöglich gerade; es bleibt bis zum nächsten Neustart (siehe unten).
+  step "Eigenes WLAN aus 0.7.x: hostapd und dnsmasq laufen weiter bis zum Neustart"
 else
   # Debian maskiert hostapd beim Installieren, solange es keine Konfiguration gibt; dnsmasq
   # startet dagegen gleich, mit der Vorgabe von Debian als DNS-Weiterleitung. Je für sich, damit
-  # das eine das andere nicht aufhält.
-  step "hostapd und dnsmasq ruhen, bis access-point.sh sie einrichtet"
+  # das eine das andere nicht aufhält. Seit 0.8.0 bleiben beide Dienste von Debian immer aus: Das eigene
+  # WLAN startet der WLAN-Helfer mit eigenen Units (stowly-hostapd, stowly-dnsmasq).
+  step "hostapd und dnsmasq von Debian ruhen; das eigene WLAN startet nur der WLAN-Helfer"
   systemctl disable --now hostapd.service 2>/dev/null || true
   systemctl disable --now dnsmasq.service 2>/dev/null || true
 fi
@@ -301,7 +313,7 @@ udevadm control --reload-rules
 udevadm trigger --subsystem-match=usb --action=add || true
 
 # ---------------------------------------------------------------- Skripte für später
-step "Skripte und Anleitung nach $PREFIX/pi (access-point.sh, overlay.sh, make-cert.sh)"
+step "Skripte und Anleitung nach $PREFIX/pi (access-point.sh, network.sh, overlay.sh, make-cert.sh)"
 install -d -m 755 "$PREFIX/pi"
 for file in "$SCRIPT_DIR"/*.sh; do
   install -m 755 "$file" "$PREFIX/pi/$(basename "$file")"
@@ -414,6 +426,22 @@ install -m 644 "$SCRIPT_DIR/stowly-print.service" "$UNIT"
 install -m 644 "$SCRIPT_DIR/README.md" "$PREFIX/README.md"
 systemctl daemon-reload
 
+# ---------------------------------------------------------------- WLAN-Helfer
+step "WLAN-Helfer: Heim-WLAN oder eigenes WLAN, umschaltbar aus Stowly (network.sh)"
+for unit in "${NETWORK_UNITS[@]}"; do
+  install -m 644 "$SCRIPT_DIR/$unit" "/etc/systemd/system/$unit"
+done
+systemctl daemon-reload
+# Ein eigenes WLAN aus 0.7.x kommt ins neue Schema; sein Modus bleibt (ab dem nächsten Neustart).
+bash "$PREFIX/pi/access-point.sh" --migrate --yes \
+  || note "Hinweis: Das eigene WLAN aus 0.7.x bleibt, wie es ist (Meldung oben); umschalten geht dann nicht."
+# Den gespeicherten Modus stellt stowly-network beim Start ein. Jetzt startet es nicht: Das WLAN bleibt, wie
+# es ist, auch eines aus 0.7.x bis zum Neustart.
+systemctl enable stowly-network.service
+systemctl enable --now stowly-network-request.path
+bash "$PREFIX/pi/network.sh" refresh >/dev/null || note "Hinweis: Der WLAN-Helfer meldet einen Fehler (Meldung oben)."
+note "$(bash "$PREFIX/pi/network.sh" status --short 2>/dev/null || echo "WLAN: unbekannt")"
+
 # ---------------------------------------------------------------- Koppeln
 if [ -n "$PAIR_SERVER" ]; then
   step "Mit Stowly koppeln (Schlüssel und Zertifikat, Token, Drucker in Stowly)"
@@ -472,8 +500,8 @@ if [ -n "$PAIR_SERVER" ]; then
   step "Fertig: Der Pi ist mit Stowly gekoppelt"
   note "Der Drucker steht in Stowly unter Einstellungen → Drucker; die App zeigt die Kopplung als fertig."
   note "Neu koppeln (neue IP-Adresse, Zertifikat läuft ab): denselben Befehl mit einem neuen Code aus der App."
-  note "Später, wenn alles läuft (README): eigener Access Point mit sudo bash $PREFIX/pi/access-point.sh,"
-  note "zuletzt der Schreibschutz mit sudo bash $PREFIX/pi/overlay.sh on."
+  note "Später, wenn alles läuft (README): eigenes WLAN einrichten mit sudo bash $PREFIX/pi/access-point.sh"
+  note "(umschalten dann in Stowly), zuletzt der Schreibschutz mit sudo bash $PREFIX/pi/overlay.sh on."
   exit 0
 fi
 step "Fertig"
@@ -486,5 +514,6 @@ fi
 note "Nächste Schritte (README):"
 note "  1. Drucker anschließen (Editor-Lite-Modus aus) und Probe wiederholen:"
 note "     curl -s http://127.0.0.1:8080/v1/health"
-note "  2. Access Point einrichten: sudo bash pi/access-point.sh --ssid ... (danach kein Internet mehr)"
+note "  2. Eigenes WLAN einrichten: sudo bash pi/access-point.sh --ssid ... (umschalten dann in Stowly oder mit"
+note "     network.sh; im eigenen WLAN hat der Pi kein Internet)"
 note "  3. Zuletzt die SD-Karte schreibschützen: sudo bash pi/overlay.sh on"

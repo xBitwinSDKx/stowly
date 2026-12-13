@@ -12,6 +12,12 @@ es nicht, kommt 422 mit einem Satz in ``message`` und der Stelle in ``details.er
 Die Vorschau rendert im Threadpool, höchstens ``LABEL_PREVIEWS_AT_ONCE`` zugleich, und nimmt Daten nur so
 lang, wie die App sie schickt (``labels.DATA_LIMITS``; sonst 422 an ``["body", "data", schlüssel]``):
 Rendern kostet Rechenzeit, und der Server läuft auf einem NAS.
+
+Seit 0.8.0 nehmen beide auch gedrehte Etiketten (``turned``, Vorlage in Format 3), den QR-Code über den
+Feldern (``qr.side`` = stacked mit ``qr.split``), die Schrift in mm (``fields[].size_mm``) und den QR-Code in
+Punkten je Modul (``qr.module_px``; passt er nicht, steht die Stelle ``qr.module_px`` im Fehler). Die
+Vorschau zeigt auch Format 3 in Leserichtung. Die Beschreibungen der Endpunkte bleiben, wie sie sind: Sie
+stehen in ``docs/openapi.json``.
 """
 
 import sqlite3

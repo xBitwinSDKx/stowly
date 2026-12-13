@@ -14,15 +14,18 @@ docs/integrationen.md, 13).
   Uhr zurück, gilt der gespeicherte Tag mit seiner Zahl weiter (``counted``): Ein Rücksprung schenkt keine
   Anfragen.
 * **Gelesen** wird bei Gebrauch: Eine Änderung wirkt ohne Neustart.
+* **Ausgeschaltet** (seit 0.8.0, ``features``): Ist ``ai_enabled`` oder ``cook_enabled`` aus, gilt die KI als
+  nicht eingerichtet (``Effective.off``), und ``not_configured`` nennt ``details.reason: disabled``. Der
+  Schlüssel bleibt gespeichert; ``key_set`` und ``key_set_at`` bleiben, wie sie sind.
 """
 
 import logging
 import sqlite3
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any
 
-from stowly import db, serverconfig
+from stowly import db, features, serverconfig
 from stowly.config import Settings, anthropic_key_problem
 from stowly.contract import timeutil
 from stowly.contract.api import (
@@ -54,6 +57,11 @@ KEY_MISSING = (
 )
 KEY_NOT_WRITTEN = "Der API-Schlüssel ließ sich nicht speichern (Einzelheiten im Log des Servers)."
 INVALID = "Die Anfrage entspricht nicht dem Vertrag."
+# Seit 0.8.0: in den Einstellungen ausgeschaltet. Die Sätze nennen den Weg zum Schalter und lesen sich auch
+# unter dem Titel „API-Schlüssel fehlt“, den eine App aus 0.7.x darüber setzt.
+AI_OFF = "Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet"
+COOK_OFF = "„Was koche ich?“ ist in den Einstellungen unter „Funktionen“ ausgeschaltet"
+KEY_KEPT = "; der API-Schlüssel bleibt gespeichert."
 
 
 def _timestamp(value: Any) -> str | None:
@@ -74,11 +82,13 @@ class Effective:
     model_source: ConfigSource
     problem: str | None  # warum es keinen Schlüssel gibt, obwohl einer eingetragen war
     lost: bool  # eingetragen (Merker), aber die Datei fehlt
+    # Seit 0.8.0: der Satz, wenn die KI in den Einstellungen aus ist (``switched_off``); None = an.
+    off: str | None = None
 
     @property
     def configured(self) -> bool:
-        """Es gibt einen wirksamen Schlüssel: KI-Vorschläge sind möglich."""
-        return self.key is not None
+        """Es gibt einen wirksamen Schlüssel, und die KI ist an: KI-Vorschläge sind möglich."""
+        return self.key is not None and self.off is None
 
 
 def _store(settings: Settings, store: SecretStore | None) -> SecretStore:
@@ -106,9 +116,24 @@ def app_model(con: sqlite3.Connection) -> AiModel | None:
     return None
 
 
+def switched_off(con: sqlite3.Connection, *, key_set: bool) -> str | None:
+    """Der Satz, wenn die KI in den Einstellungen aus ist (seit 0.8.0); ``None``, wenn sie an ist. Ist
+    „Was koche ich?“ aus, nennt er das, denn die Vorschläge hängen daran."""
+    if features.ai_enabled(con):
+        return None
+    sentence = AI_OFF if features.enabled(con, features.COOK) else COOK_OFF
+    return sentence + (KEY_KEPT if key_set else ".")
+
+
 def effective(settings: Settings, con: sqlite3.Connection, store: SecretStore | None = None) -> Effective:
-    """Die wirksame Einrichtung: Schlüssel aus der App, Modell aus der App oder die Vorgabe. Liest Datenbank
-    und Speicher, also in einem Thread aufrufen."""
+    """Die wirksame Einrichtung: Schlüssel aus der App, Modell aus der App oder die Vorgabe, dazu (seit 0.8.0)
+    der Schalter. Liest Datenbank und Speicher, also in einem Thread aufrufen."""
+    found = _effective(settings, con, store)
+    off = switched_off(con, key_set=found.key is not None)
+    return found if off is None else replace(found, off=off)
+
+
+def _effective(settings: Settings, con: sqlite3.Connection, store: SecretStore | None) -> Effective:
     store = _store(settings, store)
     model = app_model(con)
     chosen = {
@@ -133,7 +158,10 @@ def effective(settings: Settings, con: sqlite3.Connection, store: SecretStore | 
 
 
 def not_configured(current: Effective) -> ApiError:
-    """503 ``not_configured`` ohne wirksamen Schlüssel; ``details.reason``: ``missing`` oder ``lost``."""
+    """503 ``not_configured`` ohne wirksamen Schlüssel; ``details.reason``: ``missing`` oder ``lost``. Ist die
+    KI ausgeschaltet, geht das vor: ``disabled`` (seit 0.8.0)."""
+    if current.off is not None:
+        return ApiError(503, ErrorCode.NOT_CONFIGURED, current.off, {"reason": "disabled"})
     return ApiError(
         503,
         ErrorCode.NOT_CONFIGURED,
@@ -142,8 +170,16 @@ def not_configured(current: Effective) -> ApiError:
     )
 
 
+def refuse_when_off(current: Effective) -> None:
+    """Vor allem anderen (seit 0.8.0): Ist die KI ausgeschaltet, 503 mit ``details.reason: disabled``. So geht
+    nichts an Anthropic, auch nicht von einer älteren App, die den Schalter nicht kennt."""
+    if current.off is not None:
+        raise not_configured(current)
+
+
 def view(current: Effective, used_today: int) -> dict[str, Any]:
-    """``AiConfig``: die wirksame Einrichtung mit Quelle und Tageszähler. Nie der Schlüssel."""
+    """``AiConfig``: die wirksame Einrichtung mit Quelle und Tageszähler. Nie der Schlüssel. Ausgeschaltet:
+    ``configured`` false und der Satz dazu als ``problem``; ``key_set`` und ``key_set_at`` bleiben."""
     return {
         "source": current.source,
         "key_set": current.key is not None,
@@ -151,7 +187,7 @@ def view(current: Effective, used_today: int) -> dict[str, Any]:
         "model": current.model,
         "model_source": current.model_source,
         "configured": current.configured,
-        "problem": current.problem,
+        "problem": current.off if current.off is not None else current.problem,
         "used_today": used_today,
         "daily_limit": AI_DAILY_MAX,
     }

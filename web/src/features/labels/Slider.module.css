@@ -1,0 +1,34 @@
+/* Regler (seit 0.8.0): Beschriftung und Wert über der Leiste, Minus und Plus links und rechts davon. */
+.slider {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 12rem;
+}
+
+.label {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+/* Der Wert steht fest an seinem Platz: Ziffern gleich breit, damit die Beschriftung beim Ziehen nicht springt. */
+.value {
+  color: var(--color-text);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.range {
+  flex: 1;
+  min-width: 6rem;
+  margin: 0;
+  accent-color: var(--color-accent);
+}

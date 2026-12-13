@@ -4,13 +4,15 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { PRINT_JOB_ERROR_CODES, PRINTER_ERROR_CODES, type HostHealth, type PrinterProblem, type PrinterStatus, type PrintJob } from "@/contract";
+import { PRINT_JOB_ERROR_CODES, PRINTER_ERROR_CODES, type HostHealth, type PrinterProblem, type PrinterStatus, type PrintJob, type ServiceNetwork } from "@/contract";
 import { createSampleData, DEVICE_IDS, PRINTER_IDS, sampleUuid, ZONE_IDS } from "@/mock";
 import { troubledPrinterStatus } from "@/mock/sample";
 
 import { isOpenJob, viewJob, type PrintData } from "./jobs";
 import { labelStatusText, labelStatusTone } from "./LabelStatus";
 import {
+  certificateExpiry,
+  certificateText,
   describeHealth,
   describeRemoval,
   flushSummary,
@@ -19,6 +21,11 @@ import {
   JOB_STATES,
   jobErrorText,
   joinNames,
+  networkAfterText,
+  networkConflictText,
+  networkFacts,
+  networkName,
+  networkResultText,
   printerDuties,
   printerErrorText,
   printerForPackage,
@@ -167,7 +174,20 @@ describe("Sätze", () => {
   });
 
   it("hat zu jedem Grund, aus dem ein Druckdienst nicht benutzbar ist, einen Satz mit dem nächsten Schritt", () => {
-    const problems: DeliveryProblem[] = ["offline", "unavailable", "unreachable", "permission", "blocked", "not_verified", "unknown_printer", "insecure_context", "no_printer"];
+    const problems: DeliveryProblem[] = [
+      "offline",
+      "unavailable",
+      "unreachable",
+      "certificate",
+      "mixed_content",
+      "permission",
+      "blocked",
+      "not_verified",
+      "unknown_printer",
+      "insecure_context",
+      "outdated",
+      "no_printer",
+    ];
     const titles = new Set<string>();
     for (const problem of problems) {
       const text = problemText(problem, cellar, "https://stowly.home");
@@ -177,7 +197,8 @@ describe("Sätze", () => {
     }
     expect(titles.size).toBe(problems.length);
     expect(problemText("unreachable", cellar, "https://stowly.home").advice).toContain("WLAN des Pi");
-    expect(problemText("unreachable", cellar, "https://stowly.home").advice).toContain("Zertifikat");
+    // Seit 0.8.0: Vertrauen muss das Gerät der CA, nicht „dem Zertifikat des Pi".
+    expect(problemText("unreachable", cellar, "https://stowly.home").advice).toContain("der CA von Stowly vertrauen");
     expect(problemText("permission", cellar, "https://stowly.home").advice).toContain("lokalen Netzwerk");
     // Der Ursprung dieser App gehört in die Konfiguration des Pi.
     expect(problemText("blocked", cellar, "https://stowly.home").advice).toContain("https://stowly.home");
@@ -189,10 +210,71 @@ describe("Sätze", () => {
     expect(problemText("ganz_neu" as PrinterProblem, cellar, "https://stowly.home", "Der Dienst ist überlastet.").title).toBe("Der Dienst ist überlastet.");
   });
 
+  it("nennt seit 0.8.0 bei Zertifikat und gemischten Inhalten, was hilft, und bei einem eigenen Zertifikat dessen CA", () => {
+    const certificate = problemText("certificate", cellar, "https://stowly.home");
+    expect(certificate.title).toBe("Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.");
+    expect(certificate.advice).toContain("der CA von Stowly vertrauen");
+    const own = { origin: "own", issuer: "Heim-CA", not_after: "2027-06-30T00:00:00Z" } as const;
+    expect(problemText("certificate", cellar, "https://stowly.home", null, { certificate: own }).advice).toBe(
+      "Dieses Gerät muss der CA, die das Zertifikat des Pi ausgestellt hat (Heim-CA), vertrauen: ihr Zertifikat auf diesem Gerät installieren und ihm vertrauen. Dann noch einmal prüfen.",
+    );
+    expect(problemText("unreachable", cellar, "https://stowly.home", null, { certificate: own }).advice).toContain("der CA, die das Zertifikat des Pi ausgestellt hat (Heim-CA), vertrauen.");
+    const mixed = problemText("mixed_content", cellar, "https://stowly.home");
+    expect(mixed.title).toBe("Der Browser sperrt die http-Adresse des Pi.");
+    expect(mixed.advice).toContain("https-Adresse des Pi");
+    // „zu alt" nennt ab Format 3, was fehlt; Format 2 bleibt.
+    expect(problemText("outdated", cellar, "https://stowly.home", null, { schema: 3 }).title).toBe("Der Druckdienst kann noch keine gedrehten Etiketten.");
+    expect(problemText("outdated", cellar, "https://stowly.home", null, { schema: 2 }).title).toBe("Der Druckdienst ist zu alt für das Papier des Haushalts.");
+    expect(problemText("outdated", cellar, "https://stowly.home").title).toBe("Der Druckdienst ist zu alt für das Papier des Haushalts.");
+  });
+
   it("bietet den Notweg nur an, wo er hilft", () => {
-    expect((["unreachable", "permission", "insecure_context"] as const).every(handoffHelps)).toBe(true);
+    expect((["unreachable", "permission", "insecure_context", "certificate", "mixed_content"] as const).every(handoffHelps)).toBe(true);
     expect((["offline", "unavailable", "blocked", "not_verified", "unknown_printer", "no_printer"] as const).some(handoffHelps)).toBe(false);
     expect(handoffHelps(null)).toBe(false);
+  });
+
+  it("nennt das Zertifikat des Pi und den Ablauf, nach dem sich die Warnung richtet (seit 0.8.0)", () => {
+    expect(certificateText({ origin: "stowly", issuer: "Stowly CA 3F2A1C", not_after: "2029-03-13T12:00:00Z" })).toBe("Zertifikat von Stowly bis 13.03.2029");
+    expect(certificateText({ origin: "own", issuer: "Heim-CA", not_after: "2027-06-30T12:00:00Z" })).toBe("eigenes Zertifikat (Aussteller Heim-CA) bis 30.06.2027");
+    expect(certificateText({ origin: "own", issuer: null, not_after: null })).toBe("eigenes Zertifikat");
+    expect(certificateText({ origin: "stowly", issuer: null, not_after: "kein Datum" })).toBe("Zertifikat von Stowly");
+    // Was der Pi meldet, geht vor; ohne Meldung gilt die Kopplung; HTTPS aus heißt: nichts läuft ab.
+    const own = { origin: "own", issuer: "Heim-CA", not_after: "2027-06-30T12:00:00Z" } as const;
+    expect(certificateExpiry(own, "2028-01-01T00:00:00Z")).toBe("2027-06-30T12:00:00Z");
+    expect(certificateExpiry(undefined, "2028-01-01T00:00:00Z")).toBe("2028-01-01T00:00:00Z");
+    expect(certificateExpiry(undefined, undefined)).toBeNull();
+    expect(certificateExpiry(null, "2028-01-01T00:00:00Z")).toBeNull();
+    expect(certificateExpiry({ ...own, not_after: null }, "2028-01-01T00:00:00Z")).toBeNull();
+  });
+
+  it("nennt das WLAN des Pi, was nach dem Umschalten gilt, und jede Antwort des Pi (seit 0.8.0)", () => {
+    const home: ServiceNetwork = { mode: "home", address: "192.168.1.20", own_ssid: "Stowly-Keller", power: "normal", switching: false, persistent: true, error: null };
+    expect(networkName("home", "Stowly-Keller")).toBe("Heim-WLAN");
+    expect(networkName("own", "Stowly-Keller")).toBe("eigenes WLAN „Stowly-Keller“");
+    expect(networkFacts(home)).toEqual([{ key: "network", label: "WLAN", value: "Heim-WLAN", tone: "neutral" }]);
+    const own: ServiceNetwork = { ...home, mode: "own", power: "medium", persistent: false, switching: true, error: "Das Heim-WLAN war nach zwei Minuten nicht verbunden." };
+    expect(networkFacts(own).map((fact) => `${fact.label}: ${fact.value}`)).toEqual([
+      "WLAN: eigenes WLAN „Stowly-Keller“, gilt bis zum Ausschalten",
+      "Reichweite: mittel",
+      "Wechsel: läuft gerade",
+      "Letzter Wechsel: Das Heim-WLAN war nach zwei Minuten nicht verbunden.",
+    ]);
+    expect(networkAfterText("own", "Stowly-Keller")).toMatch(/^Danach erreichst du den Pi nur im WLAN „Stowly-Keller“\. Das Passwort steht auf dem QR-Code vom Einrichten\./);
+    expect(networkAfterText("home", "Stowly-Keller")).toMatch(/^Danach ist der Pi wieder im Heim-WLAN/);
+    expect(networkResultText("unchanged", home, "home")).toBe("Es war nichts zu tun: Der Pi ist schon so eingestellt.");
+    expect(networkResultText("accepted", { ...home, switching: true }, "own")).toMatch(/^Der Pi wechselt jetzt ins WLAN „Stowly-Keller“\. Gleich erreicht ihn dieses Gerät hier nicht mehr; das ist so gewollt\./);
+    expect(networkResultText("accepted", { ...home, mode: "own", switching: true }, "home")).toMatch(/^Der Pi wechselt jetzt ins Heim-WLAN\./);
+    expect(networkResultText("accepted", { ...home, mode: "own", power: "low" }, "own")).toBe("Der Pi stellt die Reichweite auf „gering“.");
+    // Ohne Namen des eigenen WLANs bleibt der Satz lesbar.
+    expect(networkAfterText("own", null)).toMatch(/^Danach erreichst du den Pi nur in seinem eigenen WLAN\./);
+    expect(networkResultText("accepted", { ...home, own_ssid: null, switching: true }, "own")).toMatch(
+      /^Der Pi wechselt jetzt in sein eigenes WLAN\. .* Zum Drucken dieses Gerät in das eigene WLAN des Pi bringen, dann „Verbindung prüfen“\.$/,
+    );
+    expect(networkConflictText("not_set_up", "x")).toMatch(/^Das eigene WLAN ist auf dem Pi nicht eingerichtet\./);
+    expect(networkConflictText("switching", "x")).toBe("Der Pi wechselt gerade schon das WLAN. Kurz warten, dann „Verbindung prüfen“.");
+    expect(networkConflictText("unavailable", "NetworkManager antwortet nicht.")).toBe("Der Pi kann gerade nicht umschalten: NetworkManager antwortet nicht.");
+    expect(networkConflictText("unavailable", "")).toBe("Der Pi kann gerade nicht umschalten.");
   });
 
   it("fasst einen Zustellversuch zusammen", () => {

@@ -22,6 +22,10 @@
 set -euo pipefail
 
 CONFIG=/etc/stowly-print/stowly-print.toml
+# Seit 0.8.0: das eingerichtete eigene WLAN und der WLAN-Helfer (access-point.sh, network.sh).
+AP_SETUP=/etc/stowly-print/access-point.conf
+OLD_AP_MARKER=/etc/dnsmasq.d/stowly-ap.conf
+NETWORK=/opt/stowly-print/pi/network.sh
 
 step() { printf '\n==> %s\n' "$*"; }
 note() { printf '    %s\n' "$*"; }
@@ -40,6 +44,11 @@ status() {
   if is_on get_bootro_now; then note "Boot-Partition jetzt: nur lesbar (ro)"; else note "Boot-Partition jetzt: beschreibbar (rw)"; fi
   if is_on get_bootro_conf; then note "Boot-Partition nach dem Neustart: nur lesbar (ro)"; else note "Boot-Partition nach dem Neustart: beschreibbar (rw)"; fi
   note "Wurzelverzeichnis: $(findmnt -no FSTYPE,OPTIONS / 2>/dev/null || echo unbekannt)"
+  # Seit 0.8.0: Ein Wechsel des WLANs aus der App gilt auch mit Schreibschutz über den Neustart hinaus;
+  # der WLAN-Helfer schreibt dafür kurz an ihm vorbei. Ging das nicht, sagt es diese Zeile.
+  if [ -f "$NETWORK" ]; then
+    note "$(bash "$NETWORK" status --short 2>/dev/null || echo "WLAN: unbekannt")"
+  fi
 }
 
 [ $# -eq 1 ] || fail "Aufruf: sudo bash $0 status|on|off"
@@ -53,12 +62,12 @@ case "$1" in
     ;;
   on)
     step "Vorher prüfen: Steht die Konfiguration?"
-    [ -f "$CONFIG" ] || fail "$CONFIG fehlt. Erst install.sh, dann den Access Point, zuletzt das Overlay."
+    [ -f "$CONFIG" ] || fail "$CONFIG fehlt. Erst install.sh, dann das eigene WLAN, zuletzt das Overlay."
     systemctl is-enabled --quiet stowly-print.service || fail "Der Dienst stowly-print ist nicht eingeschaltet (install.sh)."
     dpkg-query -W -f='${Status}' overlayroot 2>/dev/null | grep -q "install ok installed" \
       || fail "Das Paket overlayroot fehlt. Es kommt mit install.sh (braucht Internet; README, „Aktualisieren trotz Schreibschutz\", Schritt 5)."
-    if [ ! -f /etc/dnsmasq.d/stowly-ap.conf ]; then
-      note "Hinweis: Der Access Point ist nicht eingerichtet (access-point.sh). Trotzdem weiter?"
+    if [ ! -f "$AP_SETUP" ] && [ ! -f "$OLD_AP_MARKER" ]; then
+      note "Hinweis: Das eigene WLAN ist nicht eingerichtet (access-point.sh). Trotzdem weiter?"
       read -r -p "    [j/N] " answer || answer=""
       case "$answer" in j | J | ja | y | Y) ;; *) fail "Abgebrochen, nichts geändert." ;; esac
     fi

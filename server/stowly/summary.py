@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from stowly import localtime, records, texts
+from stowly import features, localtime, records, texts
 from stowly.contract.api import HA_SUMMARY_ENTRY_MAX, HA_SUMMARY_LIST_MAX, HA_SUMMARY_MESSAGE_MAX
 from stowly.contract.mhd import days_until, expiry_state, fifo_key, warn_days_for
 from stowly.contract.timeutil import format_timestamp
@@ -185,10 +185,17 @@ def build(con: sqlite3.Connection, tz: Any, now: datetime) -> dict[str, Any]:
     soon = [package for package in packages if package.state == "soon"]
     expired = [package for package in packages if package.state == "expired"]
     due_today = [package for package in soon if package.best_before == today]
-    shopping = int(
-        con.execute(
-            "SELECT COUNT(*) FROM shopping_items WHERE done_at IS NULL AND deleted_at IS NULL"
-        ).fetchone()[0]
+    # Seit 0.8.0: Ruht die Einkaufsliste (features.SHOPPING), meldet der Sensor sie leer; der Server führt sie
+    # still weiter.
+    listed = features.shopping_enabled(con)
+    shopping = (
+        int(
+            con.execute(
+                "SELECT COUNT(*) FROM shopping_items WHERE done_at IS NULL AND deleted_at IS NULL"
+            ).fetchone()[0]
+        )
+        if listed
+        else 0
     )
 
     coming = [
@@ -218,7 +225,7 @@ def build(con: sqlite3.Connection, tz: Any, now: datetime) -> dict[str, Any]:
         "shopping": shopping,
         "soon_list": _stage_list(soon),
         "expired_list": _stage_list(expired),
-        "shopping_list": _shopping(con, first_barcodes(con)),
+        "shopping_list": _shopping(con, first_barcodes(con)) if listed else [],
         "message": message(today=due_today, soon=soon, expired=len(expired), shopping=shopping),
         "updated_at": format_timestamp(now),
     }

@@ -1,0 +1,21 @@
+# Das eigene WLAN des Stowly-Druckers (hostapd, seit 0.8.0; installiert von pi/install.sh). Startet nie von
+# selbst, nur durch pi/network.sh im Modus „eigenes WLAN", mit der Laufzeit-Konfiguration unter
+# /run/stowly-network (verfällt mit dem Neustart). Der Dienst hostapd aus Debian bleibt aus.
+#
+#   journalctl -u stowly-hostapd -b
+
+[Unit]
+Description=Eigenes WLAN des Stowly-Druckers (hostapd)
+ConditionPathExists=/run/stowly-network/hostapd.conf
+# DHCP gehört dazu: stowly-dnsmasq hängt an diesem Dienst (BindsTo) und kommt mit ihm wieder.
+Wants=stowly-dnsmasq.service
+Before=stowly-dnsmasq.service
+
+[Service]
+Type=forking
+PIDFile=/run/stowly-network/hostapd.pid
+ExecStart=/usr/sbin/hostapd -B -P /run/stowly-network/hostapd.pid /run/stowly-network/hostapd.conf
+# Die Reichweite: Der Treiber merkt sie sich nicht über einen Neustart von hostapd hinweg.
+ExecStartPost=-/bin/bash /opt/stowly-print/pi/network.sh txpower
+Restart=on-failure
+RestartSec=2

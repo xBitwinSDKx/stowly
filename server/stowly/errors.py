@@ -40,8 +40,9 @@ _STATUS_MESSAGES: dict[int, str] = {
 
 # Unter diesen Pfaden trägt jede Antwort ``Cache-Control: no-store``, auch jeder Fehler (KI-Vorschläge,
 # docs/plan-0.6.md 2.3): ``app.NoStore`` setzt den Kopf, den 500 setzt der Handler unten selbst, denn den
-# schickt Starlette außerhalb jeder Middleware.
-NO_STORE_PATHS = ("/api/server-config/ai", "/api/cook")
+# schickt Starlette außerhalb jeder Middleware. Seit 0.8.0 auch die Lese-Zugänge und die Lese-Schnittstelle;
+# ``/api/read`` deckt ``/api/read-tokens`` nicht ab (Vergleich bis zum nächsten „/“), darum je ein Eintrag.
+NO_STORE_PATHS = ("/api/server-config/ai", "/api/cook", "/api/read-tokens", "/api/read")
 
 
 def no_store(path: str) -> bool:

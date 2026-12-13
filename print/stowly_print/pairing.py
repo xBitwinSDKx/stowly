@@ -23,6 +23,14 @@ dem python3 des Systems, ``pair`` nach der Installation und ``selftest`` nach de
 5. schreibt erst danach: die alten Dateien als ``.bak``, Schlüssel und Zertifikate, die Konfiguration
    (``config.dump_config``, vorher gegen das Lesen geprüft) und ``pairing.json`` ohne Token.
 
+Seit 0.8.0 (docs/plan-0.8.md, Teil 1) ersetzt neu koppeln nie still ein Zertifikat, das nicht von Stowly
+stammt. Zeigt ``[https]`` auf Dateien außerhalb von ``tls/``, bleiben sie (``build_config``). Nutzt es ein
+fremdes in ``tls/``, hält ``pair`` an, bevor es den Code einlöst (``foreign_certificate``). Der Befehl ``cert``
+zeigt das geltende Zertifikat, spielt ein eigenes ein (``use_own_certificate``) oder stellt zurück auf das von
+Stowly (``use_stowly_certificate``). Bei eingeschaltetem Schreibschutz ändern ``pair`` und ``cert`` nichts.
+
+    python -m stowly_print cert [--own ZERTIFIKAT SCHLÜSSEL | --stowly]
+
 Nur Standardbibliothek und die Kommandozeile von openssl: Auf einem frischen Pi läuft ``pair --start``,
 bevor irgendein Paket installiert ist. Der Server liest Codes mit ``normalise_code`` von hier.
 """
@@ -40,6 +48,7 @@ import secrets
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import tempfile
 import threading
@@ -48,13 +57,27 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from stowly_print import __version__
+from stowly_print.certificate import (
+    WARN_DAYS,
+    CertificateFacts,
+    TlsProblem,
+    check_pair,
+    covers,
+    file_sha256,
+    first_certificate_der,
+    from_last_pairing,
+    hidden_from_service,
+    read_facts,
+    read_purpose,
+    secure_urls,
+)
 from stowly_print.config import (
     DEFAULT_HOST,
     DEFAULT_HTTP_PORT,
@@ -69,6 +92,8 @@ from stowly_print.config import (
 )
 from stowly_print.drivers import PrinterConfig
 from stowly_print.drivers.base import USB_ADDRESS, ConfigError, parse_address
+from stowly_print.health import root_is_overlay
+from stowly_print.model import ServiceError
 
 # --- Orte auf dem Pi (pi/install.sh legt sie an) ------------------------------------------------
 
@@ -78,6 +103,14 @@ TLS_DIR = CONFIG_DIR / "tls"
 STATE = CONFIG_DIR / "pairing.json"
 SYSFS_USB = Path("/sys/bus/usb/devices")
 SERVICE_USER = "stowly-print"
+# Seit 0.8.0: ein eigenes Zertifikat (cert --own). tls/ gehört allein dem Koppeln.
+OWN_DIR = CONFIG_DIR / "eigen"
+# So rufen die Meldungen das installierte Programm auf, wie pi/install.sh den Selbsttest.
+PROGRAM = "/opt/stowly-print/venv/bin/python"
+CERT_COMMAND = f"sudo {PROGRAM} -P -m stowly_print cert"
+OVERLAY_SCRIPT = "/opt/stowly-print/pi/overlay.sh"
+# Exit-Code von pair, wenn es anhält, ohne etwas zu ändern (fremdes Zertifikat, Schreibschutz); 1 ist ein Fehler.
+STOPPED = 3
 
 # --- Kopplungscode (Protokoll 11.8) ---------------------------------------------------------------
 
@@ -235,6 +268,11 @@ CONFIG_HEADER = (
 
 class PairingError(Exception):
     """Das Koppeln geht nicht weiter. Die Nachricht ist deutscher Klartext für die Konsole."""
+
+
+class PairingStopped(PairingError):
+    """``pair`` hält an, bevor es etwas ändert, und der Code bleibt gültig (seit 0.8.0; Exit-Code ``STOPPED``).
+    Die Nachricht sagt für sich allein, was zu tun ist."""
 
 
 # --- Code ----------------------------------------------------------------------------------------
@@ -474,8 +512,8 @@ def check_key_pair(folder: Path, key_pem: bytes, certificate_pem: str) -> None:
     key.write_bytes(key_pem)
     certificate.write_text(certificate_pem, encoding="ascii")
     try:
-        ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(str(certificate), str(key))
-    except (ssl.SSLError, OSError) as exc:
+        check_pair(certificate, key)
+    except TlsProblem as exc:
         raise PairingError(f"Das Zertifikat von Stowly passt nicht zum Schlüssel des Pi ({exc}).") from None
 
 
@@ -710,6 +748,15 @@ class ServiceControl:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             self.run(["systemctl", "start", SERVICE_UNIT], check=False, timeout=60)
 
+    def restart(self) -> bool:
+        """Startet den Dienst neu (``cert``, seit 0.8.0); liefert, ob systemd das tat."""
+        if not hasattr(os, "geteuid") or os.geteuid() != 0:
+            return False
+        try:
+            return self.run(["systemctl", "restart", SERVICE_UNIT], check=False, timeout=60).returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            return False
+
 
 @contextlib.contextmanager
 def signals_as_exit() -> Iterator[None]:
@@ -748,6 +795,7 @@ class Paths:
     tls: Path = TLS_DIR
     state: Path = STATE
     sysfs: Path = SYSFS_USB
+    own: Path = OWN_DIR  # seit 0.8.0: cert --own
 
 
 @dataclass(frozen=True)
@@ -768,16 +816,185 @@ class Outcome:
     notes: list[str] = field(default_factory=list)
     # Das erkannte Modell des gewählten Druckers am USB; None ohne Drucker oder bei unbekannter Produktnummer.
     detected: str | None = None
+    # Seit 0.8.0: das eigene Zertifikat, das [https] weiter nutzt; None = das von Stowly in tls/.
+    own_certificate: Path | None = None
 
 
-def announce(server_text: str, code_text: str, *, post: Post = http_post, hostname: str | None = None) -> str:
+# --- Schutz vor dem Koppeln (seit 0.8.0) ---------------------------------------------------------
+
+# Die Kernel-Befehlszeile mit Schreibschutz von raspi-config: overlayroot=tmpfs auf Trixie (pi/overlay.sh),
+# boot=overlay auf Bookworm.
+OVERLAY_CMDLINE = re.compile(r"(?:^|\s)(?:overlayroot=(?!disabled(?:\s|$))\S+|boot=overlay)(?=\s|$)")
+PROTECTED = (
+    "Der Schreibschutz ist an: Was {what} jetzt schriebe, wäre nach dem nächsten Neustart fort. Geändert ist "
+    "nichts. So geht es:\n"
+    "  sudo bash {overlay} off\n"
+    "  sudo reboot\n"
+    "  danach {again}\n"
+    "  sudo bash {overlay} on\n"
+    "  sudo reboot"
+)
+PAIR_AGAIN = (
+    "den Befehl aus der App noch einmal ausführen (ist der Code abgelaufen, in Stowly einen neuen erzeugen)"
+)
+FOREIGN = (
+    "Koppeln angehalten: [https] nutzt {certificate}, und dieses Zertifikat stammt nicht vom letzten Koppeln "
+    "({about}). Neu koppeln würde es ersetzen. Zertifikate und Konfiguration sind unverändert, und der Code aus "
+    "der App bleibt gültig.\n"
+    "Behalten (der Pi nutzt weiter dieses Zertifikat, das von Stowly liegt nur als Rückweg in tls/):\n"
+    "  {command} --own {certificate} {key}\n"
+    "Ersetzen (das Zertifikat von Stowly gilt, das bisherige bleibt als datierte Kopie in tls/):\n"
+    "  {command} --stowly\n"
+    "Danach denselben Befehl aus der App noch einmal ausführen (ist der Code abgelaufen, mit einem neuen)."
+)
+UPGRADE_NOTE = (
+    "    Hinweis: [https] nutzt {certificate}, und dieses Zertifikat stammt nicht vom letzten Koppeln. Das "
+    "installierte Programm kennt den Befehl cert noch nicht; die Installation läuft deshalb weiter. Danach hält "
+    "das Koppeln an, ohne den Code einzulösen, und sagt, wie es weitergeht."
+)
+HALF_OWN_HINT = (
+    "[https] nannte nur {outside} außerhalb von {tls}; das Koppeln stellt Zertifikat und Schlüssel beide auf "
+    "{tls}, also auf das von Stowly. Ein eigenes Zertifikat gilt nur mit seinem Schlüssel: {command} --own "
+    "ZERTIFIKAT SCHLÜSSEL"
+)
+
+
+def write_protection(root: Path = Path("/")) -> bool:
+    """Läuft der Schreibschutz? Dann wäre alles, was ``pair`` und ``cert`` schreiben, nach dem Neustart fort.
+
+    Erkannt wie in ``health.py`` am Overlay als ``/``. Dazu muss die Kernel-Befehlszeile es verlangen: Ein Overlay
+    als ``/`` hat auch jeder Container, etwa einer, in dem die Tests des Servers laufen.
+    """
+    if not root_is_overlay(root):
+        return False
+    try:
+        cmdline = (root / "proc/cmdline").read_text(encoding="ascii", errors="replace")
+    except OSError:
+        return False
+    return OVERLAY_CMDLINE.search(cmdline) is not None
+
+
+def refuse_when_protected(read_only: Callable[[], bool], *, what: str, again: str) -> None:
+    """``PairingStopped`` mit dem Weg über overlay.sh, wenn der Schreibschutz läuft; vor jedem Schreiben."""
+    if read_only():
+        raise PairingStopped(PROTECTED.format(what=what, again=again, overlay=OVERLAY_SCRIPT))
+
+
+def read_state(path: Path) -> dict[str, Any] | None:
+    """``pairing.json``; ``None``, wenn es sie nicht gibt oder sie kein JSON-Objekt ist.
+
+    Eine ältere ohne die Felder von 0.8.0 (``certificate_sha256``, ``urls``, ``written_sha256``) gilt weiter.
+    """
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return state if isinstance(state, dict) else None
+
+
+def app_urls(state: Mapping[str, Any] | None) -> list[str] | None:
+    """Die Adressen der App aus ``pairing.json`` (seit 0.8.0); ``None``, wenn sie dort nicht stehen."""
+    urls = state.get("urls") if state is not None else None
+    if not isinstance(urls, list) or not all(isinstance(url, str) for url in urls):
+        return None
+    return urls
+
+
+def inside(path: Path, folder: Path) -> bool:
+    """Liegt ``path`` in ``folder``? Verglichen wird der Pfadtext, ohne Verweisen zu folgen."""
+    return Path(os.path.normpath(path)).is_relative_to(Path(os.path.normpath(folder)))
+
+
+@dataclass(frozen=True)
+class ForeignCertificate:
+    """Ein Zertifikat in ``tls/``, das ``[https]`` nutzt, das aber nicht vom letzten Koppeln stammt."""
+
+    certificate: Path
+    key: Path
+    facts: CertificateFacts | None  # None: ließ sich nicht als Zertifikat lesen
+
+
+def foreign_certificate(paths: Paths) -> ForeignCertificate | None:
+    """Ein fremdes Zertifikat, das neu koppeln ersetzen würde; sonst ``None``.
+
+    Fremd ist jede Datei in ``tls/``, die nicht die vom letzten Koppeln ist (``from_last_pairing``). Eine Prüfung
+    der Kette gegen ``tls/ca.crt`` entscheidet nicht: Wer ``ca.crt`` mit ersetzt hat, verlöre sonst sein
+    Zertifikat still. Eine Konfiguration, die sich nicht lesen lässt, nutzt der Dienst ohnehin nicht.
+    """
+    config = _existing_config(paths.config)
+    https = config.https if config is not None else None
+    if https is None or https.certificate is None or https.key is None:
+        return None
+    if not inside(https.certificate, paths.tls) or not https.certificate.is_file():
+        return None
+    if from_last_pairing(https.certificate, read_state(paths.state)):
+        return None
+    try:
+        facts: CertificateFacts | None = read_facts(https.certificate)
+    except TlsProblem:
+        facts = None
+    return ForeignCertificate(certificate=https.certificate, key=https.key, facts=facts)
+
+
+def foreign_message(found: ForeignCertificate) -> str:
+    facts = found.facts
+    issuer = f'Aussteller „{facts.issuer}"' if facts is not None and facts.issuer else "Aussteller unbekannt"
+    until = (
+        f"gültig bis {facts.not_after:%Y-%m-%d}"
+        if facts is not None and facts.not_after is not None
+        else "Ablauf unbekannt"
+    )
+    return FOREIGN.format(
+        certificate=found.certificate, key=found.key, about=f"{issuer}, {until}", command=CERT_COMMAND
+    )
+
+
+def installed_knows_cert(run: Run = subprocess.run) -> bool:
+    """Kennt das installierte Programm den Befehl ``cert`` schon? Bei einem Update von 0.7.x läuft
+    ``pair --start`` noch vor der Installation, und die Meldung nennte einen Befehl, den es noch nicht gibt."""
+    if not Path(PROGRAM).is_file():
+        return False
+    try:
+        result = run(
+            [PROGRAM, "-P", "-m", "stowly_print", "cert", "--help"],
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
+def announce(
+    server_text: str,
+    code_text: str,
+    *,
+    post: Post = http_post,
+    hostname: str | None = None,
+    paths: Paths | None = None,
+    read_only: Callable[[], bool] | None = None,
+    knows_cert: Callable[[], bool] | None = None,
+) -> str:
     """``pair --start``: meldet den Pi gleich nach dem Laden des Pakets (``POST /api/pi/pair/start``).
 
     Die App zeigt dann „Der Pi richtet sich ein …". Liefert den Hostnamen.
+
+    Seit 0.8.0 hält es vorher an (``PairingStopped``), wenn der Schreibschutz läuft oder ``[https]`` ein fremdes
+    Zertifikat in ``tls/`` nutzt; so ändert pi/install.sh nichts, und der Code bleibt gültig. Kennt das
+    installierte Programm ``cert`` noch nicht (``knows_cert``, Update von 0.7.x), geht es mit einem Hinweis
+    weiter, und ``pair`` hält nach der Installation an.
     """
     server = parse_server(server_text)
     code = _code(code_text)
     name = pi_hostname(hostname)
+    paths = paths or Paths()
+    refuse_when_protected(read_only or write_protection, what="das Koppeln", again=PAIR_AGAIN)
+    stranger = foreign_certificate(paths)
+    if stranger is not None:
+        if (knows_cert or installed_knows_cert)():
+            raise PairingStopped(foreign_message(stranger))
+        print(UPGRADE_NOTE.format(certificate=stranger.certificate), flush=True)
     reply = call(
         post, f"{server.url}/api/pi/pair/start", {"code": code, "hostname": name, "version": __version__}
     )
@@ -817,11 +1034,8 @@ def _origin(text: str) -> str:
 
 def _previous_printer(path: Path) -> str | None:
     """Der Drucker einer früheren Kopplung aus ``pairing.json``."""
-    try:
-        state = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    printer_id = state.get("printer_id") if isinstance(state, dict) else None
+    state = read_state(path)
+    printer_id = state.get("printer_id") if state is not None else None
     return printer_id if isinstance(printer_id, str) and re.fullmatch(r"[0-9a-f-]{36}", printer_id) else None
 
 
@@ -844,6 +1058,7 @@ def build_config(
     detected_model: str | None,
     model: str | None,
     address: str | None,
+    notes: list[str] | None = None,
 ) -> ServiceConfig:
     """Die neue Konfiguration: Token, Ursprünge, beide Zugänge und die Drucker.
 
@@ -851,7 +1066,8 @@ def build_config(
     Konfiguration bleiben ``log_level`` und alle Drucker; nur der erste Brother am USB
     (``usb_brother_index``) bekommt das Modell, ein Brother im Netz behält seines. Ohne bisherige
     Konfiguration entsteht ein Brother an ``address`` (Vorgabe ``usb://04f9``), mit dem Modell oder
-    ``DEFAULT_MODEL``.
+    ``DEFAULT_MODEL``. ``[https]`` folgt seit 0.8.0 der Pfad-Regel (``https_listener``); ihren Hinweis
+    hängt es an ``notes``.
     """
     log_level = previous.log_level if previous is not None else None
     if log_level is None and raw is not None and str(raw.get("log_level", "")).lower() in LOG_LEVELS:
@@ -876,17 +1092,36 @@ def build_config(
         token=token,
         origins=tuple(dict.fromkeys(_origin(origin) for origin in origins if origin.strip())),
         http=Listener(host=DEFAULT_HOST, port=DEFAULT_HTTP_PORT),
-        https=Listener(
-            host=DEFAULT_HOST, port=DEFAULT_HTTPS_PORT, certificate=tls / "pi.crt", key=tls / "pi.key"
-        ),
+        https=https_listener(previous, tls, notes),
         printers=tuple(printers),
         log_level=log_level or "info",
     )
 
 
-def config_text(config: ServiceConfig, base: Path) -> str:
+def https_listener(previous: ServiceConfig | None, tls: Path, notes: list[str] | None = None) -> Listener:
+    """``[https]`` nach dem Koppeln (seit 0.8.0).
+
+    Zeigen Zertifikat und Schlüssel der bisherigen Konfiguration beide auf Dateien außerhalb von ``tls/``,
+    bleiben sie; verglichen wird der Pfadtext. Sonst gilt das Zertifikat von Stowly in ``tls/``; steht nur eine
+    der beiden Dateien außerhalb, sagt das ein Hinweis. ``host`` und ``port`` setzt das Koppeln immer.
+    """
+    stowly = Listener(
+        host=DEFAULT_HOST, port=DEFAULT_HTTPS_PORT, certificate=tls / "pi.crt", key=tls / "pi.key"
+    )
+    own = previous.https if previous is not None else None
+    if own is None or own.certificate is None or own.key is None:
+        return stowly
+    outside = [path for path in (own.certificate, own.key) if not inside(path, tls)]
+    if len(outside) == 2:
+        return Listener(host=DEFAULT_HOST, port=DEFAULT_HTTPS_PORT, certificate=own.certificate, key=own.key)
+    if outside and notes is not None:
+        notes.append(HALF_OWN_HINT.format(outside=outside[0], tls=tls, command=CERT_COMMAND))
+    return stowly
+
+
+def config_text(config: ServiceConfig, base: Path, *, header: Sequence[str] = CONFIG_HEADER) -> str:
     """Die Konfiguration als TOML; geprüft, dass das Lesen genau sie wieder ergibt."""
-    text = dump_config(config, header=CONFIG_HEADER)
+    text = dump_config(config, header=header)
     try:
         again = parse_config(tomllib.loads(text), base)
     except (ConfigurationError, tomllib.TOMLDecodeError) as exc:
@@ -926,6 +1161,7 @@ def pair(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     respond: Respond | None = None,
     service: ServiceControl | None = None,
+    read_only: Callable[[], bool] | None = None,
 ) -> Outcome:
     """Koppelt den Pi (``POST /api/pi/pair``) und schreibt danach Schlüssel, Zertifikate und Konfiguration.
 
@@ -938,6 +1174,10 @@ def pair(
     ``addresses`` ersetzt die Erkennung der Adressen (für Tests); sonst die Quelladresse zum Server,
     dann ``ip -j -4 addr``. Während der Anfrage beantwortet ``respond`` die Rückprüfung (Vorgabe:
     ``proof_responder``); der Druckdienst ruht so lange (``service``) und startet danach wieder.
+
+    Seit 0.8.0 hält es vor allem anderen an (``PairingStopped``), wenn der Schreibschutz läuft (``read_only``)
+    oder ``[https]`` ein fremdes Zertifikat in ``tls/`` nutzt (``foreign_certificate``). ``pairing.json`` hält
+    dann auch die SHA-256 des Zertifikats und die Adressen der App fest.
     """
     model = (model or "").strip() or None
     address = (address or "").strip() or None
@@ -946,6 +1186,10 @@ def pair(
     server = parse_server(server_text)
     code = _code(code_text)
     name = pi_hostname(hostname)
+    refuse_when_protected(read_only or write_protection, what="das Koppeln", again=PAIR_AGAIN)
+    stranger = foreign_certificate(paths)
+    if stranger is not None:
+        raise PairingStopped(foreign_message(stranger))
     notes: list[str] = []
 
     raw = read_raw_config(paths.config)
@@ -1057,6 +1301,7 @@ def pair(
                     detected_model=detected if recognised else None,
                     model=manual,
                     address=address,
+                    notes=notes,
                 )
                 if chosen is not None and not chosen.editor_lite:
                     if target is None:
@@ -1081,14 +1326,25 @@ def pair(
                     # Kein Brother der Konfiguration hat eine Adresse am USB: --model hätte sonst still nichts getan.
                     notes.append(MODEL_UNUSED_HINT.format(model=model, config=paths.config))
                 text = config_text(config, paths.config.parent)
+                moment = now()
                 state = {
                     "server": server.url,
                     "printer_id": printer_id,
                     "not_after": not_after,
-                    "paired_at": now().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "paired_at": moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    # Seit 0.8.0: Daran erkennen neu koppeln und /v1/health das Zertifikat von Stowly
+                    # (CertificateOrigin), und Selbsttest und cert prüfen die Adressen der App.
+                    "certificate_sha256": hashlib.sha256(certificate.encode("ascii")).hexdigest(),
+                    "urls": urls,
                 }
                 install_files(
-                    paths, key_pem=key_pem, certificate=certificate, ca=ca, config=text, state=state
+                    paths,
+                    key_pem=key_pem,
+                    certificate=certificate,
+                    ca=ca,
+                    config=text,
+                    state=state,
+                    now=moment,
                 )
             finally:
                 # Auch wenn das Koppeln scheitert: Der Dienst läuft danach wieder, mit der Konfiguration, die gilt.
@@ -1109,7 +1365,16 @@ def pair(
         token_new=token_new,
         notes=notes,
         detected=detected,
+        own_certificate=_own_certificate(config, paths.tls),
     )
+
+
+def _own_certificate(config: ServiceConfig, tls: Path) -> Path | None:
+    """Das Zertifikat, das ``[https]`` außerhalb von ``tls/`` nutzt; ``None`` für das von Stowly."""
+    https = config.https
+    if https is None or https.certificate is None or inside(https.certificate, tls):
+        return None
+    return https.certificate
 
 
 def usb_brother_index(printers: Sequence[PrinterConfig]) -> int | None:
@@ -1376,17 +1641,94 @@ def write_file(
         raise
 
 
-def keep_backup(path: Path) -> None:
-    """Die bisherige Datei bleibt als ``<name>.bak``: root gehörend, höchstens 0640 (der Schlüssel 0600)."""
-    if path.is_file() and not path.is_symlink():
-        mode = path.stat().st_mode & 0o777
-        write_file(path.with_name(path.name + ".bak"), path.read_bytes(), mode=mode & 0o640)
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def keep_dated(path: Path, data: bytes, *, mode: int, now: datetime) -> Path:
+    """Legt ``data`` als ``<name>.<Zeit>.bak`` neben ``path`` ab (Zeit in UTC; seit 0.8.0).
+
+    Höchstens eine Kopie je Inhalt: Liegt dort schon eine mit demselben Inhalt, bleibt es bei ihr. So wächst
+    die Zahl der Kopien nur mit neuen Inhalten, nicht mit jedem Koppeln.
+    """
+    prefix, plain = f"{path.name}.", f"{path.name}.bak"
+    for existing in sorted(path.parent.iterdir()):
+        name = existing.name
+        if name.startswith(prefix) and name.endswith(".bak") and name != plain and not existing.is_symlink():
+            if existing.is_file() and existing.read_bytes() == data:
+                return existing
+    stamp = now.astimezone(UTC).strftime("%Y-%m-%d-%H%M%S")
+    target = path.with_name(f"{path.name}.{stamp}.bak")
+    number = 2
+    while target.exists() or target.is_symlink():
+        target = path.with_name(f"{path.name}.{stamp}-{number}.bak")
+        number += 1
+    write_file(target, data, mode=mode)
+    return target
+
+
+def keep_backup(
+    path: Path, *, made: Collection[str] | None = None, now: datetime | None = None
+) -> str | None:
+    """Die bisherige Datei bleibt als ``<name>.bak``: root gehörend, höchstens 0640 (der Schlüssel 0600).
+
+    Seit 0.8.0 wird eine ``.bak`` mit fremdem Inhalt nie überschrieben: Stammt ihr Inhalt nicht nachweislich vom
+    Koppeln (SHA-256 in ``made``) und unterscheidet er sich von der Datei, kommt er vorher in eine datierte Kopie
+    (``keep_dated``). ``made`` = None: Jeder Inhalt stammt vom Koppeln (``pairing.json``, die schreibt nur es).
+    Liefert die SHA-256 dessen, was jetzt in der ``.bak`` liegt, wenn es vom Koppeln stammt; sonst ``None``.
+    """
+    if not path.is_file() or path.is_symlink():
+        return None
+    data = path.read_bytes()
+    backup = path.with_name(path.name + ".bak")
+    if made is not None and backup.is_file() and not backup.is_symlink():
+        old = backup.read_bytes()
+        if old != data and _sha256(old) not in made:
+            keep_dated(path, old, mode=backup.stat().st_mode & 0o640, now=now or datetime.now(UTC))
+    write_file(backup, data, mode=path.stat().st_mode & 0o640)
+    digest = _sha256(data)
+    return digest if made is None or digest in made else None
+
+
+def pairing_contents(paths: Paths) -> set[str]:
+    """SHA-256 der Inhalte, die nachweislich vom Koppeln stammen (seit 0.8.0).
+
+    Das sind die, die das letzte Koppeln geschrieben hat, und die davor, soweit sie noch als ``.bak`` liegen
+    (``written_sha256`` in ``pairing.json``). Bei einer ``pairing.json`` aus 0.7.x zählen nur Zertifikat und
+    Schlüssel in ``tls/``, wenn der Ablauf stimmt und beide zusammenpassen.
+    """
+    state = read_state(paths.state)
+    if state is None:
+        return set()
+    written = state.get("written_sha256")
+    if isinstance(written, list):
+        return {item.strip().lower() for item in written if isinstance(item, str)}
+    made: set[str] = set()
+    certificate, key = paths.tls / "pi.crt", paths.tls / "pi.key"
+    if from_last_pairing(certificate, state):
+        with contextlib.suppress(TlsProblem):
+            check_pair(certificate, key)
+            made.update(digest for digest in (file_sha256(certificate), file_sha256(key)) if digest)
+    return made
 
 
 def install_files(
-    paths: Paths, *, key_pem: bytes, certificate: str, ca: str, config: str, state: dict[str, Any]
+    paths: Paths,
+    *,
+    key_pem: bytes,
+    certificate: str,
+    ca: str,
+    config: str,
+    state: dict[str, Any],
+    now: datetime | None = None,
 ) -> None:
-    """Schreibt alles nach einer gelungenen Kopplung. Rechte wie in pi/README.md, „Was die Skripte anlegen"."""
+    """Schreibt alles nach einer gelungenen Kopplung. Rechte wie in pi/README.md, „Was die Skripte anlegen".
+
+    ``pairing.json`` bekommt dazu ``written_sha256``: die Inhalte vom Koppeln, für die Sicherungen beim nächsten
+    Mal (``keep_backup``).
+    """
+    moment = now or datetime.now(UTC)
+    made = pairing_contents(paths)
     paths.config.parent.mkdir(parents=True, exist_ok=True)
     if not paths.tls.is_dir():
         paths.tls.mkdir(parents=True, mode=0o750)
@@ -1394,14 +1736,360 @@ def install_files(
     if owner is not None:
         os.chown(paths.tls, *owner)
         os.chmod(paths.tls, 0o750)
-    for old in (paths.tls / "pi.key", paths.tls / "pi.crt", paths.tls / "ca.crt", paths.config, paths.state):
-        keep_backup(old)
+    kept: set[str] = set()
+    for old in (paths.tls / "pi.key", paths.tls / "pi.crt", paths.tls / "ca.crt", paths.config):
+        digest = keep_backup(old, made=made, now=moment)
+        if digest is not None:
+            kept.add(digest)
+    keep_backup(paths.state, now=moment)
+    files = (key_pem, certificate.encode("ascii"), ca.encode("ascii"), config.encode("utf-8"))
+    record = {**state, "written_sha256": sorted({_sha256(data) for data in files} | kept)}
     # Den Schlüssel liest nur der Dienst.
     write_file(paths.tls / "pi.key", key_pem, mode=0o600, user=SERVICE_USER, group=SERVICE_USER)
     write_file(paths.tls / "pi.crt", certificate.encode("ascii"), mode=0o644)
     write_file(paths.tls / "ca.crt", ca.encode("ascii"), mode=0o644)
     write_file(paths.config, config.encode("utf-8"), mode=0o640, group=SERVICE_USER)
-    write_file(paths.state, (json.dumps(state, indent=2) + "\n").encode("utf-8"), mode=0o644)
+    write_file(paths.state, (json.dumps(record, indent=2) + "\n").encode("utf-8"), mode=0o644)
+
+
+# --- Zertifikat wählen: cert (seit 0.8.0) --------------------------------------------------------
+
+CERT_HEADER = (
+    "Stowly-Druckdienst, zuletzt geschrieben von python -m stowly_print cert.",
+    'Format: pi/README.md, „Konfiguration". Nach einer Änderung: sudo systemctl restart stowly-print',
+)
+CERT_KEY_INSIDE = (
+    "{certificate} enthält auch einen privaten Schlüssel. Der gehört allein in die Schlüsseldatei: Das Zertifikat "
+    "liegt für jeden lesbar ab."
+)
+CERT_OF_A_CA = (
+    "{certificate} ist das Zertifikat einer CA (CA:TRUE), nicht das des Pi. Gebraucht wird das Zertifikat, das "
+    "die CA für den Pi ausgestellt hat (pi/make-cert.sh issue)."
+)
+CERT_NO_SERVER = (
+    "Das Zertifikat erlaubt keinen Webserver: Unter Extended Key Usage fehlt serverAuth. pi/make-cert.sh stellt es "
+    "richtig aus."
+)
+CERT_NO_PURPOSE = (
+    "Das Zertifikat nennt keinen Zweck (Extended Key Usage). Geräte von Apple verlangen dort serverAuth."
+)
+REPAIR = (
+    'Jetzt neu koppeln: den Befehl aus der App ausführen (Drucker → „Raspberry Pi koppeln"). Bis dahin läuft der '
+    "Dienst mit dem bisherigen Zertifikat weiter; nach einem Neustart bliebe HTTPS aus."
+)
+SELFTEST_COMMAND = f"sudo {PROGRAM} -P -m stowly_print selftest --no-test-print"
+
+
+def _root_or_windows() -> bool:
+    """Ändern darf ``cert`` nur root. Unter Windows (Entwicklung) gibt es diese Prüfung nicht."""
+    return not hasattr(os, "geteuid") or os.geteuid() == 0
+
+
+def _may(mode: int, owner: int, group: int, uid: int, gids: Collection[int], need: int) -> bool:
+    """Erlauben die Rechte ``mode`` dem Benutzer ``uid`` (Gruppen ``gids``) ``need``: 4 lesen, 1 betreten?
+    Ohne ACL, wie sie hier niemand setzt."""
+    if uid == owner:
+        bits = mode >> 6
+    elif group in gids:
+        bits = mode >> 3
+    else:
+        bits = mode
+    return bool(bits & need)
+
+
+def service_can_read(path: Path, user: str = SERVICE_USER) -> str | None:
+    """Warum der Dienst ``path`` nicht lesen kann; ``None``, wenn er es kann oder sich das hier nicht prüfen lässt
+    (nicht root, Windows). Er läuft als ``stowly-print`` ohne /home, /root und /tmp (pi/stowly-print.service)."""
+    if hidden_from_service(path):
+        return f"{path} liegt, wo der Dienst nichts sieht (/home, /root, /tmp: ProtectHome, PrivateTmp)."
+    if not hasattr(os, "geteuid") or os.geteuid() != 0:
+        return None
+    # grp und pwd gibt es nur unter Unix.
+    import grp
+    import pwd
+
+    try:
+        account = pwd.getpwnam(user)
+    except KeyError:
+        return f"Den Benutzer {user} gibt es nicht (pi/install.sh legt ihn an)."
+    gids = {account.pw_gid, *(entry.gr_gid for entry in grp.getgrall() if user in entry.gr_mem)}
+    absolute = Path(os.path.abspath(path))
+    for step in (*reversed(absolute.parents), absolute):
+        try:
+            info = step.stat()
+        except OSError as exc:
+            return f"{step} ist nicht lesbar ({exc.strerror or exc})."
+        need = 4 if step == absolute else 1
+        if not _may(info.st_mode, info.st_uid, info.st_gid, account.pw_uid, gids, need):
+            return f"{path} ist für {user} nicht lesbar ({step}: {stat.filemode(info.st_mode)})."
+    return None
+
+
+def expiry_text(facts: CertificateFacts, now: datetime) -> str:
+    """Der Ablauf für die Konsole, etwa „2028-01-17, noch 400 Tage"."""
+    if facts.not_after is None:
+        return "unbekannt"
+    date = f"{facts.not_after:%Y-%m-%d}"
+    days = facts.days_left(now)
+    if facts.expired(now):
+        return f"{date}, abgelaufen"
+    if days is not None and days <= WARN_DAYS:
+        return f"{date}, läuft in {days} Tagen ab"
+    return f"{date}, noch {days} Tage"
+
+
+def coverage_text(facts: CertificateFacts, urls: Sequence[str] | None) -> str:
+    """Welche Adressen der App das Zertifikat deckt; nur die über HTTPS zählen."""
+    if urls is None:
+        return "unbekannt (pairing.json nennt sie erst nach dem Koppeln mit 0.8.0)"
+    secure = secure_urls(urls)
+    if not secure:
+        return "keine über HTTPS"
+    return ", ".join(f"{url} {'gedeckt' if covers(facts, url) else 'nicht gedeckt'}" for url in secure)
+
+
+def certificate_report(
+    paths: Paths, *, now: Callable[[], datetime] = lambda: datetime.now(UTC)
+) -> tuple[list[str], bool]:
+    """``cert`` allein: das geltende Zertifikat. Liefert die Zeilen für die Konsole und ob HTTPS damit geht."""
+    try:
+        config = load_config(paths.config)
+    except ConfigurationError as exc:
+        return [str(exc)], False
+    https = config.https
+    if https is None or https.certificate is None or https.key is None:
+        return [
+            f"HTTPS ist aus: {paths.config} hat kein [https]. Einschalten: neu koppeln oder cert --own."
+        ], False
+    moment = now()
+    state = read_state(paths.state)
+    origin = "von Stowly, vom letzten Koppeln" if from_last_pairing(https.certificate, state) else "eigenes"
+    lines = [f"Zertifikat: {https.certificate} ({origin})", f"Schlüssel: {https.key}"]
+    try:
+        facts = read_facts(https.certificate)
+    except TlsProblem as exc:
+        return [*lines, f"HTTPS geht nicht: {exc}"], False
+    lines += [
+        f"Aussteller: {facts.issuer or 'unbekannt'}",
+        f"Ablauf: {expiry_text(facts, moment)}",
+        f"Namen: {', '.join(facts.names) or 'keine'}",
+        f"IP-Adressen: {', '.join(facts.addresses) or 'keine'}",
+        f"Adressen der App: {coverage_text(facts, app_urls(state))}",
+    ]
+    try:
+        check_pair(https.certificate, https.key)
+    except TlsProblem as exc:
+        return [*lines, f"HTTPS geht nicht: {exc}"], False
+    problem = service_can_read(https.certificate) or service_can_read(https.key)
+    if problem is not None:
+        return [*lines, f"HTTPS geht nicht: {problem}"], False
+    lines.append("HTTPS: Zertifikat und Schlüssel passen zusammen.")
+    return lines, not facts.expired(moment)
+
+
+def _config_for_cert(paths: Paths) -> ServiceConfig:
+    try:
+        return load_config(paths.config)
+    except ConfigurationError as exc:
+        raise PairingError(
+            f"{exc} Erst koppeln (Befehl aus der App) oder die Konfiguration richten."
+        ) from None
+
+
+def _switch_https(paths: Paths, config: ServiceConfig, certificate: Path, key: Path, now: datetime) -> None:
+    """Stellt ``[https]`` auf ``certificate`` und ``key``; ``host`` und ``port`` bleiben, wie sie sind."""
+    https = config.https
+    listener = Listener(
+        host=https.host if https is not None else DEFAULT_HOST,
+        port=https.port if https is not None else DEFAULT_HTTPS_PORT,
+        certificate=certificate,
+        key=key,
+    )
+    data = config_text(
+        dataclasses.replace(config, https=listener), paths.config.parent, header=CERT_HEADER
+    ).encode("utf-8")
+    if _same_content(paths.config, data):
+        # Derselbe Befehl noch einmal: Die .bak behält die Fassung davor.
+        return
+    keep_backup(paths.config, made=pairing_contents(paths), now=now)
+    write_file(paths.config, data, mode=0o640, group=SERVICE_USER)
+
+
+def _same_content(path: Path, data: bytes) -> bool:
+    try:
+        return path.is_file() and path.read_bytes() == data
+    except OSError:
+        return False
+
+
+def _own_directory(folder: Path) -> None:
+    """``eigen/`` wie ``tls/``: root gehörend, nur für den Dienst betretbar (0750, Gruppe stowly-print)."""
+    folder.mkdir(parents=True, exist_ok=True, mode=0o750)
+    owner = _ids(None, SERVICE_USER)
+    if owner is not None:
+        os.chown(folder, *owner)
+        os.chmod(folder, 0o750)
+
+
+def use_own_certificate(
+    paths: Paths,
+    certificate: Path,
+    key: Path,
+    *,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    service: ServiceControl | None = None,
+    read_only: Callable[[], bool] | None = None,
+    run: Run = subprocess.run,
+) -> list[str]:
+    """``cert --own``: prüft Zertifikat und Schlüssel, legt sie nach ``eigen/``, stellt ``[https]`` um und startet
+    den Dienst neu.
+
+    Kopiert wird, damit der Dienst die Dateien sicher lesen kann: Er sieht /home, /root und /tmp nicht, und den
+    Schlüssel bekommt er mit 0600. Geprüft wird vorher: Der Schlüssel passt und hat kein Kennwort, das Zertifikat
+    gilt noch, erlaubt serverAuth und deckt mindestens eine Adresse der App. ``PairingError``, wenn etwas nicht
+    passt; dann ist nichts geändert. Liefert die Zeilen für die Konsole.
+    """
+    command = f"{CERT_COMMAND} --own {certificate} {key}"
+    if not _root_or_windows():
+        raise PairingError(f"Das geht nur als root: {command}")
+    refuse_when_protected(read_only or write_protection, what="cert --own", again=f"{command} wiederholen")
+    config = _config_for_cert(paths)
+    moment = now()
+    notes: list[str] = []
+    try:
+        check_pair(certificate, key)
+        facts = read_facts(certificate, run=run)
+        purpose = read_purpose(certificate, run=run)
+        chain, secret = certificate.read_bytes(), key.read_bytes()
+    except TlsProblem as exc:
+        raise PairingError(f"{exc} Nichts geändert.") from None
+    except OSError as exc:
+        raise PairingError(
+            f"{exc.filename or certificate} ist nicht lesbar ({exc.strerror or exc})."
+        ) from None
+    if re.search(rb"-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----", chain):
+        raise PairingError(CERT_KEY_INSIDE.format(certificate=certificate))
+    if purpose.ca:
+        raise PairingError(CERT_OF_A_CA.format(certificate=certificate))
+    if purpose.server_auth is False:
+        raise PairingError(CERT_NO_SERVER)
+    if purpose.server_auth is None:
+        notes.append(CERT_NO_PURPOSE)
+    if facts.expired(moment):
+        raise PairingError(f"Das Zertifikat ist abgelaufen ({expiry_text(facts, moment)}).")
+    if facts.not_before is not None and facts.not_before > moment:
+        notes.append(f"Das Zertifikat gilt erst ab {facts.not_before:%Y-%m-%d %H:%M} UTC.")
+    days = facts.days_left(moment)
+    if days is not None and days <= WARN_DAYS:
+        notes.append(f"Es läuft in {days} Tagen ab ({facts.not_after:%Y-%m-%d}).")
+    urls = app_urls(read_state(paths.state))
+    secure = secure_urls(urls or [])
+    covered = [url for url in secure if covers(facts, url)]
+    if secure and not covered:
+        named = ", ".join((*facts.addresses, *facts.names)) or "keine Adresse"
+        raise PairingError(
+            f"Das Zertifikat deckt keine Adresse der App ({', '.join(secure)}); es nennt {named}. Nichts geändert."
+        )
+    if missing := [url for url in secure if url not in covered]:
+        notes.append(f"Nicht gedeckt: {', '.join(missing)}. Über diese Adressen scheitert HTTPS.")
+    if urls is None:
+        notes.append(
+            "Welche Adressen die App nutzt, steht noch nicht in pairing.json (das trägt erst neu koppeln mit "
+            "0.8.0 ein); geprüft ist nur das Zertifikat selbst."
+        )
+
+    _own_directory(paths.own)
+    target_certificate, target_key = paths.own / "pi.crt", paths.own / "pi.key"
+    # Was in eigen/ liegt, stammt nie vom Koppeln: Jede ältere Fassung bleibt als Kopie. Dieselben Dateien noch
+    # einmal ersetzen nichts; die .bak behält dann die Fassung davor.
+    for target, data in ((target_certificate, chain), (target_key, secret)):
+        if not _same_content(target, data):
+            keep_backup(target, made=(), now=moment)
+    write_file(target_certificate, chain, mode=0o644)
+    # Den Schlüssel liest nur der Dienst.
+    write_file(target_key, secret, mode=0o600, user=SERVICE_USER, group=SERVICE_USER)
+    for path in (target_certificate, target_key):
+        problem = service_can_read(path)
+        if problem is not None:
+            raise PairingError(f"{problem} Die Konfiguration ist unverändert.")
+    _switch_https(paths, config, target_certificate, target_key, moment)
+
+    issuer = facts.issuer or "unbekannt"
+    lines = [
+        f"Eigenes Zertifikat liegt in {paths.own} (Aussteller {issuer}, gültig bis {expiry_text(facts, moment)}).",
+        f"[https] in {paths.config} nutzt es; die bisherige Konfiguration liegt als {paths.config.name}.bak daneben.",
+    ]
+    if (service or ServiceControl()).restart():
+        lines.append("Der Dienst ist neu gestartet.")
+    else:
+        lines.append("Jetzt den Dienst neu starten: sudo systemctl restart stowly-print")
+    lines.append(
+        "Neu koppeln lässt es stehen; das Zertifikat von Stowly liegt dann nur als Rückweg in tls/ "
+        f"(zurück mit {CERT_COMMAND} --stowly)."
+    )
+    lines += [f"Hinweis: {note}" for note in notes]
+    lines.append(f"Prüfen: {SELFTEST_COMMAND}")
+    return lines
+
+
+def use_stowly_certificate(
+    paths: Paths,
+    *,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    service: ServiceControl | None = None,
+    read_only: Callable[[], bool] | None = None,
+) -> list[str]:
+    """``cert --stowly``: stellt ``[https]`` zurück auf das Zertifikat von Stowly in ``tls/``.
+
+    Ein fremdes ``tls/pi.crt`` und sein Schlüssel kommen vorher in datierte Kopien (``keep_dated``); dann löst
+    neu koppeln den Code ein und legt ein neues ab. Neu gestartet wird der Dienst nur, wenn in ``tls/`` ein
+    brauchbares Zertifikat vom letzten Koppeln liegt; sonst bliebe HTTPS bis zum Koppeln aus.
+    """
+    command = f"{CERT_COMMAND} --stowly"
+    if not _root_or_windows():
+        raise PairingError(f"Das geht nur als root: {command}")
+    refuse_when_protected(read_only or write_protection, what="cert --stowly", again=f"{command} wiederholen")
+    config = _config_for_cert(paths)
+    moment = now()
+    certificate, key = paths.tls / "pi.crt", paths.tls / "pi.key"
+    lines: list[str] = []
+    ours = certificate.is_file() and from_last_pairing(certificate, read_state(paths.state))
+    usable = False
+    if ours:
+        try:
+            check_pair(certificate, key)
+            usable = True
+        except TlsProblem as exc:
+            lines.append(f"Das Zertifikat von Stowly in {paths.tls} ist nicht brauchbar: {exc}")
+    else:
+        for path in (certificate, key):
+            if path.is_file():
+                mode = path.stat().st_mode & 0o640
+                copy = keep_dated(path, path.read_bytes(), mode=mode, now=moment)
+                path.unlink()
+                lines.append(f"{path} liegt jetzt als {copy.name} daneben.")
+            elif path.is_symlink():
+                path.unlink()
+    https = config.https
+    if https is not None and (https.certificate, https.key) == (certificate, key):
+        if usable:
+            return ["[https] nutzt schon das Zertifikat von Stowly; nichts zu tun."]
+    else:
+        _switch_https(paths, config, certificate, key, moment)
+        lines.insert(0, f"[https] in {paths.config} nutzt jetzt {certificate} und {key}.")
+    if not usable:
+        lines.append(REPAIR)
+        return lines
+    if (service or ServiceControl()).restart():
+        lines.append("Der Dienst ist neu gestartet.")
+    else:
+        lines.append("Jetzt den Dienst neu starten: sudo systemctl restart stowly-print")
+    with contextlib.suppress(TlsProblem):
+        facts = read_facts(certificate)
+        lines.append(f"Ablauf: {expiry_text(facts, moment)}.")
+        if facts.expired(moment):
+            lines.append("Es ist abgelaufen: neu koppeln (Befehl aus der App) stellt ein neues aus.")
+    return lines
 
 
 # --- Selbsttest ----------------------------------------------------------------------------------
@@ -1412,16 +2100,30 @@ class Check:
     name: str
     ok: bool
     message: str
+    # Seit 0.8.0: ein Hinweis, kein Fehler; die Konsole zeigt „Hinweis" statt „ok".
+    note: bool = False
 
 
 def _get(
-    url_host: str, port: int, path: str, *, context: ssl.SSLContext | None, server_name: str | None
+    url_host: str,
+    port: int,
+    path: str,
+    *,
+    context: ssl.SSLContext | None,
+    server_name: str | None,
+    peer: list[bytes] | None = None,
 ) -> Any:
-    """``GET`` an den eigenen Dienst; bei HTTPS mit Prüfung gegen ``server_name`` (eine Adresse im Zertifikat)."""
+    """``GET`` an den eigenen Dienst; bei HTTPS mit Prüfung gegen ``server_name`` (eine Adresse im Zertifikat).
+
+    ``peer`` bekommt das ausgelieferte Zertifikat als DER, auch ohne Prüfung (``CERT_NONE``).
+    """
     with socket.create_connection((url_host, port), timeout=10) as raw:
         stream: socket.socket = raw
         if context is not None:
-            stream = context.wrap_socket(raw, server_hostname=server_name)
+            secure = context.wrap_socket(raw, server_hostname=server_name)
+            stream = secure
+            if peer is not None and (served := secure.getpeercert(binary_form=True)):
+                peer.append(served)
         try:
             request = f"GET {path} HTTP/1.1\r\nHost: {server_name or url_host}\r\nConnection: close\r\n\r\n"
             stream.sendall(request.encode("ascii"))
@@ -1475,8 +2177,24 @@ def _wait_for_http(port: int, token: str, *, tries: int, sleep: Callable[[float]
     raise OSError(str(problem) if problem is not None else "keine Antwort")
 
 
+class LabelNotRendered(Exception):
+    """Das Testetikett lässt sich für die eingetragene Rolle nicht rendern (``render_failed``; seit 0.8.0)."""
+
+
+def _render_failure(body: Any) -> str | None:
+    """Die Meldung, wenn ein Auftrag am Rendern scheiterte; sonst ``None``. Fehler und Auftrag tragen sie gleich."""
+    problem = body.get("error") if isinstance(body, dict) else None
+    if isinstance(problem, dict) and problem.get("code") == ServiceError.RENDER_FAILED.value:
+        return str(problem.get("message") or "").strip() or "ohne Angabe"
+    return None
+
+
 def _print_test_label(port: int, token: str, hostname: str) -> str:
-    """Druckt ein Testetikett (Vorlage ``zone``) über HTTP und wartet auf den Ausgang."""
+    """Druckt ein Testetikett (Vorlage ``zone``) über HTTP und wartet auf den Ausgang.
+
+    Die Vorlage nennt kein Papier, nimmt also ``media`` aus der Konfiguration. Passt sie darauf nicht, etwa mit
+    ``media = "29"``, wirft das ``LabelNotRendered``, ob beim Annehmen (422) oder erst beim Drucken.
+    """
     from stowly_print.templates import load_builtin
 
     body = {
@@ -1494,21 +2212,211 @@ def _print_test_label(port: int, token: str, hostname: str) -> str:
         method="POST",
         headers={"Content-Type": "text/plain", "Authorization": f"Bearer {token}"},
     )
-    with opener.open(request, timeout=40) as response:
-        job = json.loads(response.read(REPLY_MAX_BYTES))
-    return str(job.get("state")) if isinstance(job, dict) else "?"
+    try:
+        with opener.open(request, timeout=40) as response:
+            job = json.loads(response.read(REPLY_MAX_BYTES))
+    except urllib.error.HTTPError as error:
+        answer = None
+        with contextlib.suppress(OSError):
+            answer = _json_or_none(error.read(REPLY_MAX_BYTES))
+        message = _render_failure(answer)
+        if message is not None:
+            raise LabelNotRendered(message) from None
+        raise
+    if not isinstance(job, dict):
+        return "?"
+    if job.get("state") == "failed" and (message := _render_failure(job)) is not None:
+        raise LabelNotRendered(message)
+    return str(job.get("state"))
+
+
+ROLE_RULE = (
+    "media gilt nur für Etiketten ohne eigenes Papier; aus der App bringt jede Vorlage ihr Papier mit."
+)
+LABEL_NOT_RENDERED = (
+    "nicht gedruckt, das Testetikett passt nicht auf die eingetragene Rolle ({reason}). Es nimmt media aus der "
+    "Konfiguration; aus der App bringt jede Vorlage ihr Papier mit."
+)
+
+
+def _paper_text(paper: Mapping[str, Any]) -> str:
+    """Eine gemeldete Rolle, die der Katalog nicht kennt, nach Art und Maßen."""
+    width, length = paper.get("width_mm"), paper.get("length_mm")
+    if not isinstance(width, int | float):
+        return "unbekannt"
+    if paper.get("kind") == "die_cut" and isinstance(length, int | float):
+        return f"{width:g} × {length:g} mm gestanzt"
+    return f"{width:g} mm endlos"
+
+
+def role_check(first: Mapping[str, Any], config: ServiceConfig) -> Check:
+    """Die eingelegte Rolle (``loaded`` in ``/v1/health``) neben der eingetragenen (``media``) des ersten
+    Druckers (seit 0.8.0). Ein Hinweis, wenn sie sich unterscheiden; ein Fehler ist das nie."""
+    from stowly_print import media
+
+    configured = config.printers[0].media if config.printers else None
+    spec = media.paper(configured)
+    configured_text = (
+        f'{spec.name if spec else configured} (media = "{configured}")' if configured else "keine"
+    )
+    loaded = first.get("loaded")
+    loaded_id = None
+    if isinstance(loaded, dict):
+        loaded_id = loaded.get("id") if isinstance(loaded.get("id"), str) else None
+        known = media.paper(loaded_id)
+        loaded_text = known.name if known is not None else _paper_text(loaded)
+    else:
+        loaded_text = "unbekannt"
+    differs = loaded_id is not None and configured is not None and loaded_id != configured
+    return Check(
+        "Rolle", True, f"eingelegt {loaded_text}, eingetragen {configured_text}. {ROLE_RULE}", note=differs
+    )
+
+
+def _expiry_checks(facts: CertificateFacts, *, ours: bool, now: datetime) -> list[Check]:
+    """FEHLER, wenn das Zertifikat abgelaufen ist; ein Hinweis in den letzten ``WARN_DAYS`` Tagen."""
+    remedy = (
+        "Neu koppeln (Befehl aus der App) stellt ein neues aus."
+        if ours
+        else f"Ein neues einspielen: {CERT_COMMAND} --own ZERTIFIKAT SCHLÜSSEL"
+    )
+    if facts.expired(now):
+        return [
+            Check("Ablauf", False, f"Das Zertifikat ist abgelaufen ({expiry_text(facts, now)}). {remedy}")
+        ]
+    days = facts.days_left(now)
+    if days is not None and days <= WARN_DAYS:
+        return [
+            Check("Ablauf", True, f"Das Zertifikat läuft bald ab ({expiry_text(facts, now)}). {remedy}", True)
+        ]
+    return []
+
+
+def _stowly_https(listener: Listener, tls: Path, facts: CertificateFacts, now: datetime) -> Check:
+    """Das Zertifikat vom letzten Koppeln: geprüft gegen ``ca.crt`` und die Adresse des eigenen WLANs."""
+    ca = tls / "ca.crt"
+    try:
+        context = ssl.create_default_context(cafile=str(ca))
+        # Python 3.13 prüft streng (VERIFY_X509_STRICT); daran scheiterte ein Zertifikat ohne Authority Key
+        # Identifier. Dieselbe Prüfung muss mit 3.12 und 3.13 gleich ausgehen.
+        context.verify_flags &= ~ssl.VERIFY_X509_STRICT
+        # Die Adresse des eigenen WLANs steht immer im Zertifikat von Stowly (Protokoll 11.8).
+        reply = _get("127.0.0.1", listener.port, "/v1/health", context=context, server_name=AP_ADDRESS)
+        if not isinstance(reply, dict) or reply.get("app") != "stowly-print":
+            raise OSError("Antwort ist nicht vom Druckdienst")
+    except (OSError, ValueError) as exc:
+        return Check("HTTPS", False, f"HTTPS geht nicht ({exc}).")
+    return Check(
+        "HTTPS",
+        True,
+        f"Zertifikat von Stowly gilt (geprüft gegen {ca}), Ablauf {expiry_text(facts, now)}. Ob deine Geräte "
+        "der CA von Stowly trauen, prüft der Selbsttest nicht.",
+    )
+
+
+def _coverage_check(facts: CertificateFacts, urls: Sequence[str] | None) -> Check:
+    """Welche Adressen der App ein eigenes Zertifikat deckt. FEHLER nur, wenn es keine deckt."""
+    if urls is None:
+        return Check(
+            "Adressen",
+            True,
+            "Welche Adressen die App nutzt, steht nicht in pairing.json; neu koppeln trägt sie ein.",
+            True,
+        )
+    secure = secure_urls(urls)
+    if not secure:
+        return Check("Adressen", True, "Die App nennt keine Adresse des Pi über HTTPS.", True)
+    covered = [url for url in secure if covers(facts, url)]
+    missing = [url for url in secure if url not in covered]
+    if not covered:
+        named = ", ".join((*facts.addresses, *facts.names)) or "keine Adresse"
+        return Check(
+            "Adressen",
+            False,
+            f"Das Zertifikat deckt keine Adresse der App ({', '.join(secure)}); es nennt {named}.",
+        )
+    if missing:
+        return Check(
+            "Adressen", True, f"gedeckt: {', '.join(covered)}; nicht gedeckt: {', '.join(missing)}.", True
+        )
+    return Check("Adressen", True, f"gedeckt: {', '.join(covered)}.")
+
+
+def _own_https(
+    listener: Listener, facts: CertificateFacts, urls: Sequence[str] | None, now: datetime
+) -> list[Check]:
+    """Ein eigenes Zertifikat: nicht gegen die CA von Stowly, ohne 10.71.83.1. Verglichen wird, was der Dienst
+    ausliefert, mit der Datei; dazu die Adressen der App."""
+    assert listener.certificate is not None
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    peer: list[bytes] = []
+    try:
+        reply = _get("127.0.0.1", listener.port, "/v1/health", context=context, server_name=None, peer=peer)
+        if not isinstance(reply, dict) or reply.get("app") != "stowly-print":
+            raise OSError("Antwort ist nicht vom Druckdienst")
+    except (OSError, ValueError) as exc:
+        return [Check("HTTPS", False, f"HTTPS antwortet nicht ({exc}).")]
+    issuer = facts.issuer or "unbekannt"
+    checks = [
+        Check(
+            "HTTPS",
+            True,
+            f"eigenes Zertifikat {listener.certificate} (Aussteller {issuer}), Ablauf {expiry_text(facts, now)}. "
+            "Ob deine Geräte seiner CA trauen, prüft der Selbsttest nicht.",
+        )
+    ]
+    if not peer or peer[0] != first_certificate_der(listener.certificate):
+        checks.append(
+            Check(
+                "Zertifikat",
+                True,
+                f"Der Dienst liefert ein anderes Zertifikat aus als {listener.certificate}. Nach einer Änderung: "
+                "sudo systemctl restart stowly-print",
+                True,
+            )
+        )
+    checks.append(_coverage_check(facts, urls))
+    return checks
+
+
+def https_checks(
+    listener: Listener, *, tls: Path, state: Mapping[str, Any] | None, now: datetime
+) -> list[Check]:
+    """HTTPS im Selbsttest. FEHLER gibt es nur, wenn HTTPS nicht antwortet, das Zertifikat abgelaufen ist oder ein
+    eigenes keine Adresse der App deckt; alles andere sind Hinweise."""
+    assert listener.certificate is not None and listener.key is not None
+    try:
+        check_pair(listener.certificate, listener.key)
+        facts = read_facts(listener.certificate)
+    except TlsProblem as exc:
+        return [Check("HTTPS", False, f"HTTPS geht nicht: {exc}")]
+    ours = from_last_pairing(listener.certificate, state)
+    if ours:
+        checks = [_stowly_https(listener, tls, facts, now)]
+    else:
+        checks = _own_https(listener, facts, app_urls(state), now)
+    return checks + _expiry_checks(facts, ours=ours, now=now)
 
 
 def selftest(
     config_path: Path = CONFIG,
     *,
     tls: Path = TLS_DIR,
+    state: Path | None = None,
     test_print: bool = True,
     tries: int = 20,
     sleep: Callable[[float], None] = time.sleep,
     hostname: str | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> list[Check]:
-    """HTTP, dann HTTPS gegen ``ca.crt``, dann ein Testetikett, wenn der erste Drucker bereit ist."""
+    """HTTP, HTTPS, die eingelegte Rolle und ein Testetikett, wenn der erste Drucker bereit ist.
+
+    HTTPS mit dem Zertifikat vom letzten Koppeln prüft er gegen ``ca.crt``. Mit einem eigenen (seit 0.8.0)
+    vergleicht er das ausgelieferte mit der Datei und prüft die Adressen der App aus ``pairing.json``
+    (``state``, Vorgabe: neben der Konfiguration); dazu kommt bei beiden der Ablauf.
+    """
     try:
         config = load_config(config_path)
     except ConfigurationError as exc:
@@ -1526,32 +2434,27 @@ def selftest(
         except (OSError, ValueError) as exc:
             checks.append(Check("HTTP", False, f"http://127.0.0.1:{config.http.port}/v1/health: {exc}"))
 
-    ca = tls / "ca.crt"
-    if config.https is None:
+    https = config.https
+    if https is None or https.certificate is None or https.key is None:
         checks.append(Check("HTTPS", False, "In der Konfiguration ist kein HTTPS-Zugang eingeschaltet."))
     else:
-        try:
-            context = ssl.create_default_context(cafile=str(ca))
-            # Die Adresse des eigenen WLANs steht immer im Zertifikat (Protokoll 11.8).
-            reply = _get(
-                "127.0.0.1", config.https.port, "/v1/health", context=context, server_name=AP_ADDRESS
-            )
-            if not isinstance(reply, dict) or reply.get("app") != "stowly-print":
-                raise OSError("Antwort ist nicht vom Druckdienst")
-            checks.append(Check("HTTPS", True, f"Zertifikat von Stowly gilt (geprüft gegen {ca})."))
-        except (OSError, ValueError, ssl.SSLError) as exc:
-            checks.append(Check("HTTPS", False, f"HTTPS geht nicht ({exc})."))
+        recorded = read_state(state if state is not None else config_path.parent / STATE.name)
+        checks += https_checks(https, tls=tls, state=recorded, now=now())
 
+    printers = health.get("printers") if isinstance(health, dict) else None
+    first = printers[0] if isinstance(printers, list) and printers and isinstance(printers[0], dict) else {}
+    if first:
+        checks.append(role_check(first, config))
     if not test_print:
         checks.append(Check("Testetikett", True, "übersprungen (--no-test-print)"))
     elif config.http is not None and isinstance(health, dict):
-        printers = health.get("printers") or []
-        first = printers[0] if printers and isinstance(printers[0], dict) else {}
         status = first.get("status") if isinstance(first.get("status"), dict) else {}
         if status.get("ready") is True:
             try:
-                state = _print_test_label(config.http.port, config.token, pi_hostname(hostname))
-                checks.append(Check("Testetikett", state in ("printed", "sent"), f"Auftrag: {state}"))
+                outcome = _print_test_label(config.http.port, config.token, pi_hostname(hostname))
+                checks.append(Check("Testetikett", outcome in ("printed", "sent"), f"Auftrag: {outcome}"))
+            except LabelNotRendered as exc:
+                checks.append(Check("Testetikett", True, LABEL_NOT_RENDERED.format(reason=exc), True))
             except (OSError, ValueError, PairingError) as exc:
                 checks.append(Check("Testetikett", False, f"Druck ging nicht ({exc})."))
         else:

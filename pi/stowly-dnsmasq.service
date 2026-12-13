@@ -1,0 +1,19 @@
+# DHCP im eigenen WLAN des Stowly-Druckers (dnsmasq ohne DNS, seit 0.8.0; installiert von pi/install.sh).
+# Startet nie von selbst und nur zusammen mit stowly-hostapd, also nur im Modus „eigenes WLAN": Im Heim-WLAN
+# verteilte dnsmasq sonst Adressen. Es liest nur seine Laufzeit-Konfiguration unter /run/stowly-network, nicht
+# /etc/dnsmasq.conf; der Dienst dnsmasq aus Debian bleibt aus.
+#
+#   journalctl -u stowly-dnsmasq -b
+
+[Unit]
+Description=DHCP im eigenen WLAN des Stowly-Druckers (dnsmasq)
+BindsTo=stowly-hostapd.service
+After=stowly-hostapd.service
+ConditionPathExists=/run/stowly-network/dnsmasq.conf
+
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/dnsmasq --test --conf-file=/run/stowly-network/dnsmasq.conf
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/run/stowly-network/dnsmasq.conf
+Restart=on-failure
+RestartSec=2

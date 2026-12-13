@@ -42,7 +42,12 @@ EXPECTED_TABLES = {
     # Schema-Version 4 (Einrichtung)
     "server_config",
     "pi_pairings",
+    # Schema-Version 6 (Etiketten gestalten)
+    "label_design",
+    # Schema-Version 7 (0.8.0, Lese-Zugänge)
+    "read_tokens",
 }
+SWITCHES = ("cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled")
 
 
 @pytest.fixture
@@ -94,6 +99,11 @@ def test_seed_creates_dataset_first_zone_and_settings(con):
         "trash_retention_days": 30,
         "default_printer_id": None,
         "notify_time": "17:00",
+        # Seit 0.8.0: alle Funktionen an.
+        "cook_enabled": True,
+        "ai_enabled": True,
+        "shopping_enabled": True,
+        "stats_enabled": True,
     }
 
     rev = db.current_rev(con)
@@ -528,3 +538,118 @@ def test_a_stage_2_database_has_no_password_and_the_migrations_keep_a_hash(old):
             ).status_code
             == 200
         )
+
+
+# --- Schema-Version 7 (0.8.0): Schalter und Lese-Zugänge ---------------------------------------------
+
+
+def version_0_7_database(path: Path) -> sqlite3.Connection:
+    """Eine Datenbank, wie sie 0.7.x hinterlassen hat: Schema-Version 6, Einstellungen ohne die Schalter."""
+    con = database_at_version(path, 6)
+    with db.transaction(con):
+        con.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' * len(SWITCHES))})", SWITCHES)
+    return con
+
+
+def test_migration_7_switches_everything_on_and_changes_nothing_else(tmp_path):
+    """Die vier Schalter kommen an, je einmal und mit dem bisherigen Stand; dazu die leere Tabelle der
+    Lese-Zugänge. Kein neuer Stand der Änderungsfolge, dieselbe Kennung."""
+    path = tmp_path / "data" / "stowly.sqlite3"
+    con = version_0_7_database(path)
+    assert db.schema_version(con) == 6
+    tables = {row["name"] for row in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert "read_tokens" not in tables
+    with db.transaction(con):
+        con.execute("UPDATE settings SET updated_at = '2026-11-01T07:00:00.000Z'")
+        con.execute(
+            "UPDATE settings SET value = '3', updated_at = '2026-11-02T08:00:00.000Z' WHERE key = 'warn_days'"
+        )
+    before = {
+        "dataset_id": db.get_meta(con, "dataset_id"),
+        "rev": db.current_rev(con),
+        "settings_rev": con.execute("SELECT value FROM counters WHERE name = 'settings_rev'").fetchone()[0],
+        "settings": {row["key"]: row["value"] for row in con.execute("SELECT key, value FROM settings")},
+    }
+    con.close()
+
+    db.initialise(path)
+    con = db.connect(path)
+    try:
+        assert db.schema_version(con) == len(db.list_migrations()) >= 7
+        rows = {
+            row["key"]: (row["value"], row["updated_at"])
+            for row in con.execute("SELECT key, value, updated_at FROM settings")
+            if row["key"] in SWITCHES
+        }
+        assert rows == {key: ("true", "2026-11-02T08:00:00.000Z") for key in SWITCHES}
+        settings = {row["key"]: row["value"] for row in con.execute("SELECT key, value FROM settings")}
+        assert settings == {**before["settings"], **dict.fromkeys(SWITCHES, "true")}
+        household = records.household_settings(con)
+        assert [household[key] for key in SWITCHES] == [True] * 4
+        assert (household["warn_days"], household["updated_at"]) == (3, "2026-11-02T08:00:00.000Z")
+        assert con.execute("SELECT COUNT(*) FROM read_tokens").fetchone()[0] == 0
+        assert db.get_meta(con, "dataset_id") == before["dataset_id"]
+        assert db.current_rev(con) == before["rev"]
+        assert (
+            con.execute("SELECT value FROM counters WHERE name = 'settings_rev'").fetchone()[0]
+            == before["settings_rev"]
+        )
+    finally:
+        con.close()
+
+    # Ein zweiter Start ändert nichts mehr.
+    db.initialise(path)
+    con = db.connect(path)
+    try:
+        for key in SWITCHES:
+            assert con.execute("SELECT COUNT(*) FROM settings WHERE key = ?", (key,)).fetchone()[0] == 1
+    finally:
+        con.close()
+
+
+def test_a_server_started_on_a_version_0_7_database_delivers_the_switches(old, clock):
+    """Nach dem Hochziehen stehen die Schalter in den Einstellungen des Abzugs, alle an."""
+    settings = old
+    con = version_0_7_database(settings.database_path)
+    with db.transaction(con):
+        con.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?)",
+            (auth.PASSWORD_HASH, auth.hash_password(TEST_PASSWORD)),
+        )
+    con.close()
+    with TestClient(create_app(settings)) as client:
+        login = client.post("/api/auth/login", json={"password": TEST_PASSWORD, "device_name": "Handy"})
+        body = {
+            "protocol": PROTOCOL_VERSION,
+            "dataset_id": None,
+            "cursor": 0,
+            "sent_at": clock.stamp(),
+            "commands": [],
+            "id_pool": {"have": 0},
+        }
+        response = client.post(
+            "/api/sync", json=body, headers={"Authorization": f"Bearer {login.json()['token']}"}
+        )
+    assert response.status_code == 200, response.text
+    received = response.json()["changes"]["settings"]
+    assert {key: received[key] for key in SWITCHES} == dict.fromkeys(SWITCHES, True)
+
+
+def test_read_tokens_keep_their_kind_and_a_unique_hash(con):
+    """Die Tabelle der Lese-Zugänge prüft Art und Eindeutigkeit des Hashes; ein Gerät braucht sie nicht."""
+    stamp = timeutil.now()
+
+    def insert(token_id: str, kind: str, token_hash: str, created_by_id: str | None = None) -> None:
+        con.execute(
+            "INSERT INTO read_tokens (id, name, kind, token_hash, created_at, created_by_id) "
+            "VALUES (?, 'Homepage', ?, ?, ?, ?)",
+            (token_id, kind, token_hash, stamp, created_by_id),
+        )
+
+    # Ein Gerät, das es nicht (mehr) gibt, stört nicht: kein Fremdschlüssel.
+    insert(ids.new_uuid(), "api", "a" * 64, created_by_id=ids.new_uuid())
+    insert(ids.new_uuid(), "calendar", "b" * 64)
+    for kind, token_hash in (("device", "c" * 64), ("api", "a" * 64)):
+        with pytest.raises(sqlite3.IntegrityError):
+            insert(ids.new_uuid(), kind, token_hash)
+    assert con.execute("PRAGMA foreign_key_check").fetchall() == []

@@ -15,7 +15,7 @@ from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
-from stowly import db, events
+from stowly import db, events, features
 from stowly.contract import ID_POOL_TARGET, MAX_COMMANDS_PER_SYNC, PROTOCOL_VERSION, timeutil
 from stowly.contract.api import ErrorCode
 from stowly.contract.commands import Command
@@ -51,13 +51,20 @@ class Frame:
 class Outcome:
     body: bytes  # die Antwort als JSON
     lookup_pending: bool  # ein Produkt wartet auf Open Food Facts
-    # Die Befehle haben die Einkaufsliste geschrieben: Der Abgleich mit Bring! wird geweckt.
+    # Die Befehle haben die Einkaufsliste geschrieben oder (seit 0.8.0) ihren Schalter umgelegt: Der Abgleich
+    # mit Bring! wird geweckt.
     shopping_changed: bool = False
 
 
 def _shopping_rev(con: sqlite3.Connection) -> int:
     """Der höchste Stand der Änderungsfolge in der Einkaufsliste; steigt mit jedem Schreiben dort."""
     return int(con.execute("SELECT COALESCE(MAX(rev), 0) FROM shopping_items").fetchone()[0])
+
+
+def _shopping_state(con: sqlite3.Connection) -> tuple[int, bool]:
+    """Stand der Einkaufsliste und (seit 0.8.0) ihr Schalter: Wer sie wieder einschaltet, weckt den Abgleich
+    mit Bring!, und der gleicht mit der aktuellen Liste ab."""
+    return _shopping_rev(con), features.shopping_enabled(con)
 
 
 def _problem(loc: tuple[Any, ...], msg: str, type_: str) -> dict[str, Any]:
@@ -403,9 +410,9 @@ def run(
         dataset_id = db.get_meta(con, "dataset_id")
         reset = request.dataset_id != dataset_id or request.cursor > db.current_rev(con)
 
-        shopping_before = _shopping_rev(con) if frame.commands else 0
+        shopping_before = _shopping_state(con) if frame.commands else None
         results = [batch.process(raw) for raw in frame.commands]
-        shopping_changed = bool(frame.commands) and _shopping_rev(con) != shopping_before
+        shopping_changed = bool(frame.commands) and _shopping_state(con) != shopping_before
         if batch.floor != device["last_command_at"]:
             # Gemerkt in derselben Transaktion wie die Befehle: Die nächste Anfrage des Geräts
             # beginnt mit dieser Untergrenze.

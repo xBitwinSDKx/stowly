@@ -25,7 +25,7 @@ from pathlib import Path
 import pyrage
 import pytest
 from fastapi.testclient import TestClient
-from support import TEST_PASSWORD, Device, asgi_call, events_of
+from support import TEST_PASSWORD, Device, asgi_call, events_of, store_password
 
 import stowly.__main__ as entry
 from stowly import auth, autobackup, db, haconfig, pairing, push, restore, scheduler, serverconfig
@@ -443,6 +443,168 @@ def test_an_update_blocks_the_restore(household, pairs):
     (update / "request").write_text(f"version=9.9.9\nrequested_at={old}\ndevice=Handy\n", encoding="utf-8")
     (update / "updater").write_text(f"seen_at={old}\nkind=container\n", encoding="utf-8")
     assert restore.update_busy(house.settings, now) is False
+
+
+# --- Lese-Zugänge (seit 0.8.0) ------------------------------------------------------------------
+
+
+def read_token(client: TestClient, device: Device, name: str, kind: str = "api") -> dict:
+    response = client.post("/api/read-tokens", json={"name": name, "kind": kind}, headers=device.headers)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def reads(client: TestClient, token: dict) -> int:
+    """Der Status eines Abrufs mit diesem Lese-Zugang (api: Bearer, calendar: seine Adresse)."""
+    if token["token"]["kind"] == "calendar":
+        return client.get(token["path"]).status_code
+    return client.get(
+        "/api/read/v1/expiring", headers={"Authorization": f"Bearer {token['secret']}"}
+    ).status_code
+
+
+def token_names(client: TestClient, device: Device) -> list[str]:
+    return [
+        token["name"] for token in client.get("/api/read-tokens", headers=device.headers).json()["tokens"]
+    ]
+
+
+def test_read_tokens_come_from_the_running_stowly_never_from_the_backup(settings, clock, pairs):
+    """Wie die Geräte: Ein nach der Sicherung gelöschter Zugang bleibt ungültig, ein danach angelegter gilt."""
+    with server(settings) as client:
+        phone = Device(client, "Handy", clock=clock)
+        phone.sync()
+        kept = read_token(client, phone, "Homepage")
+        gone = read_token(client, phone, "Kalender", "calendar")
+    backup = sealed(settings, pairs[0]["public"])
+    with server(settings) as client:
+        phone.client = client
+        assert (
+            client.delete(f"/api/read-tokens/{gone['token']['id']}", headers=phone.headers).status_code == 204
+        )
+        later = read_token(client, phone, "Node-RED")
+    restore_running(settings, phone, backup, pairs[0]["secret"])
+    with server(settings) as client:
+        phone.client = client
+        assert [reads(client, token) for token in (kept, gone, later)] == [200, 404, 200]
+        assert token_names(client, phone) == ["Node-RED", "Homepage"]
+        # Auch ein Rückgängig behält die Zugänge des laufenden Stowly: einer, der danach kam, gilt weiter.
+        after = read_token(client, phone, "Danach", "calendar")
+        armed(client)
+        assert client.post("/api/restore/undo", headers=phone.headers).status_code == 202
+    assert restore.resume(settings) is RestoreState.UNDONE
+    with server(settings) as client:
+        assert [reads(client, token) for token in (kept, gone, later, after)] == [200, 404, 200, 200]
+
+
+def test_a_backup_of_another_installation_brings_none_of_its_read_tokens(settings, tmp_path, clock, pairs):
+    """Die Zugänge der fremden Sicherung gelten nicht; ``created_by_id`` ohne Fremdschlüssel lässt
+    ``foreign_key_check`` bestehen, auch wenn das anlegende Gerät in der laufenden Datenbank fehlt."""
+    other = dataclasses.replace(settings, data_dir=tmp_path / "anderer-rechner")
+    store_password(other)
+    with server(other) as client:
+        stranger = Device(client, "Fremdes Handy", clock=clock)
+        foreign = [read_token(client, stranger, "Fremd"), read_token(client, stranger, "Fremd", "calendar")]
+    backup = sealed(other, pairs[0]["public"])
+    with server(settings) as client:
+        phone = Device(client, "Handy", clock=clock)
+        phone.sync()
+        tablet = Device(client, "Tablet", clock=clock)
+        mine = read_token(client, tablet, "Homepage")
+        assert client.delete(f"/api/devices/{tablet.id}", headers=phone.headers).status_code == 204
+    restore_running(settings, phone, backup, pairs[0]["secret"])
+    with server(settings) as client:
+        phone.client = client
+        assert [reads(client, token) for token in (*foreign, mine)] == [401, 404, 200]
+        assert token_names(client, phone) == ["Homepage"]
+    con = db.connect(settings.database_path)
+    try:
+        assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert con.execute("SELECT count(*) FROM read_tokens").fetchone()[0] == 1
+    finally:
+        con.close()
+
+
+def test_a_backup_of_0_7_leaves_the_read_tokens_in_place(settings, tmp_path, clock):
+    """Eine Sicherung ohne die Tabelle (Schema 6): Die Migration legt sie leer an, die laufenden bleiben."""
+    with server(settings) as client:
+        phone = Device(client, "Handy", clock=clock)
+        phone.sync()
+        tokens = [read_token(client, phone, "Homepage"), read_token(client, phone, "Kalender", "calendar")]
+    data = old_database(tmp_path / "alt.sqlite3", 6)
+    with server(settings) as client:
+        phone.client = client
+        armed(client)
+        up = uploaded(client, data, phone.headers)
+        preview = checked(client, up["upload_id"], None, phone.headers)
+        assert preview["schema_version"] == 6
+        assert apply(client, preview["restore_id"], TEST_PASSWORD, phone.headers).status_code == 202
+    assert restore.resume(settings) is RestoreState.DONE
+    with server(settings) as client:
+        phone.client = client
+        assert [reads(client, token) for token in tokens] == [200, 200]
+        assert token_names(client, phone) == ["Kalender", "Homepage"]
+
+
+def test_without_the_running_table_the_backup_brings_no_tokens(tmp_path):
+    """Fehlt die Tabelle in der laufenden Datenbank (``old``), bringt der Kandidat trotzdem keine mit."""
+    candidate, running = tmp_path / "kandidat.sqlite3", tmp_path / "laufend.sqlite3"
+    for path in (candidate, running):
+        db.initialise(path)
+    con = db.connect(running)
+    try:
+        with db.transaction(con):
+            con.execute("DROP TABLE read_tokens")
+    finally:
+        con.close()
+    con = db.connect(candidate)
+    try:
+        stamp = "2026-11-14T00:00:00.000Z"
+        with db.transaction(con):
+            con.execute(
+                "INSERT INTO read_tokens (id, name, kind, token_hash, created_at) VALUES ('x', 'Fremd', 'api', ?, ?)",
+                (auth.hash_token("fremd"), stamp),
+            )
+        con.execute("ATTACH DATABASE ? AS old", (str(running),))
+        with db.transaction(con):
+            restore._take_over(con, stamp)
+        assert con.execute("SELECT count(*) FROM main.read_tokens").fetchone()[0] == 0
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("password_in_backup", [True, False])
+def test_first_start_keeps_the_read_tokens_only_with_the_password_of_the_backup(
+    settings, fresh, pairs, clock, password_in_backup
+):
+    with server(settings) as client:
+        phone = Device(client, "Handy", clock=clock)
+        phone.sync()
+        tokens = [read_token(client, phone, "Homepage"), read_token(client, phone, "Kalender", "calendar")]
+    if not password_in_backup:
+        con = db.connect(settings.database_path)
+        try:
+            with db.transaction(con):
+                con.execute("DELETE FROM meta WHERE key = ?", (auth.PASSWORD_HASH,))
+        finally:
+            con.close()
+    backup = sealed(settings, pairs[0]["public"])
+    password = TEST_PASSWORD if password_in_backup else "ein-neues-passwort"
+    with server(fresh) as client:
+        armed(client)
+        up = uploaded(client, backup)
+        preview = checked(client, up["upload_id"], pairs[0]["secret"])
+        response = apply(client, preview["restore_id"], password, device_name="Laptop")
+        assert response.status_code == 202, response.text
+        laptop = {"Authorization": f"Bearer {response.json()['login']['token']}"}
+    assert restore.resume(fresh) is RestoreState.DONE
+    with server(fresh) as client:
+        expected = [200, 200] if password_in_backup else [401, 404]
+        assert [reads(client, token) for token in tokens] == expected
+        listing = client.get("/api/read-tokens", headers=laptop).json()["tokens"]
+        assert [token["name"] for token in listing] == (
+            ["Kalender", "Homepage"] if password_in_backup else []
+        )
 
 
 # --- Rückgängig ----------------------------------------------------------------------------------

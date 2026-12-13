@@ -45,6 +45,7 @@ from stowly_print.config import (
 from stowly_print.drivers import PrinterConfig
 
 cryptography = pytest.importorskip("cryptography")
+from cert_support import HomeCa, write_pair  # noqa: E402
 from cryptography import x509  # noqa: E402
 from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
@@ -54,6 +55,10 @@ SERVER = "http://192.168.1.10:8010"
 CODE = "ABCD-EFGH"
 # Der echte Prüfdienst; in den Tests von ``pair`` ersetzt ihn ``responder_calls`` (kein Port 8080).
 REAL_RESPONDER = pairing.proof_responder
+
+
+def sha256_of(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 @pytest.fixture(autouse=True)
@@ -388,7 +393,7 @@ def test_an_existing_configuration_keeps_its_printers_and_log_level(tmp_path):
         raw=None,
         token="neu" * 6,
         origins=["https://nas.local:8443"],
-        tls=tmp_path / "anders",
+        tls=tmp_path / "tls",
         detected_model="QL-800",
         model=None,
         address="usb://ignoriert",
@@ -397,7 +402,7 @@ def test_an_existing_configuration_keeps_its_printers_and_log_level(tmp_path):
     # Nur der erste Brother am USB bekommt das erkannte Modell; alles andere bleibt.
     assert config.printers[0] == dataclasses.replace(previous.printers[0], model="QL-800")
     assert config.printers[1:] == previous.printers[1:]
-    assert config.https is not None and config.https.certificate == tmp_path / "anders" / "pi.crt"
+    assert config.https is not None and config.https.certificate == tmp_path / "tls" / "pi.crt"
     # Erkannt geht vor der Angabe von Hand; ohne Erkanntes gilt sie.
     again = functools.partial(
         pairing.build_config, previous=previous, raw=None, token="neu" * 6, origins=[], tls=tmp_path
@@ -636,8 +641,23 @@ def test_pairing_writes_key_certificates_configuration_and_state(paths):
     assert certificate.public_key().public_numbers() == key.public_key().public_numbers()
     assert (paths.tls / "ca.crt").read_text() == stowly.ca_pem
     state = json.loads(paths.state.read_text())
-    assert set(state) == {"server", "printer_id", "not_after", "paired_at"}
+    assert set(state) == {
+        "server",
+        "printer_id",
+        "not_after",
+        "paired_at",
+        "certificate_sha256",
+        "urls",
+        "written_sha256",
+    }
     assert state["server"] == SERVER and state["not_after"] == "2029-02-19T10:00:00.000Z"
+    # Seit 0.8.0: das Zertifikat von Stowly nach Inhalt, die Adressen der App und was das Koppeln schrieb.
+    assert state["certificate_sha256"] == sha256_of(paths.tls / "pi.crt")
+    assert state["urls"] == outcome.urls
+    written = [sha256_of(paths.tls / name) for name in ("pi.key", "pi.crt", "ca.crt")] + [
+        sha256_of(paths.config)
+    ]
+    assert state["written_sha256"] == sorted(written)
     assert sent["token"] not in paths.state.read_text()
     if os.name == "posix":
         assert (paths.tls / "pi.key").stat().st_mode & 0o777 == 0o600
@@ -1977,13 +1997,16 @@ class Service(http.server.BaseHTTPRequestHandler):
     token = ""
     ready = True
     jobs: list[dict[str, Any]] = []
+    # Seit 0.8.0: die eingelegte Rolle (None: meldet keine) und eine andere Antwort auf den Auftrag.
+    loaded: dict[str, Any] | None = None
+    job_answer: tuple[int, dict[str, Any]] | None = None
 
     def log_message(self, *_args: Any) -> None:
         pass
 
-    def answer(self, body: dict[str, Any]) -> None:
+    def answer(self, body: dict[str, Any], status: int = 200) -> None:
         data = json.dumps(body).encode()
-        self.send_response(200)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
@@ -2004,6 +2027,7 @@ class Service(http.server.BaseHTTPRequestHandler):
                     {
                         "name": "keller",
                         "status": {"ready": self.ready, "errors": [] if self.ready else ["no_media"]},
+                        **({"loaded": self.loaded} if self.loaded is not None else {}),
                     }
                 ],
             }
@@ -2013,6 +2037,9 @@ class Service(http.server.BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.headers["Authorization"] == f"Bearer {self.token}"
         type(self).jobs.append({"path": self.path, **body})
+        if self.job_answer is not None:
+            self.answer(self.job_answer[1], self.job_answer[0])
+            return
         self.answer({"id": "x", "state": "printed"})
 
 
@@ -2020,6 +2047,10 @@ def serve(server: http.server.HTTPServer) -> threading.Thread:
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     return thread
+
+
+# Die Adressen der App für den Pi im Selbsttest, wie sie Stowly beim Koppeln nennt.
+SELFTEST_URLS = ["https://192.168.1.20:8443", "https://stowly-drucker.local:8443", "http://192.168.1.20:8080"]
 
 
 @pytest.fixture
@@ -2058,8 +2089,23 @@ def services(tmp_path: Path) -> Iterator[tuple[pairing.Paths, FakeStowly, type[S
             ),
         ),
     )
-    paths = pairing.Paths(config=tmp_path / "stowly-print.toml", tls=tls, state=tmp_path / "pairing.json")
+    paths = pairing.Paths(
+        config=tmp_path / "stowly-print.toml",
+        tls=tls,
+        state=tmp_path / "pairing.json",
+        own=tmp_path / "eigen",
+    )
     paths.config.write_text(dump_config(config), encoding="utf-8")
+    # Wie nach dem Koppeln mit 0.8.0: Das Zertifikat ist das von Stowly, und die Adressen der App stehen fest.
+    state = {
+        "server": SERVER,
+        "printer_id": "5b3c0d2e-6f1a-4b7c-9d8e-0f1a2b3c4d5e",
+        "not_after": "2029-02-19T10:00:00.000Z",
+        "paired_at": "2026-12-13T10:00:00Z",
+        "certificate_sha256": sha256_of(tls / "pi.crt"),
+        "urls": SELFTEST_URLS,
+    }
+    paths.state.write_text(json.dumps(state), encoding="utf-8")
     try:
         yield paths, stowly, handler
     finally:
@@ -2076,8 +2122,11 @@ def by_name(checks: list[pairing.Check]) -> dict[str, pairing.Check]:
 def test_the_selftest_checks_http_https_and_prints_a_label(services):
     paths, _stowly, handler = services
     checks = by_name(pairing.selftest(paths.config, tls=paths.tls, hostname="stowly-drucker"))
-    assert all(check.ok for check in checks.values()), checks
-    assert set(checks) == {"HTTP", "HTTPS", "Testetikett"}
+    assert all(check.ok and not check.note for check in checks.values()), checks
+    assert set(checks) == {"HTTP", "HTTPS", "Rolle", "Testetikett"}
+    assert checks["HTTPS"].message.startswith(
+        f"Zertifikat von Stowly gilt (geprüft gegen {paths.tls / 'ca.crt'})"
+    )
     assert "printed" in checks["Testetikett"].message
     (job,) = handler.jobs
     assert job["path"].startswith("/v1/jobs/selbsttest-") and job["path"].endswith("?wait=25")
@@ -2214,15 +2263,25 @@ def test_the_console_says_when_no_brother_hangs_at_the_usb(paths, tmp_path, monk
     assert load_config(paths.config).printers[0].model == "QL-700"
 
 
-def test_pair_start_on_the_command_line(monkeypatch, capsys):
+def test_pair_start_on_the_command_line(paths, monkeypatch, capsys):
     stowly = FakeStowly()
     monkeypatch.setattr(pairing, "http_post", stowly)
     monkeypatch.setattr(pairing.socket, "gethostname", lambda: "stowly-drucker")
     original = pairing.announce
-    monkeypatch.setattr(pairing, "announce", lambda server, code: original(server, code, post=stowly))
-    assert main(["pair", "--start", "--server", SERVER, "--code", "abcd-efgh"]) == 0
+    seen: list[pairing.Paths] = []
+
+    def announce(server: str, code: str, **options: Any) -> str:
+        seen.append(options["paths"])
+        return original(server, code, post=stowly, read_only=lambda: False, **options)
+
+    monkeypatch.setattr(pairing, "announce", announce)
+    arguments = ["pair", "--start", "--server", SERVER, "--code", "abcd-efgh", "--config", str(paths.config)]
+    arguments += ["--tls-dir", str(paths.tls), "--state", str(paths.state)]
+    assert main(arguments) == 0
     assert "stowly-drucker" in capsys.readouterr().out
     assert stowly.requests[0][0] == "/api/pi/pair/start"
+    # Das Sicherheitsnetz sieht dieselben Orte wie das Koppeln danach.
+    assert seen == [pairing.Paths(config=paths.config, tls=paths.tls, state=paths.state)]
 
 
 def test_pairing_needs_neither_pillow_nor_the_brother_driver():
@@ -2309,3 +2368,494 @@ def test_the_hint_on_the_local_name_comes_before_the_one_on_the_address(paths, t
             suggested="usb://04f9",
         ),
     ]
+
+
+# --- Eigenes Zertifikat und Koppeln (seit 0.8.0) -------------------------------------------------
+
+
+def own_https(folder: Path, *, port: int = 9443) -> Listener:
+    return Listener(host="127.0.0.1", port=port, certificate=folder / "pi.crt", key=folder / "pi.key")
+
+
+def rebuilt(previous: ServiceConfig, tls: Path, notes: list[str] | None = None) -> ServiceConfig:
+    return pairing.build_config(
+        previous=previous,
+        raw=None,
+        token="neu" * 6,
+        origins=[],
+        tls=tls,
+        detected_model=None,
+        model=None,
+        address=None,
+        notes=notes,
+    )
+
+
+def test_an_own_certificate_outside_tls_stays_and_host_and_port_are_set_anew(tmp_path):
+    tls = tmp_path / "tls"
+    notes: list[str] = []
+    previous = dataclasses.replace(full_config(tmp_path), https=own_https(tmp_path / "eigen"))
+    config = rebuilt(previous, tls, notes)
+    assert config.https == Listener(
+        host="0.0.0.0",
+        port=8443,
+        certificate=tmp_path / "eigen" / "pi.crt",
+        key=tmp_path / "eigen" / "pi.key",
+    )
+    assert notes == []
+    # Verglichen wird der Pfadtext: tls/../eigen liegt außerhalb, tls/anders.crt innerhalb.
+    sideways = Listener("0.0.0.0", 8443, tls / ".." / "eigen" / "pi.crt", tls / ".." / "eigen" / "pi.key")
+    assert rebuilt(dataclasses.replace(previous, https=sideways), tls).https == dataclasses.replace(
+        sideways, host="0.0.0.0"
+    )
+    renamed = Listener("0.0.0.0", 8443, tls / "anders.crt", tls / "anders.key")
+    config = rebuilt(dataclasses.replace(previous, https=renamed), tls, notes)
+    assert config.https is not None and config.https.certificate == tls / "pi.crt" and notes == []
+
+
+def test_with_only_one_file_outside_tls_both_go_to_tls_and_a_note_says_so(tmp_path):
+    tls = tmp_path / "tls"
+    half = Listener("0.0.0.0", 8443, tmp_path / "eigen" / "pi.crt", tls / "pi.key")
+    notes: list[str] = []
+    config = rebuilt(dataclasses.replace(full_config(tmp_path), https=half), tls, notes)
+    assert config.https == Listener("0.0.0.0", 8443, tls / "pi.crt", tls / "pi.key")
+    assert notes == [
+        pairing.HALF_OWN_HINT.format(
+            outside=tmp_path / "eigen" / "pi.crt", tls=tls, command=pairing.CERT_COMMAND
+        )
+    ]
+    assert "--own ZERTIFIKAT SCHLÜSSEL" in notes[0]
+
+
+def own_config(paths: pairing.Paths, tmp_path: Path, folder: Path, **issued: Any) -> tuple[Path, Path]:
+    """Eine Konfiguration, deren [https] ein Zertifikat einer eigenen CA in ``folder`` nutzt."""
+    crt, key = write_pair(folder, *HomeCa().issue(**issued))
+    paths.config.parent.mkdir(parents=True, exist_ok=True)
+    config = dataclasses.replace(full_config(tmp_path), https=Listener("0.0.0.0", 8443, crt, key))
+    paths.config.write_text(dump_config(config), encoding="utf-8")
+    return crt, key
+
+
+def test_pairing_keeps_an_own_certificate_and_lays_the_one_of_stowly_into_tls(paths, tmp_path):
+    crt, key = own_config(paths, tmp_path, paths.config.parent / "eigen")
+    own = crt.read_bytes()
+    outcome = run_pair(FakeStowly(), paths)
+    https = load_config(paths.config).https
+    assert https is not None and (https.certificate, https.key) == (crt, key)
+    assert outcome.own_certificate == crt
+    assert crt.read_bytes() == own
+    # Das von Stowly liegt als Rückweg in tls/ und gilt nach Inhalt als das vom Koppeln.
+    assert (paths.tls / "pi.crt").is_file()
+    assert json.loads(paths.state.read_text())["certificate_sha256"] == sha256_of(paths.tls / "pi.crt")
+    # Neu koppeln geht weiter; das eigene bleibt.
+    assert run_pair(FakeStowly(), paths).own_certificate == crt
+
+
+def test_a_foreign_certificate_in_tls_stops_pairing_before_the_code_is_used(paths, tmp_path):
+    crt, key = own_config(
+        paths, tmp_path, paths.tls, valid_until=datetime(2028, 1, 17, 22, 11, 46, tzinfo=UTC)
+    )
+    before = {path: path.read_bytes() for path in (crt, key, paths.config)}
+    stowly = FakeStowly()
+    with pytest.raises(pairing.PairingStopped) as caught:
+        run_pair(stowly, paths)
+    message = str(caught.value)
+    assert stowly.requests == []
+    # Nichts geschrieben: keine Sicherung, kein pairing.json, alles wie vorher.
+    assert {path: path.read_bytes() for path in (crt, key, paths.config)} == before
+    assert sorted(path.name for path in paths.tls.iterdir()) == ["pi.crt", "pi.key"]
+    assert not paths.state.exists() and not paths.config.with_name("stowly-print.toml.bak").exists()
+    assert 'Aussteller „Meine Heim-CA", gültig bis 2028-01-17' in message
+    assert f"{pairing.CERT_COMMAND} --own {crt} {key}" in message
+    assert f"{pairing.CERT_COMMAND} --stowly" in message
+    assert "noch einmal ausführen" in message and "Code aus der App bleibt gültig" in message
+    assert pairing.CERT_COMMAND == "sudo /opt/stowly-print/venv/bin/python -P -m stowly_print cert"
+
+
+def test_an_unreadable_file_in_tls_counts_as_foreign_too(paths, tmp_path):
+    crt, _key = own_config(paths, tmp_path, paths.tls)
+    crt.write_text("kein Zertifikat\n")
+    with pytest.raises(pairing.PairingStopped, match="Aussteller unbekannt, Ablauf unbekannt"):
+        run_pair(FakeStowly(), paths)
+
+
+def test_only_the_certificate_of_the_last_pairing_is_replaced_without_asking(paths, tmp_path):
+    stowly = FakeStowly()
+    run_pair(stowly, paths)
+    # Von Hand ersetzt, mit passendem Schlüssel: Die SHA-256 in pairing.json stimmt nicht mehr.
+    write_pair(paths.tls, *HomeCa().issue())
+    with pytest.raises(pairing.PairingStopped):
+        run_pair(stowly, paths)
+    # Eine Prüfung gegen ca.crt entscheidet nicht: auch mit der CA daneben bleibt es fremd.
+    (paths.tls / "ca.crt").write_text(stowly.ca_pem)
+    with pytest.raises(pairing.PairingStopped):
+        run_pair(stowly, paths)
+
+
+def test_a_pairing_json_of_0_7_recognises_the_certificate_of_stowly_by_its_expiry(paths, tmp_path):
+    until = datetime(2029, 2, 19, 10, 0, tzinfo=UTC)
+    crt, _key = own_config(paths, tmp_path, paths.tls, valid_until=until)
+    old = {
+        "server": SERVER,
+        "printer_id": "5b3c0d2e-6f1a-4b7c-9d8e-0f1a2b3c4d5e",
+        "not_after": "2029-02-20T10:00:00.000Z",
+        "paired_at": "2026-02-20T10:00:00Z",
+    }
+    # Ein anderer Ablauf als in pairing.json: fremd.
+    paths.state.write_text(json.dumps(old), encoding="utf-8")
+    with pytest.raises(pairing.PairingStopped):
+        run_pair(FakeStowly(), paths)
+    # Derselbe: vom letzten Koppeln, und neu koppeln ersetzt es.
+    paths.state.write_text(json.dumps({**old, "not_after": "2029-02-19T10:00:00.000Z"}), encoding="utf-8")
+    replaced = crt.read_bytes()
+    assert run_pair(FakeStowly(), paths).own_certificate is None
+    assert (paths.tls / "pi.crt.bak").read_bytes() == replaced
+    assert crt.read_bytes() != replaced
+
+
+def test_without_pairing_json_an_existing_certificate_in_tls_is_foreign(paths, tmp_path):
+    own_config(paths, tmp_path, paths.tls)
+    assert not paths.state.exists()
+    found = pairing.foreign_certificate(paths)
+    assert found is not None and found.certificate == paths.tls / "pi.crt"
+    assert found.facts is not None and found.facts.issuer == "Meine Heim-CA"
+    # Ohne Datei, ohne [https] oder mit einer Konfiguration, die sich nicht lesen lässt: nichts zu schützen.
+    (paths.tls / "pi.crt").unlink()
+    assert pairing.foreign_certificate(paths) is None
+    paths.config.write_text("kaputt = \n", encoding="utf-8")
+    assert pairing.foreign_certificate(paths) is None
+
+
+def test_announce_stops_for_a_foreign_certificate_or_goes_on_with_a_note_after_an_update(
+    paths, tmp_path, capsys
+):
+    crt, key = own_config(paths, tmp_path, paths.tls)
+    stowly = FakeStowly()
+    announce = functools.partial(
+        pairing.announce,
+        SERVER,
+        CODE,
+        post=stowly,
+        hostname="stowly-drucker",
+        paths=paths,
+        read_only=lambda: False,
+    )
+    with pytest.raises(pairing.PairingStopped) as caught:
+        announce(knows_cert=lambda: True)
+    assert f"--own {crt} {key}" in str(caught.value)
+    assert stowly.requests == []
+    # Das installierte Programm (0.7.x) kennt cert noch nicht: melden, und pair hält nach der Installation an.
+    assert announce(knows_cert=lambda: False) == "stowly-drucker"
+    assert [path for path, _ in stowly.requests] == ["/api/pi/pair/start"]
+    assert pairing.UPGRADE_NOTE.format(certificate=crt) in capsys.readouterr().out
+
+
+def test_only_an_installed_program_that_answers_cert_help_knows_cert(monkeypatch, tmp_path):
+    calls: list[list[str]] = []
+
+    def run(arguments: list[str], **_options: Any) -> subprocess.CompletedProcess:
+        calls.append(arguments)
+        return subprocess.CompletedProcess(arguments, returncode, b"", b"")
+
+    program = tmp_path / "python"
+    monkeypatch.setattr(pairing, "PROGRAM", str(program))
+    returncode = 0
+    assert not pairing.installed_knows_cert(run) and calls == []
+    program.write_text("")
+    assert pairing.installed_knows_cert(run)
+    assert calls == [[str(program), "-P", "-m", "stowly_print", "cert", "--help"]]
+    returncode = 2
+    assert not pairing.installed_knows_cert(run)
+
+
+def fake_root(tmp_path: Path, root_fs: str, cmdline: str) -> Path:
+    (tmp_path / "proc" / "1").mkdir(parents=True)
+    (tmp_path / "proc" / "1" / "mounts").write_text(
+        f"/dev/mmcblk0p2 /media/root-ro ext4 ro,relatime 0 0\n{root_fs} / {root_fs} rw,relatime 0 0\n"
+    )
+    (tmp_path / "proc" / "cmdline").write_text(cmdline + "\n")
+    return tmp_path
+
+
+@pytest.mark.parametrize(
+    ("root_fs", "cmdline", "protected"),
+    [
+        ("overlay", "console=tty1 root=PARTUUID=1-02 rootfstype=ext4 overlayroot=tmpfs rootwait", True),
+        ("overlay", "console=tty1 boot=overlay root=PARTUUID=1-02", True),
+        ("overlay", "console=tty1 overlayroot=disabled root=PARTUUID=1-02", False),
+        # Ein Overlay ohne Wunsch des Kernels: etwa in einem Container.
+        ("overlay", "console=tty1 root=PARTUUID=1-02", False),
+        ("ext4", "console=tty1 overlayroot=tmpfs", False),
+    ],
+)
+def test_write_protection_needs_the_overlay_and_the_kernel_command_line(
+    tmp_path, root_fs, cmdline, protected
+):
+    assert pairing.write_protection(fake_root(tmp_path, root_fs, cmdline)) is protected
+
+
+def test_with_write_protection_pairing_changes_nothing_and_names_the_way(paths, tmp_path):
+    stowly = FakeStowly()
+    with pytest.raises(pairing.PairingStopped) as caught:
+        run_pair(stowly, paths, read_only=lambda: True)
+    message = str(caught.value)
+    assert stowly.requests == [] and not paths.config.parent.exists()
+    assert message.startswith("Der Schreibschutz ist an: Was das Koppeln jetzt schriebe")
+    lines = message.splitlines()[1:]
+    assert lines == [
+        f"  sudo bash {pairing.OVERLAY_SCRIPT} off",
+        "  sudo reboot",
+        f"  danach {pairing.PAIR_AGAIN}",
+        f"  sudo bash {pairing.OVERLAY_SCRIPT} on",
+        "  sudo reboot",
+    ]
+    with pytest.raises(pairing.PairingStopped, match="Schreibschutz"):
+        pairing.announce(
+            SERVER, CODE, post=stowly, hostname="stowly-drucker", paths=paths, read_only=lambda: True
+        )
+    assert stowly.requests == []
+
+
+def test_a_stop_ends_pair_with_its_own_code_and_a_message_that_stands_alone(
+    paths, tmp_path, monkeypatch, capsys
+):
+    own_config(paths, tmp_path, paths.tls)
+    stowly = FakeStowly()
+    monkeypatch.setattr(pairing, "http_post", stowly)
+    monkeypatch.setattr(pairing, "installed_knows_cert", lambda: True)
+    monkeypatch.setattr(pairing, "write_protection", lambda: False)
+    arguments = ["--server", SERVER, "--code", CODE, "--config", str(paths.config)]
+    arguments += ["--tls-dir", str(paths.tls), "--state", str(paths.state)]
+    assert main(["pair", "--start", *arguments]) == pairing.STOPPED == 3
+    error_output = capsys.readouterr().err
+    assert error_output.startswith("Koppeln angehalten: [https] nutzt")
+    assert main(["pair", *arguments]) == 3
+    assert stowly.requests == []
+
+
+# --- Sicherungen (seit 0.8.0) --------------------------------------------------------------------
+
+MOMENT = datetime(2026, 12, 13, 10, 0, tzinfo=UTC)
+
+
+def dated(path: Path) -> list[Path]:
+    return sorted(path.parent.glob(f"{path.name}.*.bak"))
+
+
+def test_a_bak_with_foreign_content_is_kept_as_a_dated_copy_once(tmp_path):
+    path, backup = tmp_path / "pi.crt", tmp_path / "pi.crt.bak"
+    path.write_bytes(b"vom Koppeln 1")
+    backup.write_bytes(b"von Hand")
+    made = {hashlib.sha256(b"vom Koppeln 1").hexdigest()}
+    assert pairing.keep_backup(path, made=made, now=MOMENT) == hashlib.sha256(b"vom Koppeln 1").hexdigest()
+    (copy,) = dated(path)
+    assert copy.name == "pi.crt.2026-12-13-100000.bak" and copy.read_bytes() == b"von Hand"
+    assert backup.read_bytes() == b"vom Koppeln 1"
+    # Die .bak stammt jetzt vom Koppeln: Sie wird ohne Kopie ersetzt.
+    path.write_bytes(b"vom Koppeln 2")
+    pairing.keep_backup(path, made=made, now=MOMENT)
+    assert dated(path) == [copy] and backup.read_bytes() == b"vom Koppeln 2"
+    # Derselbe fremde Inhalt noch einmal: keine zweite Kopie. Ein neuer: eine neue, auch zur selben Sekunde.
+    backup.write_bytes(b"von Hand")
+    pairing.keep_backup(path, made=made, now=MOMENT)
+    assert dated(path) == [copy]
+    backup.write_bytes(b"wieder von Hand")
+    path.write_bytes(b"vom Koppeln 3")
+    pairing.keep_backup(path, made=made, now=MOMENT)
+    assert [entry.name for entry in dated(path)] == ["pi.crt.2026-12-13-100000-2.bak", copy.name]
+    assert pairing.keep_backup(tmp_path / "fehlt", made=made) is None
+
+
+def test_without_a_record_every_bak_counts_as_from_pairing(tmp_path):
+    path = tmp_path / "pairing.json"
+    path.write_bytes(b"{}")
+    (tmp_path / "pairing.json.bak").write_bytes(b"alt")
+    assert pairing.keep_backup(path) == hashlib.sha256(b"{}").hexdigest()
+    assert dated(path) == []
+
+
+def test_pairing_again_and_again_keeps_no_dated_copies(paths):
+    stowly = FakeStowly()
+    for _ in range(3):
+        run_pair(stowly, paths)
+    for path in (paths.tls / "pi.key", paths.tls / "pi.crt", paths.tls / "ca.crt", paths.config):
+        assert dated(path) == [], path
+    written = json.loads(paths.state.read_text())["written_sha256"]
+    # Was in den .bak liegt, stammt vom Koppeln davor: Auch das steht drin.
+    assert sha256_of(paths.tls / "pi.key.bak") in written and sha256_of(paths.tls / "pi.key") in written
+
+
+def test_a_foreign_bak_survives_pairing(paths):
+    stowly = FakeStowly()
+    run_pair(stowly, paths)
+    (paths.tls / "pi.crt.bak").write_bytes(b"mein altes Zertifikat\n")
+    run_pair(stowly, paths)
+    (copy,) = dated(paths.tls / "pi.crt")
+    assert copy.read_bytes() == b"mein altes Zertifikat\n"
+    run_pair(stowly, paths)
+    assert dated(paths.tls / "pi.crt") == [copy]
+
+
+def test_after_an_update_from_0_7_the_files_of_the_last_pairing_count_as_its_own(paths):
+    stowly = FakeStowly()
+    run_pair(stowly, paths)
+    state = json.loads(paths.state.read_text())
+    crt, key = paths.tls / "pi.crt", paths.tls / "pi.key"
+    old = {name: state[name] for name in ("server", "printer_id", "paired_at")}
+    not_after = pairing.read_facts(crt).not_after
+    assert not_after is not None
+    old["not_after"] = not_after.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    paths.state.write_text(json.dumps(old), encoding="utf-8")
+    assert pairing.pairing_contents(paths) == {sha256_of(crt), sha256_of(key)}
+    # Passt der Schlüssel nicht, zählt nichts.
+    key.write_bytes(key_and_csr(paths.tls, "stowly-drucker")[0])
+    assert pairing.pairing_contents(paths) == set()
+    paths.state.unlink()
+    assert pairing.pairing_contents(paths) == set()
+
+
+# --- Selbsttest mit eigenem Zertifikat (seit 0.8.0) ----------------------------------------------
+
+
+def as_own(paths: pairing.Paths, **changes: Any) -> None:
+    """pairing.json nennt ein anderes Zertifikat: Das in tls/ gilt dann als eigenes."""
+    state = json.loads(paths.state.read_text())
+    paths.state.write_text(json.dumps({**state, "certificate_sha256": "0" * 64, **changes}), encoding="utf-8")
+
+
+def test_an_own_certificate_is_checked_without_the_ca_of_stowly(services):
+    paths, _stowly, _handler = services
+    as_own(paths)
+    # Ohne ca.crt und ohne 10.71.83.1 im Zertifikat ginge die Prüfung von Stowly nicht.
+    (paths.tls / "ca.crt").unlink()
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
+    assert all(check.ok and not check.note for check in checks.values()), checks
+    assert set(checks) == {"HTTP", "HTTPS", "Adressen", "Rolle", "Testetikett"}
+    assert checks["HTTPS"].message.startswith(
+        f"eigenes Zertifikat {paths.tls / 'pi.crt'} (Aussteller Stowly Test-CA)"
+    )
+    assert "prüft der Selbsttest nicht" in checks["HTTPS"].message
+    assert checks["Adressen"].message == f"gedeckt: {SELFTEST_URLS[0]}, {SELFTEST_URLS[1]}."
+
+
+def test_only_no_address_covered_is_an_error_single_ones_are_notes(services):
+    paths, _stowly, _handler = services
+    as_own(paths, urls=["https://192.168.1.20:8443", "https://drucker.heim.example:8443"])
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
+    assert checks["Adressen"].ok and checks["Adressen"].note
+    assert "nicht gedeckt: https://drucker.heim.example:8443" in checks["Adressen"].message
+    as_own(paths, urls=["https://192.168.1.99:8443", "http://192.168.1.20:8080"])
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
+    assert (
+        not checks["Adressen"].ok
+        and "deckt keine Adresse der App (https://192.168.1.99:8443)" in checks["Adressen"].message
+    )
+    as_own(paths, urls=None)
+    state = json.loads(paths.state.read_text())
+    del state["urls"]
+    paths.state.write_text(json.dumps(state), encoding="utf-8")
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
+    assert checks["Adressen"].ok and checks["Adressen"].note and "pairing.json" in checks["Adressen"].message
+
+
+def test_a_file_other_than_the_served_certificate_is_a_note(services):
+    paths, _stowly, _handler = services
+    as_own(paths)
+    # Nach dem Start ersetzt, mit passendem Schlüssel: Der Dienst liefert noch das alte aus.
+    write_pair(paths.tls, *HomeCa().issue(ips=["192.168.1.20"]))
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
+    assert checks["Zertifikat"].ok and checks["Zertifikat"].note
+    assert "systemctl restart stowly-print" in checks["Zertifikat"].message
+
+
+def test_expiry_is_a_note_before_and_an_error_after(services):
+    paths, _stowly, _handler = services
+    later = functools.partial(pairing.selftest, paths.config, tls=paths.tls, test_print=False)
+    checks = by_name(later(now=lambda: datetime.now(UTC) + timedelta(days=800)))
+    assert checks["Ablauf"].ok and checks["Ablauf"].note and "Neu koppeln" in checks["Ablauf"].message
+    checks = by_name(later(now=lambda: datetime.now(UTC) + timedelta(days=900)))
+    assert not checks["Ablauf"].ok and "abgelaufen" in checks["Ablauf"].message
+    as_own(paths)
+    checks = by_name(later(now=lambda: datetime.now(UTC) + timedelta(days=800)))
+    assert checks["Ablauf"].note and f"{pairing.CERT_COMMAND} --own" in checks["Ablauf"].message
+
+
+def test_https_that_does_not_answer_is_an_error_with_an_own_certificate(services, closed_port):
+    paths, _stowly, _handler = services
+    as_own(paths)
+    config = load_config(paths.config)
+    assert config.https is not None
+    moved = dataclasses.replace(config, https=dataclasses.replace(config.https, port=closed_port))
+    paths.config.write_text(dump_config(moved), encoding="utf-8")
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False, tries=1))
+    assert not checks["HTTPS"].ok and checks["HTTPS"].message.startswith("HTTPS antwortet nicht")
+
+
+def test_a_key_with_a_password_is_named_in_the_selftest(services):
+    paths, _stowly, _handler = services
+    key = ec.generate_private_key(ec.SECP256R1())
+    (paths.tls / "pi.key").write_bytes(
+        key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.BestAvailableEncryption(b"geheim"),
+        )
+    )
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
+    assert not checks["HTTPS"].ok and "mit Kennwort geschützt" in checks["HTTPS"].message
+
+
+def test_the_role_names_loaded_and_configured_paper(services):
+    paths, _stowly, handler = services
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
+    assert checks["Rolle"].message.startswith('eingelegt unbekannt, eingetragen 62 mm endlos (media = "62").')
+    assert pairing.ROLE_RULE in checks["Rolle"].message and not checks["Rolle"].note
+    handler.loaded = {"id": "29", "kind": "endless", "width_mm": 29, "length_mm": None}
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
+    assert checks["Rolle"].ok and checks["Rolle"].note
+    assert checks["Rolle"].message.startswith("eingelegt 29 mm endlos, eingetragen 62 mm endlos")
+    handler.loaded = {"id": None, "kind": "die_cut", "width_mm": 102, "length_mm": 152}
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
+    assert checks["Rolle"].message.startswith("eingelegt 102 × 152 mm gestanzt,") and not checks["Rolle"].note
+
+
+RENDER_FAILED = {
+    "code": "render_failed",
+    "message": "Element 1 (qr): Der QR-Code passt nicht in sein Feld (4 Pixel je Modul, mindestens 6 sind nötig).",
+    "details": None,
+}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [(422, {"error": RENDER_FAILED}), (201, {"id": "x", "state": "failed", "error": RENDER_FAILED})],
+)
+def test_a_test_label_that_does_not_fit_the_roll_is_a_note(services, answer):
+    paths, _stowly, handler = services
+    handler.job_answer = answer
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, hostname="stowly-drucker"))
+    assert checks["Testetikett"].ok and checks["Testetikett"].note
+    assert checks["Testetikett"].message.startswith("nicht gedruckt, das Testetikett passt nicht")
+    assert "4 Pixel je Modul" in checks["Testetikett"].message
+
+
+def test_other_failures_of_the_test_label_stay_errors(services):
+    paths, _stowly, handler = services
+    handler.job_answer = (503, {"error": {"code": "queue_full", "message": "voll", "details": None}})
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, hostname="stowly-drucker"))
+    assert not checks["Testetikett"].ok
+    handler.job_answer = (
+        201,
+        {"id": "x", "state": "failed", "error": {"code": "printer_error", "message": "x"}},
+    )
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, hostname="stowly-drucker"))
+    assert not checks["Testetikett"].ok and "failed" in checks["Testetikett"].message
+
+
+def test_notes_show_as_hint_and_do_not_fail_the_command(services, capsys):
+    paths, _stowly, handler = services
+    handler.loaded = {"id": "29", "kind": "endless", "width_mm": 29, "length_mm": None}
+    arguments = ["selftest", "--config", str(paths.config), "--tls-dir", str(paths.tls), "--no-test-print"]
+    assert main([*arguments, "--state", str(paths.state)]) == 0
+    output = capsys.readouterr().out
+    assert "    Rolle: Hinweis, eingelegt 29 mm endlos" in output and "HTTPS: ok" in output

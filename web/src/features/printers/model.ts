@@ -6,13 +6,35 @@
  * - Zustände und Fehler der Etiketten
  * - welcher Drucker am Ende druckt (dieselbe Regel wie im Kern: `printerIdForJob`)
  * - wann das Zertifikat eines gekoppelten Pi bald abläuft
+ * - seit 0.8.0: Zertifikat und WLAN des Pi, wie er sie beim Prüfen meldet, und die Sätze zum Umschalten
  *
  * Was der Rahmen der App braucht (offene Etiketten, `viewJob`), steht in jobs.ts: So bleiben diese
  * Sätze aus dem Hauptpaket. Von dort kommen hier nur Typen; zur Laufzeit hängt model.ts nicht an
  * jobs.ts, sonst bekäme jobs.ts beim Bauen einen eigenen Teil neben dem Hauptpaket. Das Urteil nach
  * „Verbindung prüfen" und der Rat je Fehler stehen in verdict.ts.
  */
-import { formatDate, PI_CERT_WARN_DAYS, printerIdForJob, type DriverStatus, type HostHealth, type HouseholdSettings, type Printer, type PrinterErrorCode, type PrinterProblem, type PrinterStatus, type PrintFlushReport, type PrintJob, type PrintJobErrorCode, type PrintJobState, toLocalDate, type Zone } from "@/contract";
+import {
+  formatDate,
+  PI_CERT_WARN_DAYS,
+  printerIdForJob,
+  toLocalDate,
+  type DriverStatus,
+  type HostHealth,
+  type HouseholdSettings,
+  type Printer,
+  type PrinterErrorCode,
+  type PrinterProblem,
+  type PrinterStatus,
+  type PrintFlushReport,
+  type PrintJob,
+  type PrintJobErrorCode,
+  type PrintJobState,
+  type ServiceCertificate,
+  type ServiceNetwork,
+  type ServiceNetworkMode,
+  type ServiceRadioPower,
+  type Zone,
+} from "@/contract";
 import { plural } from "@/ui";
 
 import type { JobView, PrintData } from "./jobs";
@@ -109,12 +131,41 @@ export interface ProblemText {
   advice: string;
 }
 
+/** Seit 0.8.0: was die Oberfläche über den Pi und das Papier sonst noch weiß; alles freiwillig. */
+export interface ProblemContext {
+  /**
+   * Das Zertifikat, das der Pi in dieser Sitzung zuletzt gemeldet hat (`reportedCertificate`):
+   * Bei einem eigenen nennt der Rat die CA, die es ausgestellt hat, statt der von Stowly.
+   */
+  certificate?: ServiceCertificate | null;
+  /** Das höchste Format der Vorlagen des Haushalts: Ab Format 3 nennt „zu alt“, was fehlt. */
+  schema?: number;
+}
+
+/**
+ * Wem dieses Gerät für die https-Adresse des Pi vertrauen muss, im Dativ und bereit für ein
+ * folgendes Verb (der Nebensatz endet mit Komma).
+ */
+function trustedCa(certificate: ServiceCertificate | null | undefined): string {
+  if (certificate?.origin === "own") {
+    return `der CA, die das Zertifikat des Pi ausgestellt hat${certificate.issuer ? ` (${certificate.issuer})` : ""},`;
+  }
+  return "der CA von Stowly";
+}
+
 /**
  * Der Satz zu einem Grund, mit dem nächsten Schritt.
  * @param origin   Adresse dieser App (`location.origin`), für den Eintrag in der Konfiguration des Pi
  * @param fallback Satz des Kerns, falls er einen Grund nennt, den die Oberfläche noch nicht kennt
+ * @param context  seit 0.8.0: Zertifikat des Pi und Format der Vorlagen, soweit bekannt
  */
-export function problemText(problem: DeliveryProblem, printer: Pick<Printer, "connection"> | undefined, origin: string, fallback?: string | null): ProblemText {
+export function problemText(
+  problem: DeliveryProblem,
+  printer: Pick<Printer, "connection"> | undefined,
+  origin: string,
+  fallback?: string | null,
+  context: ProblemContext = {},
+): ProblemText {
   switch (problem) {
     default:
       return { title: fallback || "Der Druckdienst ist gerade nicht benutzbar.", advice: "Bitte später noch einmal versuchen." };
@@ -132,8 +183,21 @@ export function problemText(problem: DeliveryProblem, printer: Pick<Printer, "co
     case "unreachable":
       return {
         title: "Der Druckdienst antwortet auf keiner Adresse.",
+        advice: `Ist dieses Gerät im WLAN des Pi, und ist der Pi eingeschaltet? Für die HTTPS-Adresse muss dieses Gerät außerdem ${trustedCa(context.certificate)} vertrauen.`,
+      };
+    case "certificate":
+      return {
+        title: "Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.",
         advice:
-          "Ist dieses Gerät im WLAN des Pi, und ist der Pi eingeschaltet? Für die HTTPS-Adresse muss außerdem das Zertifikat des Pi auf diesem Gerät installiert sein.",
+          context.certificate?.origin === "own"
+            ? `Dieses Gerät muss ${trustedCa(context.certificate)} vertrauen: ihr Zertifikat auf diesem Gerät installieren und ihm vertrauen. Dann noch einmal prüfen.`
+            : "Dieses Gerät muss der CA von Stowly vertrauen: ihr Zertifikat laden, installieren und ihm vertrauen, wie beim Einrichten unter „Sichere Verbindung“. Dann noch einmal prüfen.",
+      };
+    case "mixed_content":
+      return {
+        title: "Der Browser sperrt die http-Adresse des Pi.",
+        advice:
+          "Stowly läuft hier über HTTPS, und daraus lässt dieser Browser keine Anfrage an eine http-Adresse zu. Direkt drucken geht so nur über eine https-Adresse des Pi: Fehlt sie unter „Bearbeiten“, den Pi neu koppeln.",
       };
     case "permission":
       return {
@@ -164,7 +228,7 @@ export function problemText(problem: DeliveryProblem, printer: Pick<Printer, "co
       };
     case "outdated":
       return {
-        title: "Der Druckdienst ist zu alt für das Papier des Haushalts.",
+        title: (context.schema ?? 2) >= 3 ? "Der Druckdienst kann noch keine gedrehten Etiketten." : "Der Druckdienst ist zu alt für das Papier des Haushalts.",
         advice:
           "Den Pi neu koppeln: „Raspberry Pi koppeln“, dann „Vorhandenen Drucker übernehmen“. Das spielt den neuen Druckdienst ein; Token und Drucker bleiben. Bis dahin bleiben die Etiketten ausstehend, falsch gedruckt wird nichts.",
       };
@@ -176,9 +240,12 @@ export function problemText(problem: DeliveryProblem, printer: Pick<Printer, "co
   }
 }
 
-/** Bei diesen Gründen hilft bei einem direkten Drucker der Notweg über die Seite des Druckdienstes. */
+/**
+ * Bei diesen Gründen hilft bei einem direkten Drucker der Notweg über die Seite des Druckdienstes:
+ * Die Seite des Pi öffnet der Browser als eigenen Tab, für den keine dieser Sperren gilt.
+ */
 export function handoffHelps(problem: DeliveryProblem | null | undefined): boolean {
-  return problem === "unreachable" || problem === "permission" || problem === "insecure_context";
+  return problem === "unreachable" || problem === "permission" || problem === "insecure_context" || problem === "certificate" || problem === "mixed_content";
 }
 
 /** Was ein Zustellversuch gebracht hat, in einem Satz. */
@@ -526,4 +593,117 @@ export function certificateWarningTitle(name: string, days: number, notAfter: st
   }
   const day = formatDate(toLocalDate(new Date(Date.parse(notAfter))));
   return days === 0 ? `Das Zertifikat des Pi „${name}“ läuft heute ab.` : `Das Zertifikat des Pi „${name}“ läuft in ${plural(days, "Tag", "Tagen")} ab (${day}).`;
+}
+
+/**
+ * Seit 0.8.0: der Ablauf, nach dem sich die Warnung richtet. Was der Pi beim Prüfen meldet, geht vor
+ * (auch ein eigenes Zertifikat); meldet er HTTPS als aus (`null`), läuft nichts ab. Hat er nichts
+ * gemeldet (nicht geprüft, Druckdienst vor 0.8.0), gilt der Ablauf aus der Kopplung.
+ */
+export function certificateExpiry(reported: ServiceCertificate | null | undefined, paired: string | null | undefined): string | null {
+  if (reported === undefined) {
+    return paired ?? null;
+  }
+  return reported?.not_after ?? null;
+}
+
+// --------------------------------------------------------------------------------------
+// Zertifikat und WLAN des Pi, wie er sie beim Prüfen meldet (seit 0.8.0)
+// --------------------------------------------------------------------------------------
+
+/** Ein Zeitpunkt als Datum („13.03.2029"); null, wenn er sich nicht lesen lässt. */
+function dateText(value: string): string | null {
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : formatDate(toLocalDate(new Date(ms)));
+}
+
+/** Das Zertifikat des Pi in Worten: „Zertifikat von Stowly bis 13.03.2029", „eigenes Zertifikat (Aussteller Heim-CA) bis …". */
+export function certificateText(certificate: ServiceCertificate): string {
+  const day = certificate.not_after === null ? null : dateText(certificate.not_after);
+  const until = day === null ? "" : ` bis ${day}`;
+  if (certificate.origin === "own") {
+    return `eigenes Zertifikat${certificate.issuer ? ` (Aussteller ${certificate.issuer})` : ""}${until}`;
+  }
+  return `Zertifikat von Stowly${until}`;
+}
+
+/** Wie ein eigenes Zertifikat erneuert wird: nicht durch neu koppeln, sondern auf dem Pi. */
+export const OWN_CERTIFICATE_RENEWAL =
+  "Es ist ein eigenes Zertifikat: Neu koppeln ersetzt es nicht. Ein neues spielt auf dem Pi der Befehl „cert --own“ ein; wie, steht in pi/README.md unter „Eigenes Zertifikat“.";
+
+/** Die Reichweite im eigenen WLAN in Worten. */
+export const RADIO_POWER_LABELS: Record<ServiceRadioPower, string> = { normal: "normal", medium: "mittel", low: "gering" };
+
+/** Ein WLAN des Pi in Worten: „Heim-WLAN" oder „eigenes WLAN „Stowly-Keller“". */
+export function networkName(mode: ServiceNetworkMode, ownSsid: string | null): string {
+  if (mode === "home") {
+    return "Heim-WLAN";
+  }
+  return ownSsid ? `eigenes WLAN „${ownSsid}“` : "eigenes WLAN";
+}
+
+/** Der Satz für ältere Druckdienste am Pi, die das WLAN nicht umschalten können. */
+export const NETWORK_NEEDS_UPDATE = "Umschalten kann erst der neue Druckdienst; einmal neu koppeln.";
+
+/** Das WLAN des Pi als Angaben für die Karte: welches, wie lange, die Reichweite, ein Wechsel, der letzte Fehler. */
+export function networkFacts(network: ServiceNetwork): Fact[] {
+  const facts: Fact[] = [
+    {
+      key: "network",
+      label: "WLAN",
+      value: `${networkName(network.mode, network.own_ssid)}${network.persistent ? "" : ", gilt bis zum Ausschalten"}`,
+      tone: "neutral",
+    },
+  ];
+  if (network.mode === "own") {
+    facts.push({ key: "power", label: "Reichweite", value: RADIO_POWER_LABELS[network.power] ?? network.power, tone: "neutral" });
+  }
+  if (network.switching) {
+    facts.push({ key: "switching", label: "Wechsel", value: "läuft gerade", tone: "warn" });
+  }
+  if (network.error) {
+    facts.push({ key: "network-error", label: "Letzter Wechsel", value: network.error, tone: "warn" });
+  }
+  return facts;
+}
+
+/** Was nach dem Umschalten gilt, je Ziel: der Satz im Dialog „WLAN des Pi“. */
+export function networkAfterText(mode: ServiceNetworkMode, ownSsid: string | null): string {
+  if (mode === "own") {
+    const where = ownSsid ? `im WLAN „${ownSsid}“` : "in seinem eigenen WLAN";
+    return `Danach erreichst du den Pi nur ${where}. Das Passwort steht auf dem QR-Code vom Einrichten. Läuft das eigene WLAN nach einer Minute nicht, kehrt der Pi ins Heim-WLAN zurück.`;
+  }
+  return "Danach ist der Pi wieder im Heim-WLAN und dort wie gewohnt erreichbar. Ist er nach zwei Minuten nicht verbunden, kehrt er ins eigene WLAN zurück.";
+}
+
+/** Warum es nicht mehr als „normal“ gibt. */
+export const RADIO_POWER_HINT = "Mehr als „normal“ geht nicht: Das ist schon die höchste erlaubte Sendeleistung. Weniger hält das eigene WLAN näher beim Pi.";
+
+/** Was nach einer Antwort des Pi auf den Auftrag gilt (202 oder 200). */
+export function networkResultText(outcome: "accepted" | "unchanged", network: ServiceNetwork, wanted: ServiceNetworkMode): string {
+  if (outcome === "unchanged") {
+    return "Es war nichts zu tun: Der Pi ist schon so eingestellt.";
+  }
+  if (!network.switching) {
+    return `Der Pi stellt die Reichweite auf „${RADIO_POWER_LABELS[network.power] ?? network.power}“.`;
+  }
+  if (wanted === "home") {
+    return "Der Pi wechselt jetzt ins Heim-WLAN. Gleich erreicht ihn dieses Gerät hier nicht mehr; das ist so gewollt. Dieses Gerät zurück ins Heim-WLAN bringen, dann „Verbindung prüfen“.";
+  }
+  const ssid = network.own_ssid;
+  const into = ssid ? `ins WLAN „${ssid}“` : "in sein eigenes WLAN";
+  const join = ssid ? `in das WLAN „${ssid}“` : "in das eigene WLAN des Pi";
+  return `Der Pi wechselt jetzt ${into}. Gleich erreicht ihn dieses Gerät hier nicht mehr; das ist so gewollt. Zum Drucken dieses Gerät ${join} bringen, dann „Verbindung prüfen“.`;
+}
+
+/** Warum der Pi nicht umschaltet (409 `network_conflict`, `details.reason`), mit dem Satz des Pi. */
+export function networkConflictText(reason: unknown, message: string): string {
+  switch (reason) {
+    case "not_set_up":
+      return "Das eigene WLAN ist auf dem Pi nicht eingerichtet. Eingerichtet wird es einmal mit access-point.sh; wie, steht in pi/README.md.";
+    case "switching":
+      return "Der Pi wechselt gerade schon das WLAN. Kurz warten, dann „Verbindung prüfen“.";
+    default:
+      return message.trim() === "" ? "Der Pi kann gerade nicht umschalten." : `Der Pi kann gerade nicht umschalten: ${message}`;
+  }
 }

@@ -6,14 +6,22 @@
  * Anmeldung (`CoreRuntime.server`), außer `labels.templates`, das nur liest, was der Sync gebracht
  * hat. Gespeichert wird hier nichts: Die Gestaltung liegt beim Server, die Vorlagen kommen über den
  * Sync, und das Produkt mit neuem Bild ebenso.
+ *
+ * Seit 0.8.0 gehen die neuen Angaben der Gestaltung (`turned`, `qr.module_px`, `qr.split`,
+ * `fields[].size_mm`) nur hinaus, wenn sie von ihrer Vorgabe abweichen (`withoutDefaults`), beim
+ * Speichern wie bei jeder Vorschau. Ein Server vor 0.8.0 lehnt sie ab, auch mit dem Vorgabewert; nach dem
+ * Rückweg des Updaters hält ein offener Tab womöglich noch diese App. So scheitern dort nur Gestaltungen,
+ * die das Neue nutzen, und zwar mit einem Satz, der das sagt (`NEEDS_SERVER_080`).
  */
 import {
   CoreError,
   ENDPOINTS,
+  isCoreError,
   isStoreInternalBarcode,
   isValidBarcode,
   type LabelDesign,
   type LabelDesignState,
+  type LabelLayout,
   type LabelPreview,
   type LabelPreviewInput,
   type LabelsApi,
@@ -33,6 +41,12 @@ export const LABEL_PREVIEW_TIMEOUT_MS = 20_000;
 export const REFRESH_WAIT_S = 8;
 /** … dazu der Weg. */
 export const REFRESH_TIMEOUT_MS = 12_000;
+
+/** Der Satz, wenn ein Server vor 0.8.0 eine Gestaltung mit Angaben seit 0.8.0 ablehnt. */
+export const NEEDS_SERVER_080 = "Das braucht Stowly 0.8.0 am Server. Der Server hier ist älter und kennt Drehen, „übereinander“ und Größen in mm noch nicht.";
+
+/** Die Schlüssel der Gestaltung seit 0.8.0; ein Server vor 0.8.0 lehnt sie als unbekannt ab. */
+const SINCE_080: ReadonlySet<string> = new Set(["turned", "module_px", "split", "size_mm"]);
 
 const LOOKUP_STATES: ReadonlySet<string> = new Set<LookupResultState>(["found", "not_found", "pending", "skipped", "disabled"]);
 
@@ -70,6 +84,58 @@ function isLookupResult(value: unknown): value is LookupResult {
     isTextOrNull(value.fetched_at ?? null) &&
     typeof (value.throttled ?? false) === "boolean"
   );
+}
+
+/** Ein Objekt ohne die genannten Schlüssel; die übrigen bleiben in ihrer Reihenfolge. */
+function omit<T extends object>(value: T, keys: readonly string[]): T {
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key))) as T;
+}
+
+/**
+ * Eine Gestaltung einer Etikettenart, wie sie hinausgeht: ohne die Angaben seit 0.8.0, die ihrer Vorgabe
+ * gleichen. `turned` nur, wenn es true ist; `module_px` und `size_mm` nur, wenn sie nicht null sind;
+ * `split` nur bei „übereinander“ (bei links und rechts verwirft der Server es ohnehin). Alles andere
+ * bleibt, wie es ist. Die Seite streicht dieselben Angaben (features/labels/model.ts); hier gilt es für
+ * jeden Aufruf, gleich woher er kommt.
+ */
+export function layoutWithoutDefaults(layout: LabelLayout): LabelLayout {
+  const qrDrop = [...((layout.qr.module_px ?? null) === null ? ["module_px"] : []), ...(layout.qr.side !== "stacked" || (layout.qr.split ?? null) === null ? ["split"] : [])];
+  return {
+    ...omit(layout, layout.turned === true ? [] : ["turned"]),
+    qr: omit(layout.qr, qrDrop),
+    fields: layout.fields.map((entry) => ((entry.size_mm ?? null) === null ? omit(entry, ["size_mm"]) : entry)),
+  };
+}
+
+export function withoutDefaults(design: LabelDesign): LabelDesign {
+  return { ...design, package: layoutWithoutDefaults(design.package), zone: layoutWithoutDefaults(design.zone) };
+}
+
+/**
+ * Lehnt hier ein Server vor 0.8.0 die Angaben seit 0.8.0 ab? Er antwortet 422 mit den Fehlern von
+ * pydantic: ein unbekannter Schlüssel (`extra_forbidden`) oder „übereinander“ als unbekannte Lage
+ * (`enum` an `qr.side`; links und rechts kennt er).
+ */
+function rejectsSince080(error: unknown): error is CoreError {
+  if (!isCoreError(error, "invalid") || !Array.isArray(error.details.errors)) {
+    return false;
+  }
+  return error.details.errors.some((entry: unknown) => {
+    if (!isRecord(entry) || !Array.isArray(entry.loc)) {
+      return false;
+    }
+    const loc = entry.loc.map(String);
+    const last = loc.at(-1) ?? "";
+    return (entry.type === "extra_forbidden" && SINCE_080.has(last)) || (entry.type === "enum" && last === "side" && loc.at(-2) === "qr");
+  });
+}
+
+/** Ein Fehler, wie die Seite ihn zeigt: Bei einem Server vor 0.8.0 sagt der Satz, was fehlt; die Stelle (`errors`) bleibt. */
+function olderServer(error: unknown): never {
+  if (rejectsSince080(error)) {
+    throw new CoreError("invalid", NEEDS_SERVER_080, { ...error.details });
+  }
+  throw error;
 }
 
 /** Die Aufrufe dieses Teils, gebaut auf `ApiClient`. */
@@ -126,8 +192,8 @@ export function createLabels(runtime: CoreRuntime, fetchFn: FetchLike, deps: Lab
   return {
     labels: {
       design: () => server((token) => client.design(token, ENDPOINTS.get_label_design)),
-      preview: (input) => server((token) => client.preview(token, input)),
-      save: (design) => changed((token) => client.design(token, ENDPOINTS.put_label_design, design)),
+      preview: (input) => server((token) => client.preview(token, { ...input, layout: layoutWithoutDefaults(input.layout) })).catch(olderServer),
+      save: (design) => changed((token) => client.design(token, ENDPOINTS.put_label_design, withoutDefaults(design))).catch(olderServer),
       reset: () => changed((token) => client.design(token, ENDPOINTS.reset_label_design)),
       async templates(): Promise<LabelTemplatesInfo> {
         await runtime.ready;

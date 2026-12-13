@@ -1,0 +1,1038 @@
+"""Der WLAN-Helfer und das Einrichten des eigenen WLANs als Skripte (pi/network.sh, pi/access-point.sh, die
+Units; seit 0.8.0, docs/plan-0.8.md, Teil 4).
+
+Die Skripte laufen hier wirklich unter bash, mit einem Wurzelverzeichnis unter ``tmp_path``
+(``STOWLY_PI_ROOT``) und nachgebildeten Befehlen vorn im PATH: ``systemctl``, ``nmcli``, ``iw``, ``ip``,
+``mount``, ``sync``, ``rfkill``, ``id``, ``systemd-run``, ``hostapd`` und ``dnsmasq``. Sie spielen ein
+WLAN, das sich umschalten lässt, und schreiben jeden Aufruf mit. Das Python des venv ist das Python der
+Tests mit dem Druckdienst aus dem Checkout. Zeiten sind kurz (``STOWLY_NETWORK_*``).
+
+Ohne bash (Windows ohne Git for Windows) werden diese Tests übersprungen. Unter Git Bash fehlen Verweise und
+Dateirechte wie am Pi; die Tests dazu laufen nur unter POSIX.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from wlan_support import HOSTAPD_07, PI, address_unit_07, make_certificate
+
+from stowly_print import access_point, network
+from stowly_print.model import NetworkMode, RadioPower
+
+PRINT_DIR = Path(__file__).resolve().parents[1]
+PI_DIR = PRINT_DIR.parent / "pi"
+PASSWORD = "geheim-und-lang-genug"
+POSIX = os.name == "posix"
+
+
+def find_bash() -> str | None:
+    found = shutil.which("bash")
+    if found and os.name == "nt" and "system32" in found.lower():
+        return None  # der Starter von WSL, kein Git Bash
+    return found
+
+
+BASH = find_bash()
+pytestmark = pytest.mark.skipif(BASH is None, reason="kein bash gefunden (unter Windows: Git for Windows)")
+
+# --- Nachgebildete Befehle -------------------------------------------------------------------------------------
+
+FAKES = {
+    "systemctl": r"""
+echo "systemctl $*" >>"$FAKE/calls"
+now=0
+args=()
+for a in "$@"; do
+  case "$a" in
+    --now) now=1 ;;
+    --quiet | -q | --no-pager | --no-block) ;;
+    *) args+=("$a") ;;
+  esac
+done
+command=${args[0]:-}
+units=("${args[@]:1}")
+mkdir -p "$FAKE/active" "$FAKE/failed" "$FAKE/enabled"
+case "$command" in
+  is-active) for u in "${units[@]}"; do [ -e "$FAKE/active/$u" ] || exit 3; done ;;
+  is-failed) for u in "${units[@]}"; do [ -e "$FAKE/failed/$u" ] || exit 1; done ;;
+  is-enabled) for u in "${units[@]}"; do [ -e "$FAKE/enabled/$u" ] || exit 1; done ;;
+  start | restart)
+    rc=0
+    for u in "${units[@]}"; do
+      if [ -e "$FAKE/fail-start/$u" ]; then
+        rm -f "$FAKE/active/$u"; touch "$FAKE/failed/$u"; rc=1
+      else
+        rm -f "$FAKE/failed/$u"; touch "$FAKE/active/$u"
+        # ExecStartPost von stowly-hostapd.service
+        if [ "$u" = stowly-hostapd.service ]; then
+          bash "$STOWLY_PI_ROOT/opt/stowly-print/pi/network.sh" txpower >>"$FAKE/txpower-hook" 2>&1 || true
+        fi
+      fi
+    done
+    exit "$rc"
+    ;;
+  stop)
+    for u in "${units[@]}"; do
+      rm -f "$FAKE/active/$u"
+      # BindsTo=: dnsmasq geht mit hostapd.
+      if [ "$u" = stowly-hostapd.service ]; then rm -f "$FAKE/active/stowly-dnsmasq.service"; fi
+    done
+    ;;
+  reset-failed) for u in "${units[@]}"; do rm -f "$FAKE/failed/$u"; done ;;
+  enable) for u in "${units[@]}"; do touch "$FAKE/enabled/$u"; [ "$now" -eq 0 ] || touch "$FAKE/active/$u"; done ;;
+  disable) for u in "${units[@]}"; do rm -f "$FAKE/enabled/$u"; [ "$now" -eq 0 ] || rm -f "$FAKE/active/$u"; done ;;
+esac
+exit 0
+""",
+    "nmcli": r"""
+echo "nmcli $*" >>"$FAKE/calls"
+state="$FAKE/nm-wlan0"
+[ -f "$state" ] || echo connected >"$state"
+while [ "${1:-}" = --wait ] || [ "${1:-}" = -w ]; do shift 2; done
+case "$*" in
+  "-t -f DEVICE,TYPE,STATE device")
+    echo "wlan0:wifi:$(cat "$state")"
+    if [ -f "$FAKE/nm-eth0" ]; then echo "eth0:ethernet:$(cat "$FAKE/nm-eth0")"; fi
+    echo "lo:loopback:connected (externally)"
+    ;;
+  "device set wlan0 managed no") echo unmanaged >"$state" ;;
+  "device set wlan0 managed yes" | "device connect wlan0")
+    if [ -e "$FAKE/home-fails" ]; then
+      echo disconnected >"$state"
+      [ "$1" = device ] && [ "$2" = connect ] && exit 4
+    else
+      echo connected >"$state"
+    fi
+    ;;
+esac
+exit 0
+""",
+    "iw": r"""
+echo "iw $*" >>"$FAKE/calls"
+case "$*" in
+  "dev wlan0 info")
+    echo "Interface wlan0"
+    if [ -e "$FAKE/active/stowly-hostapd.service" ] || [ -e "$FAKE/active/hostapd.service" ]; then
+      printf '\ttype AP\n'
+    else
+      printf '\ttype managed\n'
+    fi
+    printf '\ttxpower %s dBm\n' "$(cat "$FAKE/txpower" 2>/dev/null || echo 31.00)"
+    ;;
+  "dev wlan0 set txpower auto") [ ! -e "$FAKE/iw-fails" ] || exit 1; echo 31.00 >"$FAKE/txpower" ;;
+  "dev wlan0 set txpower fixed 1200") [ ! -e "$FAKE/iw-fails" ] || exit 1; echo 12.00 >"$FAKE/txpower" ;;
+  "dev wlan0 set txpower fixed 600") [ ! -e "$FAKE/iw-fails" ] || exit 1; echo 6.00 >"$FAKE/txpower" ;;
+  *) exit 1 ;;
+esac
+""",
+    "ip": r"""
+echo "ip $*" >>"$FAKE/calls"
+own="$FAKE/addr-wlan0"
+entry() {
+  if [ -n "$2" ]; then
+    printf ',{"ifname":"%s","addr_info":[{"family":"inet","local":"%s","prefixlen":%s}]}' "$1" "${2%/*}" "${2#*/}"
+  else
+    printf ',{"ifname":"%s","addr_info":[]}' "$1"
+  fi
+}
+case "$*" in
+  "-j -4 address")
+    printf '[{"ifname":"lo","addr_info":[{"family":"inet","local":"127.0.0.1","prefixlen":8}]}'
+    entry wlan0 "$(cat "$own" 2>/dev/null)"
+    if [ -f "$FAKE/addr-eth0" ]; then entry eth0 "$(cat "$FAKE/addr-eth0")"; fi
+    printf ']\n'
+    ;;
+  "-4 -o address show dev wlan0")
+    if [ -s "$own" ]; then
+      printf '3: wlan0    inet %s brd 0.0.0.0 scope global wlan0\\       valid_lft forever\n' "$(cat "$own")"
+    fi
+    ;;
+  "address flush dev wlan0") rm -f "$own" ;;
+  "address add "*" dev wlan0" | "address replace "*" dev wlan0") echo "$3" >"$own" ;;
+  "link set wlan0 up" | "link show wlan0") ;;
+  *) exit 1 ;;
+esac
+""",
+    "mount": 'echo "mount $*" >>"$FAKE/calls"\n[ ! -e "$FAKE/mount-fails" ] || exit 32\n',
+    "sync": 'echo "sync $*" >>"$FAKE/calls"\n',
+    "rfkill": 'echo "rfkill $*" >>"$FAKE/calls"\n',
+    "id": (
+        'if [ "${1:-}" = -u ] && [ -n "${2:-}" ]; then echo "${FAKE_OWNER_UID:-0}"\n'
+        'elif [ "${1:-}" = -u ]; then echo "${FAKE_UID:-0}"\nelse echo "uid=0(root)"; fi\n'
+    ),
+    "systemd-run": (
+        'echo "systemd-run $*" >>"$FAKE/calls"\n'
+        'while [ $# -gt 0 ] && [ "${1#-}" != "$1" ]; do shift; done\nexec "$@"\n'
+    ),
+    "hostapd": 'echo "hostapd $*" >>"$FAKE/calls"\n',
+    "dnsmasq": 'echo "dnsmasq $*" >>"$FAKE/calls"\n[ ! -e "$FAKE/dnsmasq-test-fails" ] || exit 1\n',
+}
+
+
+class Pi:
+    """Ein Pi im Kleinen: Wurzelverzeichnis, nachgebildete Befehle, Skripte und Python des venv."""
+
+    def __init__(self, base: Path) -> None:
+        self.root = base / "root"
+        self.fake = base / "fake"
+        self.bin = base / "bin"
+        for folder in (self.fake, self.bin):
+            folder.mkdir(parents=True)
+        self.prefix = self.root / "opt" / "stowly-print"
+        (self.prefix / "pi").mkdir(parents=True)
+        for name in ("network.sh", "access-point.sh"):
+            shutil.copy(PI_DIR / name, self.prefix / "pi" / name)
+        for name in (
+            "stowly-network.service",
+            "stowly-network-request.path",
+            "stowly-network-request.service",
+            "stowly-hostapd.service",
+            "stowly-dnsmasq.service",
+        ):
+            unit = self.root / "etc" / "systemd" / "system" / name
+            unit.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(PI_DIR / name, unit)
+        python = self.prefix / "venv" / "bin" / "python"
+        python.parent.mkdir(parents=True)
+        python.write_bytes(
+            (
+                "#!/usr/bin/env bash\n"
+                f"export PYTHONPATH={shlex.quote(PRINT_DIR.as_posix())}\n"
+                f"{shlex.quote(Path(sys.executable).as_posix())} \"$@\" | tr -d '\\r'\n"
+                'exit "${PIPESTATUS[0]}"\n'
+            ).encode()
+        )
+        python.chmod(0o755)
+        for name, body in FAKES.items():
+            (self.bin / name).write_bytes(f"#!/usr/bin/env bash\n{body.lstrip()}".encode())
+            (self.bin / name).chmod(0o755)
+        self.etc = self.root / "etc" / "stowly-print"
+        self.etc.mkdir(parents=True)
+        self.run_dir = self.root / "run" / "stowly-network"
+        self.request = self.root / "run" / "stowly-print" / network.REQUEST_NAME
+        self.request.parent.mkdir(parents=True)
+        self.write(self.root / "proc" / "mounts", "/dev/mmcblk0p2 / ext4 rw,noatime 0 0\n")
+        self.write(self.root / "proc" / "sys" / "net" / "ipv4" / "ip_forward", "1\n")
+        (self.root / "sys" / "class" / "net" / "wlan0").mkdir(parents=True)
+        # Im Heim-WLAN hat wlan0 die Adresse vom Router.
+        self.write(self.fake / "addr-wlan0", f"{PI}/24\n")
+        self.owner = os.getuid() if hasattr(os, "getuid") else 0
+
+    @staticmethod
+    def write(path: Path, text: str) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(text.encode())
+
+    # --- Lauf ----------------------------------------------------------------------------------------------------
+
+    def run(self, script: str, *arguments: str, stdin: str = "", **env: str) -> subprocess.CompletedProcess:
+        assert BASH is not None
+        environment = {
+            **os.environ,
+            "PATH": os.pathsep.join([str(self.bin), str(Path(BASH).parent), os.environ.get("PATH", "")]),
+            "STOWLY_PI_ROOT": self.root.as_posix(),
+            "FAKE": self.fake.as_posix(),
+            "FAKE_OWNER_UID": str(self.owner),
+            "STOWLY_NETWORK_OWN_TIMEOUT": "1",
+            "STOWLY_NETWORK_HOME_TIMEOUT": "1",
+            "STOWLY_NETWORK_SETTLE": "0",
+            "STOWLY_NETWORK_POLL": "0.1",
+            "STOWLY_NETWORK_LOCK_WAIT": "3",
+            "STOWLY_NETWORK_RELEASE_TIMEOUT": "0",
+            "STOWLY_NETWORK_IFACE_WAIT": "0",
+            "PYTHONIOENCODING": "utf-8",
+            **env,
+        }
+        result = subprocess.run(
+            [BASH, str(self.prefix / "pi" / script), *arguments],
+            input=stdin.encode(),
+            env=environment,
+            capture_output=True,
+            timeout=180,
+            check=False,
+        )
+        return subprocess.CompletedProcess(
+            result.args, result.returncode, result.stdout.decode("utf-8"), result.stderr.decode("utf-8")
+        )
+
+    def network(self, *arguments: str, **env: str) -> subprocess.CompletedProcess:
+        return self.run("network.sh", *arguments, **env)
+
+    def access_point(self, *arguments: str, **env: str) -> subprocess.CompletedProcess:
+        return self.run("access-point.sh", *arguments, **env)
+
+    def place(self, data: bytes) -> subprocess.CompletedProcess:
+        """Der Druckdienst legt einen Auftrag ab, die Pfad-Unit startet den Helfer."""
+        self.request.write_bytes(data)
+        return self.network("request")
+
+    # --- Zustand ---------------------------------------------------------------------------------------------------
+
+    def set_up(self, **changes) -> None:
+        values = {"ssid": "Stowly-Keller", "password": PASSWORD}
+        values.update(changes)
+        self.write(self.etc / "access-point.conf", access_point.setup_text(access_point.Setup(**values)))
+
+    def save(self, mode: str, power: str = "normal", path: Path | None = None) -> None:
+        saved = access_point.Saved(NetworkMode(mode), RadioPower(power))
+        self.write(path or self.etc / "network.conf", access_point.saved_text(saved))
+
+    def saved(self, path: Path | None = None) -> access_point.Saved:
+        return access_point.read_saved(path or self.etc / "network.conf")
+
+    def state(self) -> network.HelperState:
+        return network.parse_state(json.loads((self.run_dir / "state.json").read_text(encoding="ascii")))
+
+    def info(self):
+        return network.HelperControl(
+            request_dir=self.request.parent, state_file=self.run_dir / "state.json", address_of=lambda _: None
+        ).info()
+
+    def calls(self) -> list[str]:
+        path = self.fake / "calls"
+        return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+    def forget_calls(self) -> None:
+        (self.fake / "calls").unlink(missing_ok=True)
+
+    def active(self, unit: str) -> bool:
+        return (self.fake / "active" / unit).exists()
+
+    def address(self) -> str | None:
+        path = self.fake / "addr-wlan0"
+        return path.read_text(encoding="utf-8").strip() if path.exists() else None
+
+    def fail(self, what: str) -> None:
+        """Lässt etwas scheitern: home-fails, iw-fails, mount-fails, fail-start/UNIT."""
+        self.write(self.fake / what, "")
+
+    def heal(self, what: str) -> None:
+        (self.fake / what).unlink()
+
+    def reboot(self) -> None:
+        """Strom aus und an: /run ist leer, kein Dienst läuft, NetworkManager verbindet wlan0."""
+        shutil.rmtree(self.root / "run")
+        self.request.parent.mkdir(parents=True)
+        shutil.rmtree(self.fake / "active", ignore_errors=True)
+        self.write(self.fake / "nm-wlan0", "connected\n")
+        self.write(self.fake / "addr-wlan0", f"{PI}/24\n")
+
+    def overlay(self) -> Path:
+        """Schreibschutz wie mit overlayroot: Die Karte liegt nur lesbar unter /media/root-ro."""
+        self.write(
+            self.root / "proc" / "mounts",
+            "overlayroot / overlay rw,relatime,lowerdir=/media/root-ro,upperdir=/media/root-rw/overlay 0 0\n"
+            "/dev/mmcblk0p2 /media/root-ro ext4 ro,relatime 0 0\n",
+        )
+        lower = self.root / "media" / "root-ro" / "etc" / "stowly-print"
+        lower.mkdir(parents=True)
+        return lower / "network.conf"
+
+
+@pytest.fixture
+def pi(tmp_path) -> Pi:
+    return Pi(tmp_path)
+
+
+def started(pi: Pi, unit: str) -> bool:
+    return any(re.fullmatch(rf"systemctl (re)?start .*\b{re.escape(unit)}\b.*", call) for call in pi.calls())
+
+
+def assert_ok(result: subprocess.CompletedProcess) -> None:
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+# --- Statisch ----------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["network.sh", "access-point.sh", "install.sh", "overlay.sh"])
+def test_the_scripts_are_valid_bash(name):
+    assert BASH is not None
+    result = subprocess.run([BASH, "-n", str(PI_DIR / name)], capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+
+def unit(name: str) -> str:
+    return (PI_DIR / name).read_text(encoding="utf-8")
+
+
+def test_hostapd_and_dnsmasq_never_start_by_themselves():
+    for name in ("stowly-hostapd.service", "stowly-dnsmasq.service"):
+        assert "[Install]" not in unit(name), name
+        assert "ConditionPathExists=/run/stowly-network/" in unit(name)
+    dnsmasq = unit("stowly-dnsmasq.service")
+    assert "BindsTo=stowly-hostapd.service" in dnsmasq
+    assert "--conf-file=/run/stowly-network/dnsmasq.conf" in dnsmasq
+    hostapd = unit("stowly-hostapd.service")
+    assert "ExecStartPost=-/bin/bash /opt/stowly-print/pi/network.sh txpower" in hostapd
+    assert "/run/stowly-network/hostapd.conf" in hostapd
+
+
+def test_the_helper_runs_at_boot_and_on_request():
+    boot = unit("stowly-network.service")
+    assert "ExecStart=/bin/bash /opt/stowly-print/pi/network.sh boot" in boot
+    assert "After=NetworkManager.service" in boot and "WantedBy=multi-user.target" in boot
+    path = unit("stowly-network-request.path")
+    assert f"PathExists={network.REQUEST_DIR.as_posix()}/{network.REQUEST_NAME}" in path
+    request = unit("stowly-network-request.service")
+    assert "ExecStart=/bin/bash /opt/stowly-print/pi/network.sh request" in request
+    assert "StartLimitIntervalSec=0" in request and "After=stowly-network.service" in request
+    assert network.HELPER_UNIT.name == "stowly-network-request.path"
+    assert network.STATE_DIR == access_point.RUN_DIR
+
+
+def test_the_print_service_only_gets_its_runtime_directory():
+    service = unit("stowly-print.service")
+    for line in (
+        "User=stowly-print",
+        "NoNewPrivileges=yes",
+        "ProtectSystem=strict",
+        "ProtectHome=yes",
+        "RuntimeDirectory=stowly-print",
+        "RuntimeDirectoryMode=0755",
+        "RuntimeDirectoryPreserve=yes",
+    ):
+        assert line in service.splitlines(), line
+    settings = [line for line in service.splitlines() if not line.startswith("#")]
+    assert not any("sudo" in line or "Capability" in line for line in settings)
+
+
+def test_the_times_of_the_self_check():
+    script = (PI_DIR / "network.sh").read_text(encoding="utf-8")
+    assert 'OWN_TIMEOUT=$(number "${STOWLY_NETWORK_OWN_TIMEOUT:-}" 60)' in script
+    assert 'HOME_TIMEOUT=$(number "${STOWLY_NETWORK_HOME_TIMEOUT:-}" 120)' in script
+    assert 'SETTLE=$(number "${STOWLY_NETWORK_SETTLE:-}" 3)' in script
+
+
+def test_install_sh_brings_the_helper():
+    script = (PI_DIR / "install.sh").read_text(encoding="utf-8")
+    assert re.search(r"^  hostapd dnsmasq iw overlayroot$", script, re.MULTILINE)
+    for name in ("stowly-network.service", "stowly-network-request.path", "stowly-hostapd.service"):
+        assert name in script
+    assert 'bash "$PREFIX/pi/access-point.sh" --migrate --yes' in script
+    assert "systemctl enable --now stowly-network-request.path" in script
+    assert 'fail "Koppeln abgebrochen (Meldung oben)."' in script
+    assert "sudo bash $PREFIX/pi/network.sh home" in script
+
+
+# --- Start ---------------------------------------------------------------------------------------------------------
+
+
+def test_at_boot_without_a_saved_mode_the_pi_stays_home(pi):
+    pi.set_up()
+    assert_ok(pi.network("boot"))
+    state = pi.state()
+    assert (state.mode, state.switching, state.error, state.own_ssid) == (
+        NetworkMode.HOME,
+        False,
+        None,
+        "Stowly-Keller",
+    )
+    assert not started(pi, "stowly-hostapd.service") and not started(pi, "stowly-dnsmasq.service")
+    assert not any("managed no" in call for call in pi.calls())
+    assert pi.address() == f"{PI}/24"  # NetworkManager behält wlan0
+
+
+def test_at_boot_a_broken_file_means_home(pi):
+    pi.set_up()
+    pi.write(pi.etc / "network.conf", "mode=keller\n")
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.HOME
+    assert not started(pi, "stowly-dnsmasq.service")
+
+
+def test_at_boot_the_saved_own_network_comes_up(pi):
+    pi.set_up()
+    pi.save("own", "low")
+    pi.write(pi.fake / "addr-wlan0", "")  # beim Start noch ohne Adresse
+    assert_ok(pi.network("boot"))
+    state = pi.state()
+    assert (state.mode, state.power, state.switching, state.persistent) == (
+        NetworkMode.OWN,
+        RadioPower.LOW,
+        False,
+        True,
+    )
+    assert pi.active("stowly-hostapd.service") and pi.active("stowly-dnsmasq.service")
+    # Ohne Zertifikat: 10.71.83.1/24 wie bis 0.7.x.
+    assert pi.address() == "10.71.83.1/24" and state.address == "10.71.83.1"
+    assert (
+        "unmanaged-devices+=interface-name:wlan0"
+        in (pi.root / "run/NetworkManager/conf.d/99-stowly-network.conf").read_text()
+    )
+    assert "nmcli device set wlan0 managed no" in pi.calls()
+    assert (pi.root / "proc/sys/net/ipv4/ip_forward").read_text().strip() == "0"
+    assert "iw dev wlan0 set txpower fixed 600" in pi.calls() and state.txpower == "6.00"
+    dnsmasq = (pi.run_dir / "dnsmasq.conf").read_text(encoding="utf-8").splitlines()
+    assert "port=0" in dnsmasq and "bind-interfaces" in dnsmasq
+    assert "dhcp-range=10.71.83.50,10.71.83.150,255.255.255.0,12h" in dnsmasq
+    if POSIX:
+        assert stat.S_IMODE((pi.run_dir / "hostapd.conf").stat().st_mode) == 0o600
+        assert stat.S_IMODE((pi.run_dir / "state.json").stat().st_mode) == 0o644
+
+
+def test_at_boot_a_failing_own_network_falls_back_home(pi):
+    pi.set_up()
+    pi.save("own")
+    pi.fail("fail-start/stowly-hostapd.service")
+    assert_ok(pi.network("boot"))
+    state = pi.state()
+    assert (state.mode, state.error) == (NetworkMode.HOME, "boot_failed")
+    assert not pi.active("stowly-dnsmasq.service") and not pi.active("stowly-hostapd.service")
+    assert not (pi.root / "run/NetworkManager/conf.d/99-stowly-network.conf").exists()
+    assert pi.calls()[-1] != "nmcli device set wlan0 managed no"
+    assert "nmcli device set wlan0 managed yes" in pi.calls()
+    assert pi.info().error == network.ERRORS["boot_failed"]
+
+
+def test_at_boot_without_setup_the_saved_mode_does_not_count(pi):
+    pi.save("own")
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.HOME
+    assert not started(pi, "stowly-hostapd.service")
+
+
+# --- Wechsel auf Auftrag ----------------------------------------------------------------------------------------------
+
+
+def test_a_request_switches_to_the_own_network_and_back(pi):
+    pi.set_up()
+    assert_ok(pi.network("boot"))
+    assert_ok(pi.place(b"mode=own\n"))
+    assert not pi.request.exists()
+    state = pi.state()
+    assert (state.mode, state.switching, state.error, state.persistent) == (
+        NetworkMode.OWN,
+        False,
+        None,
+        True,
+    )
+    assert pi.saved().mode is NetworkMode.OWN
+    assert pi.active("stowly-dnsmasq.service")
+    calls = pi.calls()
+    # Erst gibt NetworkManager frei, dann Adresse, hostapd, dnsmasq.
+    order = [
+        calls.index("nmcli device set wlan0 managed no"),
+        calls.index("ip address add 10.71.83.1/24 dev wlan0"),
+        calls.index("systemctl start stowly-hostapd.service"),
+        calls.index("systemctl start stowly-dnsmasq.service"),
+    ]
+    assert order == sorted(order)
+
+    pi.forget_calls()
+    assert_ok(pi.place(b"mode=home\n"))
+    state = pi.state()
+    assert (state.mode, state.switching, state.error, state.persistent) == (
+        NetworkMode.HOME,
+        False,
+        None,
+        True,
+    )
+    assert pi.saved().mode is NetworkMode.HOME
+    assert not pi.active("stowly-dnsmasq.service") and not pi.active("stowly-hostapd.service")
+    assert not (pi.root / "run/NetworkManager/conf.d/99-stowly-network.conf").exists()
+    calls = pi.calls()
+    assert calls.index("systemctl stop stowly-dnsmasq.service stowly-hostapd.service") < calls.index(
+        "nmcli device set wlan0 managed yes"
+    )
+    assert not (pi.run_dir / "hostapd.conf").exists()
+
+
+def test_the_own_network_keeps_the_address_of_the_certificate(pi):
+    make_certificate(pi.etc / "tls" / "pi.crt", ["10.71.83.1", PI])
+    pi.write(pi.etc / "stowly-print.toml", '[https]\ncertificate = "tls/pi.crt"\n')
+    pi.set_up()
+    assert_ok(pi.place(b"mode=own\n"))
+    assert pi.address() == f"{PI}/28"
+    assert pi.state().address == PI
+    assert (
+        "dhcp-range=192.168.1.21,192.168.1.30,255.255.255.240,12h"
+        in (pi.run_dir / "dnsmasq.conf").read_text()
+    )
+    assert pi.saved().address == access_point.IPv4Address(PI)
+    # Nach dem Neustart hat wlan0 noch keine Adresse: Die vom letzten Wechsel bleibt.
+    pi.reboot()
+    pi.write(pi.fake / "addr-wlan0", "")
+    assert_ok(pi.network("boot"))
+    assert pi.address() == f"{PI}/28"
+
+
+def test_a_second_interface_in_the_same_network_keeps_the_pi_home(pi):
+    make_certificate(pi.etc / "tls" / "pi.crt", [PI])
+    pi.write(pi.etc / "stowly-print.toml", '[https]\ncertificate = "tls/pi.crt"\n')
+    pi.write(pi.fake / "addr-eth0", "192.168.1.30/24\n")
+    pi.set_up()
+    assert_ok(pi.place(b"mode=own\n"))
+    state = pi.state()
+    assert (state.mode, state.error) == (NetworkMode.HOME, "own_conflict")
+    assert not started(pi, "stowly-hostapd.service")
+    assert not any("managed no" in call for call in pi.calls())
+    assert pi.saved().mode is NetworkMode.HOME
+
+
+def test_without_setup_the_own_network_is_refused(pi):
+    assert_ok(pi.place(b"mode=own\n"))
+    state = pi.state()
+    assert (state.mode, state.error, state.own_ssid) == (NetworkMode.HOME, "not_set_up", None)
+    assert not started(pi, "stowly-hostapd.service")
+
+
+def test_an_own_network_that_does_not_come_up_falls_back_home(pi):
+    pi.set_up()
+    pi.fail("fail-start/stowly-hostapd.service")
+    result = pi.place(b"mode=own\n")
+    assert_ok(result)
+    state = pi.state()
+    assert (state.mode, state.error, state.switching) == (NetworkMode.HOME, "own_failed", False)
+    assert not pi.active("stowly-dnsmasq.service")
+    assert "nmcli device set wlan0 managed yes" in pi.calls()
+    assert pi.saved().mode is NetworkMode.HOME
+    # Ein zweiter Versuch, nachdem hostapd beim ersten scheiterte.
+    assert pi.calls().count("systemctl reset-failed stowly-hostapd.service stowly-dnsmasq.service") >= 2
+
+
+def test_a_home_network_that_does_not_connect_falls_back_to_the_own(pi):
+    pi.set_up()
+    pi.save("own")
+    assert_ok(pi.network("boot"))
+    pi.fail("home-fails")
+    assert_ok(pi.place(b"mode=home\n"))
+    state = pi.state()
+    assert (state.mode, state.error) == (NetworkMode.OWN, "home_failed")
+    assert pi.active("stowly-hostapd.service") and pi.active("stowly-dnsmasq.service")
+    assert pi.saved().mode is NetworkMode.OWN
+    assert "nmcli --wait 1 device connect wlan0" in pi.calls()
+
+
+def test_a_connected_cable_counts_as_home(pi):
+    pi.set_up()
+    pi.save("own")
+    assert_ok(pi.network("boot"))
+    pi.fail("home-fails")
+    pi.write(pi.fake / "nm-eth0", "connected\n")
+    assert_ok(pi.place(b"mode=home\n"))
+    state = pi.state()
+    assert (state.mode, state.error) == (NetworkMode.HOME, None)
+    assert not pi.active("stowly-hostapd.service")
+
+
+def test_if_both_fail_the_pi_is_left_to_network_manager(pi):
+    pi.set_up()
+    pi.save("own")
+    assert_ok(pi.network("boot"))
+    pi.fail("home-fails")
+    pi.fail("fail-start/stowly-hostapd.service")
+    assert_ok(pi.place(b"mode=home\n"))
+    state = pi.state()
+    assert (state.mode, state.error) == (NetworkMode.HOME, "both_failed")
+    assert not pi.active("stowly-dnsmasq.service")
+    assert not (pi.root / "run/NetworkManager/conf.d/99-stowly-network.conf").exists()
+
+
+def test_a_request_for_the_current_mode_changes_nothing(pi):
+    pi.set_up()
+    assert_ok(pi.place(b"mode=home\n"))
+    assert pi.state().mode is NetworkMode.HOME
+    assert not started(pi, "stowly-hostapd.service")
+    assert not any(call.startswith(("nmcli device", "mount", "ip address")) for call in pi.calls())
+
+
+# --- Ungültige Aufträge ------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "data",
+    [b"mode=own " + b"x" * 60, b"mode=own; reboot\n", b"mode=own\nmode=home\n", b"power=max\n", b"\xff\n"],
+)
+def test_an_invalid_request_is_discarded_and_noted(pi, data):
+    pi.set_up()
+    result = pi.place(data)
+    assert_ok(result)
+    assert not pi.request.exists()
+    state = pi.state()
+    assert (state.mode, state.error) == (NetworkMode.HOME, "invalid_request")
+    assert not started(pi, "stowly-hostapd.service")
+    assert "reboot" not in result.stdout + result.stderr  # nie der Inhalt
+
+
+def test_a_request_of_another_owner_is_discarded(pi):
+    pi.set_up()
+    pi.request.write_bytes(b"mode=own\n")
+    assert_ok(pi.network("request", FAKE_OWNER_UID=str(pi.owner + 1)))
+    assert pi.state().error == "invalid_request"
+    assert not pi.request.exists()
+    assert not started(pi, "stowly-hostapd.service")
+
+
+@pytest.mark.skipif(not POSIX, reason="Git Bash legt Verweise als Kopie an")
+def test_a_link_as_request_is_never_followed(pi, tmp_path):
+    target = tmp_path / "ziel"
+    target.write_bytes(b"mode=own\n")
+    pi.set_up()
+    pi.request.symlink_to(target)
+    assert_ok(pi.network("request"))
+    assert pi.state().error == "invalid_request"
+    assert not pi.request.is_symlink() and target.exists()
+    assert not started(pi, "stowly-hostapd.service")
+
+
+def test_without_a_request_the_helper_does_nothing(pi):
+    assert_ok(pi.network("request"))
+    assert not (pi.run_dir / "state.json").exists()
+
+
+# --- Reichweite ------------------------------------------------------------------------------------------------------
+
+
+def test_the_power_at_home_is_stored_and_applied_in_the_own_network(pi):
+    pi.set_up()
+    assert_ok(pi.place(b"power=low\n"))
+    assert not any("set txpower" in call for call in pi.calls())
+    assert (pi.state().power, pi.saved().power, pi.saved().mode) == (
+        RadioPower.LOW,
+        RadioPower.LOW,
+        NetworkMode.HOME,
+    )
+    assert_ok(pi.place(b"mode=own\n"))
+    assert "iw dev wlan0 set txpower fixed 600" in pi.calls()
+    assert (pi.state().power, pi.state().txpower) == (RadioPower.LOW, "6.00")
+
+
+def test_the_power_in_the_own_network_changes_at_once(pi):
+    pi.set_up()
+    pi.save("own")
+    assert_ok(pi.network("boot"))
+    assert_ok(pi.place(b"power=medium\n"))
+    state = pi.state()
+    assert (state.mode, state.power, state.txpower, state.error) == (
+        NetworkMode.OWN,
+        RadioPower.MEDIUM,
+        "12.00",
+        None,
+    )
+    assert (pi.saved().mode, pi.saved().power) == (NetworkMode.OWN, RadioPower.MEDIUM)
+    assert_ok(pi.place(b"mode=home power=normal\n"))
+    assert (pi.saved().mode, pi.saved().power) == (NetworkMode.HOME, RadioPower.NORMAL)
+    # Nie mehr als die Vorgabe des Treibers: nur auto, 12 dBm und 6 dBm.
+    settings = {call for call in pi.calls() if "set txpower" in call}
+    assert settings <= {
+        "iw dev wlan0 set txpower auto",
+        "iw dev wlan0 set txpower fixed 1200",
+        "iw dev wlan0 set txpower fixed 600",
+    }
+
+
+def test_a_power_the_driver_refuses_is_noted(pi):
+    pi.set_up()
+    pi.save("own")
+    assert_ok(pi.network("boot"))
+    pi.fail("iw-fails")
+    assert_ok(pi.place(b"power=low\n"))
+    assert (pi.state().mode, pi.state().error) == (NetworkMode.OWN, "power_failed")
+
+
+def test_the_hook_of_hostapd_sets_the_power_again(pi):
+    pi.set_up()
+    pi.save("own", "medium")
+    assert_ok(pi.network("boot"))
+    pi.write(pi.fake / "txpower", "31.00\n")
+    assert_ok(pi.network("txpower"))
+    assert (pi.fake / "txpower").read_text().strip() == "12.00"
+
+
+def test_the_power_by_hand(pi):
+    pi.set_up()
+    pi.save("own")
+    assert_ok(pi.network("boot"))
+    result = pi.network("power", "gering")
+    assert_ok(result)
+    assert pi.state().power is RadioPower.LOW
+    assert "Reichweite im eigenen WLAN: gering" in result.stdout
+    assert pi.network("power", "maximal").returncode == 1
+
+
+# --- Schreibschutz -----------------------------------------------------------------------------------------------------
+
+
+def test_with_write_protection_the_mode_is_written_past_it(pi):
+    lower = pi.overlay()
+    pi.set_up()
+    assert_ok(pi.place(b"mode=own\n"))
+    calls = pi.calls()
+    lower_path = (pi.root / "media" / "root-ro").as_posix()
+    rw, ro = (
+        calls.index(f"mount -o remount,rw {lower_path}"),
+        calls.index(f"mount -o remount,ro {lower_path}"),
+    )
+    assert rw < calls.index("sync ") < ro
+    assert pi.saved(lower).mode is NetworkMode.OWN
+    assert pi.saved().mode is NetworkMode.OWN  # die Sicht bis zum Ausschalten
+    assert pi.state().persistent
+    lines = pi.network("status").stdout.splitlines()
+    assert lines[0] == "WLAN: eigenes WLAN „Stowly-Keller“, gilt auch nach Strom aus und an"
+
+
+def test_if_the_card_cannot_be_written_the_switch_holds_until_power_off(pi):
+    lower = pi.overlay()
+    pi.set_up()
+    pi.fail("mount-fails")
+    result = pi.place(b"mode=own\n")
+    assert_ok(result)
+    state = pi.state()
+    assert (state.mode, state.persistent) == (NetworkMode.OWN, False)
+    assert not lower.exists()
+    assert "nur bis zum Ausschalten" in result.stdout
+    assert (
+        pi.network("status", "--short").stdout
+        == "WLAN: eigenes WLAN „Stowly-Keller“, gilt nur bis zum Ausschalten\n"
+    )
+    assert not pi.info().persistent
+
+
+# --- Von Hand ------------------------------------------------------------------------------------------------------------
+
+
+def test_by_hand_the_switch_runs_as_its_own_unit(pi):
+    pi.set_up()
+    result = pi.network("own")
+    assert_ok(result)
+    assert any(
+        call.startswith("systemd-run --unit=stowly-network-manual --collect --wait --quiet /bin/bash ")
+        and call.endswith(" --here own")
+        for call in pi.calls()
+    )
+    assert "journalctl -u stowly-network-manual" in result.stdout
+    assert pi.state().mode is NetworkMode.OWN
+    assert "WLAN: eigenes WLAN" in result.stdout
+
+
+def test_status_needs_no_root_but_switching_does(pi):
+    pi.set_up()
+    status = pi.network("status", FAKE_UID="1000")
+    assert status.returncode == 0 and status.stdout.startswith("WLAN: unbekannt")
+    refused = pi.network("home", FAKE_UID="1000")
+    assert refused.returncode == 1 and "sudo" in refused.stderr
+
+
+def test_the_lock_keeps_two_switches_apart(pi):
+    pi.set_up()
+    (pi.run_dir / "lock").mkdir(parents=True)
+    (pi.run_dir / "lock" / "pid").write_text(str(os.getpid()) if POSIX else "1", encoding="ascii")
+    if POSIX:
+        blocked = pi.network("--here", "own", STOWLY_NETWORK_LOCK_WAIT="1")
+        assert blocked.returncode == 1 and "Wechsel" in blocked.stderr
+    # Ein Lauf, der ohne Aufräumen endete, hält die Sperre nicht.
+    (pi.run_dir / "lock" / "pid").write_text("999999", encoding="ascii")
+    assert_ok(pi.network("--here", "own"))
+    assert pi.state().mode is NetworkMode.OWN
+    assert not (pi.run_dir / "lock").exists()
+
+
+# --- access-point.sh ---------------------------------------------------------------------------------------------------
+
+
+def test_the_old_call_ends_in_the_own_network_after_the_reboot(pi):
+    result = pi.access_point("--ssid", "Stowly-Keller", "--password", PASSWORD, "--channel", "11", "--yes")
+    assert_ok(result)
+    assert access_point.read_setup(pi.etc / "access-point.conf") == access_point.Setup(
+        ssid="Stowly-Keller", password=PASSWORD, channel=11
+    )
+    if POSIX:
+        assert stat.S_IMODE((pi.etc / "access-point.conf").stat().st_mode) == 0o600
+    assert pi.saved().mode is NetworkMode.OWN
+    # Eingeschaltet wird erst beim Neustart (oder aus der App).
+    assert not started(pi, "stowly-hostapd.service")
+    assert pi.state().own_ssid == "Stowly-Keller" and pi.state().mode is NetworkMode.HOME
+    assert any(call.startswith("dnsmasq --test --conf-file=") for call in pi.calls())
+    assert "sudo reboot" in result.stdout
+    pi.reboot()
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.OWN and pi.active("stowly-dnsmasq.service")
+
+
+def test_set_up_only_and_stay_home(pi):
+    result = pi.access_point("--ssid", "Stowly-Keller", "--generate-password", "--stay-home", "--yes")
+    assert_ok(result)
+    setup = access_point.read_setup(pi.etc / "access-point.conf")
+    assert setup is not None and len(setup.password) == 20
+    assert pi.saved().mode is NetworkMode.HOME
+    pi.reboot()
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.HOME and not started(pi, "stowly-dnsmasq.service")
+    # Umschalten aus der App geht.
+    assert_ok(pi.place(b"mode=own\n"))
+    assert pi.state().mode is NetworkMode.OWN
+
+
+def test_the_password_goes_nowhere_else(pi):
+    result = pi.access_point("--ssid", "Stowly-Keller", "--password-file", str(pi.fake / "pw"), "--yes")
+    assert result.returncode == 1  # die Datei fehlt
+    pi.write(pi.fake / "pw", f"{PASSWORD}\n")
+    assert_ok(
+        pi.access_point("--ssid", "Stowly-Keller", "--password-file", (pi.fake / "pw").as_posix(), "--yes")
+    )
+    switched = pi.place(b"mode=own\n")
+    assert_ok(switched)
+    assert PASSWORD not in switched.stdout + switched.stderr
+    assert PASSWORD not in (pi.run_dir / "state.json").read_text(encoding="ascii")
+    assert PASSWORD not in (pi.etc / "network.conf").read_text(encoding="utf-8")
+    assert PASSWORD not in "\n".join(pi.calls())
+    assert PASSWORD not in pi.network("status").stdout
+    assert f"wpa_passphrase={PASSWORD}" in (pi.run_dir / "hostapd.conf").read_text(encoding="utf-8")
+
+
+def test_remove_switches_home_first_and_removes_the_setup(pi):
+    pi.set_up()
+    pi.save("own")
+    assert_ok(pi.network("boot"))
+    result = pi.access_point("--remove", "--yes")
+    assert_ok(result)
+    assert not (pi.etc / "access-point.conf").exists()
+    assert pi.saved().mode is NetworkMode.HOME
+    state = pi.state()
+    assert (state.mode, state.own_ssid) == (NetworkMode.HOME, None)
+    assert not pi.active("stowly-hostapd.service") and not pi.active("stowly-dnsmasq.service")
+    assert any(call.startswith("systemd-run --unit=stowly-network-manual") for call in pi.calls())
+
+
+def test_remove_keeps_everything_if_the_home_network_fails(pi):
+    pi.set_up()
+    pi.save("own")
+    assert_ok(pi.network("boot"))
+    pi.fail("home-fails")
+    result = pi.access_point("--remove", "--yes")
+    assert result.returncode == 1 and "Nichts entfernt" in result.stderr
+    assert (pi.etc / "access-point.conf").exists()
+    assert pi.state().mode is NetworkMode.OWN
+
+
+def test_with_write_protection_access_point_sh_refuses(pi):
+    pi.overlay()
+    result = pi.access_point("--ssid", "Stowly-Keller", "--password", PASSWORD, "--yes")
+    assert result.returncode == 1 and "overlay.sh off" in result.stderr
+    assert not (pi.etc / "access-point.conf").exists()
+
+
+def test_a_bad_address_is_refused_before_anything_changes(pi):
+    result = pi.access_point(
+        "--ssid", "Stowly-Keller", "--password", PASSWORD, "--address", "8.8.8.8/24", "--yes"
+    )
+    assert result.returncode == 1
+    assert not (pi.etc / "access-point.conf").exists()
+    assert not (pi.etc / "network.conf").exists()
+
+
+def test_a_fixed_address_wins(pi):
+    make_certificate(pi.etc / "tls" / "pi.crt", [PI])
+    pi.write(pi.etc / "stowly-print.toml", '[https]\ncertificate = "tls/pi.crt"\n')
+    result = pi.access_point(
+        "--ssid",
+        "Stowly-Keller",
+        "--password",
+        PASSWORD,
+        "--address",
+        "192.168.50.1/24",
+        "--stay-home",
+        "--yes",
+    )
+    assert_ok(result)
+    assert "192.168.50.1/24 (fest mit --address)" in result.stdout
+    assert_ok(pi.place(b"mode=own\n"))
+    assert pi.address() == "192.168.50.1/24"
+
+
+# --- Übernahme aus 0.7.x --------------------------------------------------------------------------------------------
+
+
+def install_07(pi: Pi) -> None:
+    """Ein mit 0.7.x eingerichteter Pi, der gerade im eigenen WLAN läuft."""
+    pi.write(pi.root / "etc/hostapd/hostapd.conf", HOSTAPD_07)
+    pi.write(
+        pi.root / "etc/dnsmasq.d/stowly-ap.conf",
+        "# Stowly-Access-Point, geschrieben von pi/access-point.sh\n",
+    )
+    pi.write(
+        pi.root / "etc/NetworkManager/conf.d/99-stowly-ap.conf",
+        "[keyfile]\nunmanaged-devices=interface-name:wlan0\n",
+    )
+    pi.write(pi.root / "etc/systemd/system/stowly-ap-address.service", address_unit_07())
+    pi.write(pi.root / "etc/sysctl.d/99-stowly-ap.conf", "net.ipv4.ip_forward = 0\n")
+    for name in ("hostapd.service", "dnsmasq.service", "stowly-ap-address.service"):
+        pi.write(pi.fake / "active" / name, "")
+        pi.write(pi.fake / "enabled" / name, "")
+    pi.write(pi.fake / "addr-wlan0", "10.71.83.1/24\n")
+    pi.write(pi.fake / "nm-wlan0", "unmanaged\n")
+
+
+def test_a_setup_of_0_7_is_taken_over_and_keeps_its_mode(pi):
+    install_07(pi)
+    result = pi.access_point("--migrate", "--yes")
+    assert_ok(result)
+    setup = access_point.read_setup(pi.etc / "access-point.conf")
+    assert setup == access_point.Setup(ssid="Stowly-Keller", password=PASSWORD, channel=11)
+    assert pi.saved().mode is NetworkMode.OWN
+    for gone in (
+        "etc/NetworkManager/conf.d/99-stowly-ap.conf",
+        "etc/systemd/system/stowly-ap-address.service",
+        "etc/sysctl.d/99-stowly-ap.conf",
+    ):
+        assert not (pi.root / gone).exists(), gone
+    # Das alte eigene WLAN läuft bis zum Neustart weiter, mit seinen Dateien.
+    assert (pi.root / "etc/hostapd/hostapd.conf").exists()
+    assert pi.active("hostapd.service")
+    for name in ("hostapd.service", "dnsmasq.service", "stowly-ap-address.service"):
+        assert not (pi.fake / "enabled" / name).exists(), name
+    state = pi.state()
+    assert (state.mode, state.own_ssid) == (NetworkMode.OWN, "Stowly-Keller")
+    assert (pi.root / "run/NetworkManager/conf.d/99-stowly-network.conf").exists()
+
+    # Nach dem Neustart schaltet der Helfer.
+    pi.reboot()
+    pi.write(pi.fake / "addr-wlan0", "")
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.OWN
+    assert pi.active("stowly-hostapd.service") and not pi.active("hostapd.service")
+    assert pi.address() == "10.71.83.1/24"
+    # Der nächste Lauf von install.sh räumt die Reste weg; sonst bleibt alles.
+    assert_ok(pi.access_point("--migrate", "--yes"))
+    assert not (pi.root / "etc/hostapd/hostapd.conf").exists()
+    assert not (pi.root / "etc/dnsmasq.d/stowly-ap.conf").exists()
+    assert access_point.read_setup(pi.etc / "access-point.conf") == setup
+    assert pi.saved().mode is NetworkMode.OWN
+
+
+def test_before_the_reboot_the_old_own_network_can_be_left(pi):
+    install_07(pi)
+    assert_ok(pi.access_point("--migrate", "--yes"))
+    assert_ok(pi.place(b"mode=home\n"))
+    assert pi.state().mode is NetworkMode.HOME
+    assert not pi.active("hostapd.service") and not pi.active("dnsmasq.service")
+    assert pi.saved().mode is NetworkMode.HOME
+
+
+def test_a_removed_setup_of_0_7_is_not_taken_over(pi):
+    # 0.7.x ließ nach --remove nur hostapd.conf liegen.
+    pi.write(pi.root / "etc/hostapd/hostapd.conf", HOSTAPD_07)
+    result = pi.access_point("--migrate", "--yes")
+    assert_ok(result)
+    assert not (pi.etc / "access-point.conf").exists()
+    assert not (pi.etc / "network.conf").exists()
+    assert result.stdout == ""
+
+
+def test_a_fixed_address_of_0_7_stays(pi):
+    install_07(pi)
+    pi.write(pi.root / "etc/systemd/system/stowly-ap-address.service", address_unit_07("192.168.50.1/24"))
+    assert_ok(pi.access_point("--migrate", "--yes"))
+    setup = access_point.read_setup(pi.etc / "access-point.conf")
+    assert setup is not None and str(setup.address) == "192.168.50.1/24"

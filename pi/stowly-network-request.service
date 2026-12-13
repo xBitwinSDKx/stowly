@@ -1,0 +1,17 @@
+# Führt einen Auftrag des Druckdienstes aus: WLAN umschalten oder Reichweite ändern (pi/network.sh, seit
+# 0.8.0). Gestartet nur von stowly-network-request.path; installiert von pi/install.sh.
+#
+#   journalctl -u stowly-network-request -b
+
+[Unit]
+Description=WLAN des Stowly-Druckers umschalten, auf Auftrag des Druckdienstes (pi/network.sh)
+# Ein Auftrag während des Starts wartet, bis der gespeicherte Modus steht.
+After=stowly-network.service
+# Viele Aufträge hintereinander dürfen das Umschalten nicht bis zum Neustart sperren.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/stowly-print/pi/network.sh request
+# Ein Wechsel mit Rückfall dauert höchstens etwa 4 Minuten.
+TimeoutStartSec=10min

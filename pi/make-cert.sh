@@ -236,6 +236,9 @@ if [ "$MODE" = "csr" ]; then
   note "  subjectAltName = $SAN, extendedKeyUsage = serverAuth, höchstens $MAX_DAYS Tage."
   note "Viele Stellen übernehmen die Erweiterungen aus dem Antrag nicht von selbst: Danach mit"
   note "  bash pi/make-cert.sh show pi.crt  prüfen, ob IP-Adresse und serverAuth drinstehen."
+  note "Auf einem gekoppelten Pi das Zertifikat (mit der Kette dahinter) als $OUT/pi.crt ablegen und"
+  note "einspielen (seit 0.8.0, pi/README.md, Abschnitt „Eigenes Zertifikat\"):"
+  note "  sudo /opt/stowly-print/venv/bin/python -P -m stowly_print cert --own $OUT/pi.crt $OUT/pi.key"
   exit 0
 fi
 

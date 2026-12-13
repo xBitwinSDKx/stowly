@@ -40,6 +40,10 @@ Was dabei immer gilt:
 
 Der Zustand für die App (5.6) lebt im Arbeitsspeicher und beginnt mit jedem Start und jeder geänderten
 Einrichtung bei ``pending``.
+
+**Einkaufsliste aus** (seit 0.8.0, ``features.SHOPPING``): Die Liste ruht. Ein Lauf fragt HA dann nicht und
+schreibt nichts, weder hin noch zurück; der Zustand bleibt, wie er war. Wer sie wieder einschaltet, weckt den
+Ablauf über den Sync (``changed``), und der nächste Lauf gleicht mit der aktuellen Liste ab.
 """
 
 import asyncio
@@ -56,7 +60,7 @@ from typing import Any
 
 import httpx2
 
-from stowly import db, haconfig, serverconfig, shopping, texts
+from stowly import db, features, haconfig, serverconfig, shopping, texts
 from stowly.config import Settings
 from stowly.contract.api import HA_MIRROR_DELAY_S, HA_SYNC_INTERVAL_S
 from stowly.contract.timeutil import format_timestamp, parse_timestamp
@@ -613,16 +617,19 @@ class BringSync:
 
     async def run_once(self) -> bool:
         """Ein Abgleich: erst die Einrichtung lesen (``_refresh``), dann die Schritte 1 bis 5. Liefert, ob er
-        gelang; ohne Einrichtung ``False``, ohne eine Anfrage an HA."""
+        gelang; ohne Einrichtung und solange die Einkaufsliste ruht ``False``, ohne eine Anfrage an HA."""
         self._loop = asyncio.get_running_loop()
         if not await self._refresh():
             return False
         return await self._run()
 
     async def _run(self) -> bool:
-        """Die Schritte 1 bis 5 mit dem Client der gelesenen Einrichtung."""
+        """Die Schritte 1 bis 5 mit dem Client der gelesenen Einrichtung. Ruht die Einkaufsliste, nichts davon:
+        keine Anfrage an HA, kein Schreiben, der Zustand bleibt; dann ``False``."""
         self._next_run = self._clock.monotonic() + PERIOD_S
         self._settle_until = None
+        if not await asyncio.to_thread(self._shopping_on):
+            return False
         now = self._clock.now()
         run = _Run()
         try:
@@ -642,6 +649,14 @@ class BringSync:
             return False
         self._succeed(now)
         return True
+
+    def _shopping_on(self) -> bool:
+        """Ist die Einkaufsliste an (seit 0.8.0)? Bei jedem Lauf gelesen: Ein Schalter wirkt ohne Neustart."""
+        con = db.connect(self._path)
+        try:
+            return features.shopping_enabled(con)
+        finally:
+            con.close()
 
     def _interrupted(self) -> bool:
         """Der Lauf hört vorzeitig auf. Hat sich die Einrichtung geändert, kommt der nächste gleich danach."""

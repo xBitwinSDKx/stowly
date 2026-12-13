@@ -71,6 +71,10 @@ async def check_ai(
     """
     settings = get_settings(request)
     current = await run_in_threadpool(aiconfig.effective, settings, con, _store(request))
+    # Seit 0.8.0 vor allem anderen, auch vor einem Schlüssel aus der Anfrage: Ist die KI in den Einstellungen
+    # aus, 503 not_configured mit details.reason disabled, und nichts geht an Anthropic. (Der Docstring oben
+    # ist Vertrag, docs/openapi.json; dort fehlt der Fall noch.)
+    aiconfig.refuse_when_off(current)
     key, model = aiconfig.check_target(current, body)
     client: Claude | None = getattr(request.app.state, "claude", None)
     if client is None:

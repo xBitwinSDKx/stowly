@@ -7,7 +7,7 @@
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { PrintJob, StoreResult } from "@/contract";
+import type { PrintJob, ServiceRadioPower, StoreResult } from "@/contract";
 import { MAX_HANDOFF_JOBS } from "@/contract";
 
 import type { CoreOptions, StowlyCore } from "..";
@@ -15,10 +15,12 @@ import { SYNC_FIRST_MAX_WAIT_MS } from "../api/runtime";
 import { SENDING_MARK_TTL_MS } from "../store";
 import type { SchedulerTimers } from "../sync/scheduler";
 import { FakePrintService, type FakeCall, type FakeLink, type FakePrintOptions } from "../testing/fake-api";
+import { FAKE_NETWORK, FAKE_PI_0_7 } from "../testing/fake-print";
 import { commandsOf, disposeAll, expectCoreError, firstZoneId, signedIn, value, type Harness } from "../testing/harness";
 import type { PermissionReading } from "./address";
 import { HEALTH_TIMEOUT_MS } from "./client";
-import { healthTimeout, PERMISSION_PROMPT_BUDGET_MS, PERMISSION_PROMPT_TIMEOUT_MS } from "./connect";
+import { PrintServiceClient } from "./client";
+import { connect, healthTimeout, PERMISSION_PROMPT_BUDGET_MS, PERMISSION_PROMPT_TIMEOUT_MS } from "./connect";
 
 const HTTPS = "https://10.71.83.1:8443";
 const HTTP = "http://10.71.83.1:8080";
@@ -450,6 +452,7 @@ describe("Direkt zum Pi", () => {
     harness.http.reachable = false;
     const stored = await storeLabelled(core);
     const report = await core.print.flush();
+    // Auch http an derselben IP scheiterte sofort: Der Pi ist dort nicht da, am Zertifikat liegt es nicht (seit 0.8.0).
     expect(report).toMatchObject({ delivered: 0, pending: 1, problems: [{ printer_id: printerId, problem: "unreachable" }] });
     expect(jobOf(core, stored.print_jobs[0]?.id).state).toBe("pending");
     expect(await core.printers.probe(printerId)).toMatchObject({ reachable: false, problem: "unreachable" });
@@ -1594,6 +1597,44 @@ describe("Papier und Format der Vorlage", () => {
     expect(submit?.body).toMatchObject({ template: { schema: 2, media: { id: "29" }, rotate: 90 } });
   });
 
+  it("stellt einem Druckdienst vor 0.8.0 kein Etikett im Format 3 zu und nennt, was ihm fehlt (seit 0.8.0)", async () => {
+    // Format 3 ist Format 2 mit frei gewählter Drehung: auf der 29-mm-Rolle hochkant (docs/etiketten.md, 3.4).
+    const TURNED = { ...NARROW, schema: 3, rotate: 0 };
+    const harness = await withPi({}, {}, FAKE_PI_0_7);
+    const { core, pi, printerId } = harness;
+    await useTemplates(harness, TURNED);
+    // Die Oberfläche liest das höchste Format des Haushalts aus den Vorlagen: hier 3.
+    expect(await core.labels.templates()).toMatchObject({ paper: "29", schema: 3 });
+    const stored = await storeLabelled(core);
+    const message = "Der Druckdienst 0.7.1 kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.";
+    expect(await core.print.flush()).toEqual({ delivered: 0, pending: 1, problems: [{ printer_id: printerId, problem: "outdated", message }] });
+    expect(jobOf(core, stored.print_jobs[0]?.id)).toMatchObject({ state: "pending", error: null });
+    expect(harness.piCalls().filter((call) => call.method === "POST")).toEqual([]);
+    expect(await core.printers.probe(printerId)).toMatchObject({ reachable: true, problem: "outdated", error: message, health: { version: "0.7.1", template_schemas: [1, 2] } });
+
+    // Format 2 kann er: Die Etiketten gehen hinaus, sobald die Gestaltung nicht mehr gedreht ist.
+    await useTemplates(harness, NARROW);
+    expect(await core.print.flush()).toMatchObject({ delivered: 1, pending: 0, problems: [] });
+
+    // Ein Druckdienst 0.8.0 nimmt Format 3.
+    await useTemplates(harness, TURNED);
+    pi.version = "0.8.0";
+    pi.templateSchemas = [1, 2, 3];
+    await storeLabelled(core, 1, "Mais");
+    expect(await core.print.flush()).toMatchObject({ delivered: 1, pending: 0, problems: [] });
+    const submits = harness.piCalls().filter((call) => call.method === "POST" && call.path.startsWith("/v1/jobs/"));
+    expect(submits.at(-1)?.body).toMatchObject({ template: { schema: 3, rotate: 0, media: { id: "29" } } });
+  });
+
+  it("sagt „auf dem Pi“, wenn der Druckdienst keine Version nennt", async () => {
+    const harness = await withPi({}, {}, { version: "", templateSchemas: [1] });
+    await useTemplates(harness, { ...NARROW, schema: 3, rotate: 0 });
+    expect(await harness.core.printers.probe(harness.printerId)).toMatchObject({
+      problem: "outdated",
+      error: "Der Druckdienst auf dem Pi kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.",
+    });
+  });
+
   it("druckt Format 1 auch auf einem Druckdienst vor 0.5.0, mit allen Feldern der Daten", async () => {
     const harness = await withPi({}, {}, { templateSchemas: null });
     await useTemplates(harness, { schema: 1, media: { id: "62", kind: "endless", width_mm: 62, length_mm: 40 }, elements: [] });
@@ -1611,7 +1652,7 @@ describe("Papier und Format der Vorlage", () => {
     const probe = await harness.core.printers.probe(harness.printerId);
     const health = harness.piCalls().filter((call) => call.path === "/v1/health").at(-1);
     expect(new URLSearchParams(health?.query).get("media")).toBe("62x29");
-    expect(probe).toMatchObject({ reachable: true, problem: null, health: { template_schemas: [1, 2] } });
+    expect(probe).toMatchObject({ reachable: true, problem: null, health: { template_schemas: [1, 2, 3] } });
     expect(probe.health?.printers[0]).toMatchObject({ loaded: roll, status: { ready: false, errors: ["media_mismatch"] } });
 
     const stored = await storeLabelled(harness.core);
@@ -1630,5 +1671,314 @@ describe("Papier und Format der Vorlage", () => {
     const binary = atob(fragment.replace(/-/g, "+").replace(/_/g, "/"));
     const payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (char) => char.charCodeAt(0)))) as { template: Record<string, unknown> };
     expect(payload.template).toMatchObject({ schema: 2, media: { id: "29" } });
+  });
+});
+
+// ------------------------------------------------------------------------------------------
+// Warum der Pi nicht antwortet (seit 0.8.0; docs/plan-0.8.md, Teil 1)
+// ------------------------------------------------------------------------------------------
+
+/** Ein Haushalt mit einem Pi unter genau diesen Adressen, als Standarddrucker. */
+async function piAt(urls: readonly string[], core: CoreOptions = {}): Promise<Harness & { printerId: string; pi: FakePrintService; links: FakeLink[] }> {
+  const harness = await signedIn({ core });
+  const pi = new FakePrintService({ now: harness.clock.now });
+  const links = urls.map((url) => harness.network.attach(url, pi));
+  const printer = await harness.core.printers.create({ name: "Keller-Pi", connection: "direct", direct: { urls: [...urls], token: pi.token, printer: null } });
+  await harness.core.settings.update({ default_printer_id: printer.id });
+  await harness.core.sync.now();
+  return { ...harness, printerId: printer.id, pi, links };
+}
+
+/** Die Anfragen an den Pi in der Reihenfolge: Adresse und Art (mit oder ohne CORS). */
+const attemptsOf = (harness: Harness) => harness.network.attempts.filter((call) => call.base !== null).map((call) => [call.base, call.mode ?? "cors"]);
+
+const CERTIFICATE_TEXT = "Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.";
+const MIXED_TEXT = "Der Browser sperrt die http-Adresse des Pi, weil diese Seite über HTTPS läuft.";
+
+describe("Gründe, wenn der Pi sofort scheitert (seit 0.8.0)", () => {
+  it("nennt `certificate`, wenn eine https-Adresse mit IP sofort scheitert, auch ohne CORS", async () => {
+    const harness = await piAt([HTTPS]);
+    const { core, printerId, links } = harness;
+    (links[0] as FakeLink).reachable = false;
+    await storeLabelled(core);
+    harness.network.attempts.length = 0;
+    expect(await core.print.flush()).toEqual({ delivered: 0, pending: 1, problems: [{ printer_id: printerId, problem: "certificate", message: CERTIFICATE_TEXT }] });
+    expect(attemptsOf(harness)).toEqual([
+      [HTTPS, "cors"],
+      [HTTPS, "no-cors"],
+    ]);
+    expect(await core.printers.probe(printerId)).toEqual({ reachable: false, url: null, health: null, problem: "certificate", error: CERTIFICATE_TEXT });
+  });
+
+  it("schließt bei einem Namen nicht aufs Zertifikat: Sofort scheitern kann dort auch die Namensauflösung", async () => {
+    const named = "https://stowly-pi.local:8443";
+    const harness = await piAt([named]);
+    (harness.links[0] as FakeLink).reachable = false;
+    expect(await harness.core.printers.probe(harness.printerId)).toMatchObject({ reachable: false, problem: "unreachable" });
+  });
+
+  it("nennt `mixed_content`: eine http-Adresse aus einer HTTPS-Seite, und der Browser kennt keine Erlaubnis fürs lokale Netz", async () => {
+    const harness = await piAt([HTTP], { httpsPage: true });
+    const { core, printerId, links } = harness;
+    (links[0] as FakeLink).reachable = false;
+    await storeLabelled(core);
+    expect(await core.print.flush()).toEqual({ delivered: 0, pending: 1, problems: [{ printer_id: printerId, problem: "mixed_content", message: MIXED_TEXT }] });
+    expect(await core.printers.probe(printerId)).toMatchObject({ reachable: false, problem: "mixed_content", error: MIXED_TEXT });
+  });
+
+  it("nennt `mixed_content` nicht, wo der Browser http zulässt oder die Seite selbst über http kam", async () => {
+    // Chrome ab 142 kennt die Erlaubnis und lässt solche Anfragen zu: Ein sofortiger Fehlschlag hat dort einen anderen Grund.
+    const granted = await piAt([HTTP], { httpsPage: true, permissions: async () => "granted" });
+    (granted.links[0] as FakeLink).reachable = false;
+    expect(await granted.core.printers.probe(granted.printerId)).toMatchObject({ problem: "unreachable" });
+    // Die Seite kam über http: kein gemischter Inhalt.
+    const plain = await piAt([HTTP], { httpsPage: false });
+    (plain.links[0] as FakeLink).reachable = false;
+    expect(await plain.core.printers.probe(plain.printerId)).toMatchObject({ problem: "unreachable" });
+    // Loopback gilt den Browsern als sicher (Entwicklung).
+    const loopback = await piAt(["http://127.0.0.1:8080"], { httpsPage: true });
+    (loopback.links[0] as FakeLink).reachable = false;
+    expect(await loopback.core.printers.probe(loopback.printerId)).toMatchObject({ problem: "unreachable" });
+  });
+
+  it("wählt bei mehreren Adressen den Grund, der am meisten hilft", async () => {
+    // https scheitert sofort, http ist aus HTTPS gesperrt: Erst das Zertifikat hilft.
+    const both = await piAt([HTTPS, HTTP], { httpsPage: true });
+    for (const link of both.links) {
+      link.reachable = false;
+    }
+    expect(await both.core.printers.probe(both.printerId)).toMatchObject({ problem: "certificate" });
+
+    // Antwortet eine Adresse ohne CORS, fehlt nur der Ursprung der App: Das geht dem Zertifikat vor.
+    const blocked = await piAt([HTTPS, HTTP]);
+    (blocked.links[0] as FakeLink).reachable = false;
+    (blocked.links[1] as FakeLink).cors = false;
+    expect(await blocked.core.printers.probe(blocked.printerId)).toMatchObject({ problem: "blocked" });
+
+    // Schweigt eine Adresse bis zur Zeitgrenze, ist der Pi womöglich gar nicht da (falsches WLAN):
+    // Dann hilft der Rat zu gemischten Inhalten nicht, es bleibt bei „antwortet nicht".
+    const silent = await piAt(["https://stowly-pi.local:8443", HTTP], { httpsPage: true });
+    (silent.links[0] as FakeLink).silent = true;
+    (silent.links[1] as FakeLink).reachable = false;
+    expect(await silent.core.printers.probe(silent.printerId)).toMatchObject({ problem: "unreachable" });
+
+    // Ohne Schweigen: der Name scheitert sofort (kein Schluss), http ist gesperrt.
+    const named = await piAt(["https://stowly-pi.local:8443", HTTP], { httpsPage: true });
+    for (const link of named.links) {
+      link.reachable = false;
+    }
+    expect(await named.core.printers.probe(named.printerId)).toMatchObject({ problem: "mixed_content" });
+
+    // Die verweigerte Erlaubnis geht allem vor.
+    const denied = await piAt([HTTPS, HTTP], { httpsPage: true, permissions: async (space) => (space === "local" ? "denied" : "unknown") });
+    expect(await denied.core.printers.probe(denied.printerId)).toMatchObject({ problem: "permission" });
+  });
+
+  it("schließt nicht aufs Zertifikat, wenn an derselben IP auch http ohne Grund sofort scheitert", async () => {
+    // Die Seite kam über http: Gesperrt ist http nicht. Scheitert es trotzdem sofort, ist der Pi unter
+    // dieser IP nicht erreichbar, etwa weil der Router „Netz nicht erreichbar“ meldet (falsches WLAN).
+    const plain = await piAt([HTTPS, HTTP]);
+    for (const link of plain.links) {
+      link.reachable = false;
+    }
+    expect(await plain.core.printers.probe(plain.printerId)).toMatchObject({ problem: "unreachable" });
+    // Ebenso über HTTPS, wenn der Browser http dorthin zulässt (Chrome ab 142 mit Erlaubnis).
+    const granted = await piAt([HTTPS, HTTP], { httpsPage: true, permissions: async () => "granted" });
+    for (const link of granted.links) {
+      link.reachable = false;
+    }
+    expect(await granted.core.printers.probe(granted.printerId)).toMatchObject({ problem: "unreachable" });
+    // Schweigt http nur (Zeitgrenze), bleibt es beim Zertifikat; ebenso, wenn eine andere IP sofort scheitert.
+    const quiet = await piAt([HTTPS, HTTP]);
+    (quiet.links[0] as FakeLink).reachable = false;
+    (quiet.links[1] as FakeLink).silent = true;
+    expect(await quiet.core.printers.probe(quiet.printerId)).toMatchObject({ problem: "certificate" });
+    const elsewhere = await piAt([HTTPS, "http://192.168.1.20:8080"]);
+    for (const link of elsewhere.links) {
+      link.reachable = false;
+    }
+    expect(await elsewhere.core.printers.probe(elsewhere.printerId)).toMatchObject({ problem: "certificate" });
+  });
+
+  it("schließt nichts, solange eine Adresse auf die Nachfrage des Browsers wartet; auf Wunsch des Anwenders schon", async () => {
+    const loopback = "http://127.0.0.1:8080";
+    const harness = await piAt([HTTPS, loopback]);
+    for (const link of harness.links) {
+      link.reachable = false;
+    }
+    const printer = value(harness.core.data.printers).find((candidate) => candidate.id === harness.printerId);
+    if (!printer) {
+      throw new Error("Drucker fehlt");
+    }
+    const options = (manual: boolean) => ({
+      client: new PrintServiceClient(harness.network.fetch),
+      deviceToken: "geraet",
+      secureContext: true,
+      readPermission: async (space: string) => (space === "loopback" ? ("prompt" as const) : ("unknown" as const)),
+      manual,
+      promptFree: () => false,
+      learnPromptFree: () => undefined,
+    });
+    // Von selbst bleibt die Adresse am eigenen Rechner ungefragt: Sie könnte nach der Erlaubnis gehen.
+    expect(await connect(printer, options(false))).toEqual({ ok: false, problem: "unreachable", waiting_for_permission: true });
+    expect(attemptsOf(harness)).toEqual([
+      [HTTPS, "cors"],
+      [HTTPS, "no-cors"],
+    ]);
+    // Auf Wunsch des Anwenders wird auch dort gefragt: Dann zählt, was die https-Adresse nahelegt.
+    expect(await connect(printer, options(true))).toEqual({ ok: false, problem: "certificate" });
+  });
+
+  it("schließt nichts, wenn das Gerät ganz ohne Netz ist: Dann scheitert alles sofort", async () => {
+    const harness = await piAt([HTTPS, HTTP], { httpsPage: true });
+    for (const link of harness.links) {
+      link.reachable = false;
+    }
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    expect(await harness.core.printers.probe(harness.printerId)).toMatchObject({ problem: "unreachable" });
+  });
+});
+
+// ------------------------------------------------------------------------------------------
+// WLAN des Pi (seit 0.8.0; docs/plan-0.8.md, Teil 4)
+// ------------------------------------------------------------------------------------------
+
+describe("WLAN des Pi umschalten (seit 0.8.0)", () => {
+  it("schickt den Auftrag direkt an den Pi, wie einen Druckauftrag, und meldet 202 mit dem Wechsel", async () => {
+    const harness = await withPi();
+    const { core, pi, printerId } = harness;
+    const result = await core.printers.network(printerId, { mode: "own" });
+    expect(result).toEqual({ outcome: "accepted", network: { ...FAKE_NETWORK, switching: true } });
+    expect(pi.networkOrders).toEqual([{ mode: "own", power: null }]);
+    // Über die Adresse, die sich eben ausgewiesen hat; „einfach" im Sinne von CORS, das Token im Rumpf.
+    const [order] = harness.piCalls().filter((call) => call.path === "/v1/network");
+    expect(order).toMatchObject({ method: "POST", base: HTTPS, preflight: false, body: { token: pi.token, mode: "own" }, headers: { "content-type": "text/plain" } });
+    expect(order?.body).not.toHaveProperty("power");
+
+    // Ein zweiter Auftrag während des Wechsels: 409 mit dem Grund.
+    await expectCoreError(core.printers.network(printerId, { mode: "home" }), "conflict");
+    await expect(core.printers.network(printerId, { mode: "home" })).rejects.toMatchObject({ details: { reason: "switching" }, message: "Der Pi wechselt gerade das WLAN." });
+
+    // Der Wechsel ist durch: Beim nächsten Prüfen meldet der Pi das eigene WLAN.
+    pi.finishSwitch();
+    expect(await core.printers.probe(printerId)).toMatchObject({ reachable: true, health: { network: { mode: "own", own_ssid: "Stowly-Keller", switching: false } } });
+  });
+
+  it("übernimmt die Reichweite ohne Wechsel (202 ohne `switching`) und meldet, wenn nichts zu tun ist (200)", async () => {
+    const harness = await withPi({}, {}, { network: { ...FAKE_NETWORK, mode: "own" } });
+    const { core, pi, printerId } = harness;
+    expect(await core.printers.network(printerId, { power: "low" })).toEqual({ outcome: "accepted", network: { ...FAKE_NETWORK, mode: "own", power: "low" } });
+    expect(pi.networkOrders).toEqual([{ mode: null, power: "low" }]);
+    expect(await core.printers.network(printerId, { mode: "own", power: "low" })).toEqual({ outcome: "unchanged", network: { ...FAKE_NETWORK, mode: "own", power: "low" } });
+    expect(pi.networkOrders).toHaveLength(1);
+  });
+
+  it("gibt jeder Antwort des Pi ihren Fehler: 400, 401, 404, 409", async () => {
+    const harness = await withPi();
+    const { core, pi, printerId } = harness;
+    // Nichts gewählt: Das prüft schon der Kern.
+    await expectCoreError(core.printers.network(printerId, {}), "invalid");
+    expect(harness.piCalls().filter((call) => call.path === "/v1/network")).toEqual([]);
+    // 400: ein Wert, den der Pi nicht kennt.
+    await expect(core.printers.network(printerId, { power: "maximal" as ServiceRadioPower })).rejects.toMatchObject({ code: "invalid", message: "Die Nutzlast verletzt den Vertrag." });
+    // 409 `not_set_up` und `unavailable`, mit dem Satz des Pi.
+    pi.network = { ...FAKE_NETWORK, own_ssid: null };
+    await expect(core.printers.network(printerId, { mode: "own" })).rejects.toMatchObject({ code: "conflict", details: { reason: "not_set_up" } });
+    pi.network = { ...FAKE_NETWORK };
+    pi.networkUnavailable = "NetworkManager antwortet nicht.";
+    await expect(core.printers.network(printerId, { mode: "own" })).rejects.toMatchObject({ code: "conflict", message: "NetworkManager antwortet nicht.", details: { reason: "unavailable" } });
+    pi.networkUnavailable = null;
+    // 401: Das Token passt nicht mehr.
+    pi.refuseWrites = true;
+    await expect(core.printers.network(printerId, { mode: "own" })).rejects.toMatchObject({ code: "offline", details: { problem: "not_verified" } });
+    pi.refuseWrites = false;
+    // 404: Der Helfer fehlt.
+    pi.network = null;
+    await expectCoreError(core.printers.network(printerId, { mode: "own" }), "not_supported");
+    expect(pi.networkOrders).toEqual([]);
+  });
+
+  it("sagt einem Druckdienst vor 0.8.0, dass er nicht umschaltet; der meldet weder Zertifikat noch WLAN", async () => {
+    const harness = await withPi({}, {}, FAKE_PI_0_7);
+    const { core, printerId } = harness;
+    const probe = await core.printers.probe(printerId);
+    expect(probe).toMatchObject({ reachable: true, health: { version: "0.7.1", template_schemas: [1, 2] } });
+    expect(probe.health).not.toHaveProperty("network");
+    expect(probe.health).not.toHaveProperty("certificate");
+    await expect(core.printers.network(printerId, { mode: "own" })).rejects.toMatchObject({ code: "not_supported", message: "Der Druckdienst auf dem Pi kann das WLAN nicht umschalten. Neu koppeln aktualisiert ihn." });
+  });
+
+  it("meldet einen Pi, den es nicht erreicht, mit dem Grund, und eine verlorene Antwort als offen", async () => {
+    const harness = await withPi();
+    const { core, pi, printerId } = harness;
+    harness.https.reachable = false;
+    harness.http.silent = true;
+    await expect(core.printers.network(printerId, { mode: "own" })).rejects.toMatchObject({
+      code: "offline",
+      message: CERTIFICATE_TEXT,
+      details: { problem: "certificate" },
+    });
+    expect(pi.networkOrders).toEqual([]);
+    harness.http.silent = false;
+
+    // Die Antwort geht verloren, der Pi hat den Auftrag aber: Ob er umschaltet, ist offen.
+    harness.https.reachable = true;
+    harness.network.dropWhen = (call) => call.path === "/v1/network";
+    await expect(core.printers.network(printerId, { mode: "own" })).rejects.toMatchObject({
+      code: "offline",
+      message: "Die Antwort des Pi kam nicht an. Ob er den Auftrag bekommen hat, ist offen.",
+      details: { problem: "unreachable", lost: true },
+    });
+    expect(pi.networkOrders).toEqual([{ mode: "own", power: null }]);
+  });
+
+  it("spielt mit `realWait` den Wechsel samt Dauer nach; ein misslungener lässt den Pi, wo er war", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pi = new FakePrintService({ realWait: true });
+      const order = (body: Record<string, unknown>) =>
+        pi.handle({ method: "POST", path: "/v1/network", headers: { "content-type": "text/plain" }, body: JSON.stringify({ token: pi.token, ...body }) });
+      expect(await order({ mode: "own" })).toMatchObject({ status: 202 });
+      expect(pi.network).toMatchObject({ mode: "home", switching: true });
+      await vi.advanceTimersByTimeAsync(2_999);
+      expect(pi.network?.switching).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pi.network).toMatchObject({ mode: "own", switching: false, error: null });
+
+      expect(await order({ mode: "home" })).toMatchObject({ status: 202 });
+      pi.finishSwitch("Das Heim-WLAN war nicht zu finden.");
+      expect(pi.network).toMatchObject({ mode: "own", switching: false, error: "Das Heim-WLAN war nicht zu finden." });
+      // Der Zeitgeber des misslungenen Wechsels ändert danach nichts mehr.
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(pi.network).toMatchObject({ mode: "own", error: "Das Heim-WLAN war nicht zu finden." });
+      // Unbekannte Schlüssel übergeht der Pi; ohne Token 401, am Pi ohne Helfer 404.
+      expect(await order({ power: "low", extra: 1 })).toMatchObject({ status: 202 });
+      expect(await pi.handle({ method: "POST", path: "/v1/network", headers: {}, body: JSON.stringify({ mode: "home" }) })).toMatchObject({ status: 401 });
+      pi.network = null;
+      expect(await pi.handle({ method: "POST", path: "/v1/network", headers: {}, body: "{}" })).toMatchObject({ status: 404 });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("schaltet nur einen direkten Drucker um", async () => {
+    const harness = await withServerPrinter();
+    await expectCoreError(harness.core.printers.network(harness.printerId, { mode: "own" }), "not_found");
+    await expectCoreError(harness.core.printers.network("00000000-0000-4000-8000-000000000000", { mode: "own" }), "not_found");
+  });
+
+  it("reicht Zertifikat und WLAN nie an `printer.report` weiter", async () => {
+    const harness = await withPi();
+    const { core, printerId } = harness;
+    const probe = await core.printers.probe(printerId);
+    expect(probe.health).toMatchObject({ certificate: { origin: "stowly", issuer: "Stowly CA" }, network: { mode: "home" } });
+    await core.sync.now();
+    const [report] = sent(harness, "printer.report");
+    expect(report).toBeDefined();
+    expect(report).not.toHaveProperty("certificate");
+    expect(report).not.toHaveProperty("network");
+    expect(Object.keys(report?.host as Record<string, unknown>).sort()).toEqual(Object.keys(probe.health?.host ?? {}).sort());
+    expect(report?.host).not.toHaveProperty("certificate");
+    expect(report?.host).not.toHaveProperty("network");
   });
 });

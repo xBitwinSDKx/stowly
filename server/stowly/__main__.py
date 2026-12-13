@@ -41,7 +41,7 @@ import uvicorn
 from fastapi import FastAPI
 from uvicorn.server import HANDLED_SIGNALS
 
-from stowly import __version__, auth, config, db, pi_bundle, rescue, restore
+from stowly import __version__, accesslog, auth, config, db, pi_bundle, rescue, restore
 from stowly.app import create_app, prepare_database, release_waiting
 from stowly.config import DEV_PASSWORD, INSTALLED, Settings
 from stowly.contract.limits import LIMITS
@@ -155,6 +155,9 @@ class Listeners:
                 app,
                 on_started=self.tls.started,
             )
+        # Die Configs oben haben das Logging von uvicorn neu eingerichtet; der Filter am Logger bleibt dabei,
+        # doppelt hält besser (install setzt ihn höchstens einmal).
+        accesslog.install()
 
     @property
     def servers(self) -> list[Server]:
@@ -254,7 +257,9 @@ def configure_logging(level: str) -> None:
     uvicorn auf die Standardfehlerausgabe.
 
     uvicorn richtet nur seine eigenen Logger ein. Ohne das hier gingen Hinweise des
-    Hintergrund-Ablaufs unter. Tokens und das Passwort werden nie protokolliert.
+    Hintergrund-Ablaufs unter. Tokens und das Passwort werden nie protokolliert. Seit 0.8.0 zeigt auch das
+    Zugriffslog von uvicorn den Schlüssel eines Kalender-Abos nicht (``accesslog``): Der Filter sitzt an den
+    Loggern und übersteht so jeden ``uvicorn.Config``, auch nach einem Neustart im selben Prozess.
     """
     numeric = logging.DEBUG if level == "trace" else getattr(logging, level.upper(), logging.INFO)
     handler = logging.StreamHandler()
@@ -264,6 +269,7 @@ def configure_logging(level: str) -> None:
         logger.handlers[:] = [handler]
         logger.setLevel(numeric)
         logger.propagate = False
+    accesslog.install()
 
 
 def renew_dataset(settings: Settings) -> int:

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import type { DriverStatus, LabelPaper, Printer, PrinterProbe, ServiceHealth, ServicePrinter } from "@/contract";
 
-import { adviceFor, outdatedService, paperName, printerLink, PRINTER_ERROR_ADVICE, probeVerdict, rendersFormat2, seenAdvice, serviceOf } from "./verdict";
+import { adviceFor, outdatedService, paperName, printerLink, PRINTER_ERROR_ADVICE, probeVerdict, rendersSchema, seenAdvice, serviceOf, switchesNetwork } from "./verdict";
 
 const READY: DriverStatus = { reachable: true, ready: true, media_detected: true, errors: [] };
 const OFF: DriverStatus = { reachable: false, ready: null, media_detected: null, errors: ["offline"] };
@@ -149,19 +149,41 @@ describe("Papier und Druckdienst", () => {
     expect(paperName(null)).toBeNull();
   });
 
-  it("weiß, ab welcher Version ein Druckdienst Format 2 kann", () => {
-    expect(["0.3.0", "0.4.0", "0.4.9"].map(rendersFormat2)).toEqual([false, false, false]);
-    expect(["0.5.0", "0.5.0-rc.1", "0.6.2", "1.0.0", "unbekannt"].map(rendersFormat2)).toEqual([true, true, true, true, true]);
+  it("weiß, ab welcher Version ein Druckdienst welches Format kann: 2 ab 0.5.0, 3 ab 0.8.0", () => {
+    const format2 = (version: string) => rendersSchema(version, 2);
+    expect(["0.3.0", "0.4.0", "0.4.9"].map(format2)).toEqual([false, false, false]);
+    expect(["0.5.0", "0.5.0-rc.1", "0.6.2", "1.0.0", "unbekannt"].map(format2)).toEqual([true, true, true, true, true]);
+    const format3 = (version: string) => rendersSchema(version, 3);
+    expect(["0.4.0", "0.5.0", "0.7.1", "0.7.99"].map(format3)).toEqual([false, false, false, false]);
+    expect(["0.8.0", "0.8.0-rc.1", "0.9.0", "1.0.0", "2.0", "unbekannt"].map(format3)).toEqual([true, true, true, true, true, true]);
+    // Format 1 kann jeder; ein Format, das die App nicht kennt, beurteilt sie nicht.
+    expect([rendersSchema("0.1.0", 1), rendersSchema("0.1.0", 9)]).toEqual([true, true]);
+  });
+
+  it("weiß, ab welcher Version der Pi sein WLAN umschaltet", () => {
+    expect(["0.4.0", "0.7.1"].map(switchesNetwork)).toEqual([false, false]);
+    expect(["0.8.0", "0.8.1", "1.0.0", "unbekannt"].map(switchesNetwork)).toEqual([true, true, true, true]);
   });
 
   it("hält einen Druckdienst nur dann für zu alt, wenn das Papier Format 2 braucht: frisch geprüft vor gekoppelt", () => {
     expect(outdatedService(1, undefined, { version: "0.4.0" })).toBeNull();
-    expect(outdatedService(2, undefined, { version: "0.4.0" })).toEqual({ version: "0.4.0" });
+    expect(outdatedService(2, undefined, { version: "0.4.0" })).toEqual({ version: "0.4.0", schema: 2 });
     expect(outdatedService(2, undefined, { version: "0.5.0" })).toBeNull();
     expect(outdatedService(2, undefined, { version: null })).toBeNull();
     expect(outdatedService(2, undefined, undefined)).toBeNull();
     // Nach dem Prüfen gilt die frische Angabe, auch gegen die Kopplung.
-    expect(outdatedService(2, probe([], {}, { version: "0.4.0", template_schemas: undefined }), { version: "0.5.0" })).toEqual({ version: "0.4.0" });
+    expect(outdatedService(2, probe([], {}, { version: "0.4.0", template_schemas: undefined }), { version: "0.5.0" })).toEqual({ version: "0.4.0", schema: 2 });
     expect(outdatedService(2, probe([], {}, { version: "0.5.1" }), { version: "0.4.0" })).toBeNull();
+  });
+
+  it("verlangt für Format 3 (gedrehte Etiketten) einen Druckdienst ab 0.8.0: frisch geprüft vor gekoppelt", () => {
+    expect(outdatedService(3, undefined, { version: "0.7.1" })).toEqual({ version: "0.7.1", schema: 3 });
+    expect(outdatedService(3, undefined, { version: "0.5.0" })).toEqual({ version: "0.5.0", schema: 3 });
+    expect(outdatedService(3, undefined, { version: "0.8.0" })).toBeNull();
+    expect(outdatedService(3, undefined, { version: null })).toBeNull();
+    // Frisch geprüft entscheidet `template_schemas`, nicht die Version.
+    expect(outdatedService(3, probe([], {}, { version: "0.7.1", template_schemas: [1, 2] }), { version: "0.8.0" })).toEqual({ version: "0.7.1", schema: 3 });
+    expect(outdatedService(3, probe([], {}, { version: "0.8.0", template_schemas: [1, 2, 3] }), { version: "0.7.1" })).toBeNull();
+    expect(outdatedService(3, probe([], {}, { version: "0.4.0", template_schemas: undefined }), undefined)).toEqual({ version: "0.4.0", schema: 3 });
   });
 });

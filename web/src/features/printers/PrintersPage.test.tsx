@@ -6,11 +6,28 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CoreError, ROUTES, type Core, type DriverStatus, type Live, type PrinterProbe, type PrinterProblem, type PrintJob, type ServicePaper } from "@/contract";
+import {
+  CoreError,
+  ROUTES,
+  type Core,
+  type DriverStatus,
+  type LabelTemplatesInfo,
+  type Live,
+  type PiNetworkResult,
+  type PrinterProbe,
+  type PrinterProblem,
+  type PrintJob,
+  type ServiceCertificate,
+  type ServiceHealth,
+  type ServiceNetwork,
+  type ServicePaper,
+} from "@/contract";
 import { App } from "@/app/App";
 import { renderApp } from "@/app/render.test-setup";
 import { createMockCore, createSampleData, DEVICE_IDS, MockScanPage, PRINTER_IDS, sampleUuid, ZONE_IDS, type MockCore, type MockOptions } from "@/mock";
 import { setTestViewport } from "@/ui/testing";
+
+import { forgetCertificates } from "./reported";
 
 function value<T>(live: Live<T>): T {
   const current = live.get();
@@ -63,6 +80,7 @@ function mock(options: MockOptions = {}): MockCore {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  forgetCertificates();
 });
 
 describe("Drucker", () => {
@@ -382,7 +400,9 @@ describe("Verbindung prüfen", () => {
     const cases: [PrinterProblem, string, string][] = [
       ["offline", "Der Server ist nicht erreichbar.", "Dieser Drucker hängt am Server."],
       ["unavailable", "Der Druckdienst des Servers läuft nicht.", "den Grund nennt sein Log"],
-      ["unreachable", "Der Druckdienst antwortet auf keiner Adresse.", "Zertifikat des Pi"],
+      ["unreachable", "Der Druckdienst antwortet auf keiner Adresse.", "der CA von Stowly vertrauen"],
+      ["certificate", "Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.", "Dieses Gerät muss der CA von Stowly vertrauen"],
+      ["mixed_content", "Der Browser sperrt die http-Adresse des Pi.", "Stowly läuft hier über HTTPS"],
       ["permission", "Der Browser hat den Zugriff auf das lokale Netzwerk abgelehnt.", "In den Einstellungen des Browsers"],
       ["blocked", "Der Druckdienst antwortet, lässt diese App aber nicht zu.", `als erlaubter Ursprung: ${window.location.origin}`],
       ["not_verified", "Die Gegenstelle hat sich nicht als Druckdienst von Stowly ausgewiesen.", "Das Token dieses Druckers prüfen"],
@@ -403,7 +423,7 @@ describe("Verbindung prüfen", () => {
       expect(notice, problem).toHaveTextContent(advice);
       // Den Notweg gibt es nur dort, wo er hilft.
       const handoff = within(notice).queryByRole("button", { name: "Über die Seite des Druckers drucken" });
-      expect(handoff !== null, problem).toBe(["unreachable", "permission", "insecure_context"].includes(problem));
+      expect(handoff !== null, problem).toBe(["unreachable", "permission", "insecure_context", "certificate", "mixed_content"].includes(problem));
       document.body.innerHTML = "";
     }
   });
@@ -899,7 +919,7 @@ describe("Urteil aus Dienst und Drucker (seit 0.5.0)", () => {
     const notice = await within(cellar).findByRole("status");
     expect(notice).toHaveTextContent("Drucker bereit.");
     expect(notice).toHaveTextContent("Rolle: 62 mm endlos");
-    expect(notice).toHaveTextContent("Druckdienst 0.5.0.");
+    expect(notice).toHaveTextContent("Druckdienst 0.8.0.");
   });
 
   it("gibt bei falscher Rolle die eingelegte Rolle und das Papier des Haushalts an", async () => {
@@ -982,5 +1002,323 @@ describe("Urteil aus Dienst und Drucker (seit 0.5.0)", () => {
     await waitFor(() => expect(link).toHaveTextContent("Papier: 62 × 29 mm gestanzt"));
     await userEvent.click(link);
     expect(await screen.findByRole("heading", { name: "Etiketten gestalten", level: 1 })).toBeInTheDocument();
+  });
+});
+
+// ------------------------------------------------------------------------------------------
+// Seit 0.8.0: Zertifikat und WLAN des Pi (docs/plan-0.8.md, Teile 1 und 4)
+// ------------------------------------------------------------------------------------------
+
+describe("Zertifikat und WLAN des Pi (seit 0.8.0)", () => {
+  const DAY_MS = 86_400_000;
+  const OWN_SSID_NETWORK: ServiceNetwork = { mode: "own", address: "192.168.1.20", own_ssid: "Stowly-Keller", power: "normal", switching: false, persistent: true, error: null };
+
+  /** Eine Antwort des Pi auf „Verbindung prüfen“ mit diesen Angaben seit 0.8.0. */
+  function piProbe(extra: Partial<ServiceHealth>): PrinterProbe {
+    return {
+      reachable: true,
+      url: "https://10.71.83.1:8443",
+      health: {
+        app: "stowly-print",
+        version: "0.8.0",
+        protocol: 1,
+        boot_id: "boot",
+        uptime_s: 1,
+        proof: null,
+        host: null,
+        template_schemas: [1, 2, 3],
+        printers: [
+          {
+            name: "ql570",
+            driver: "brother_ql",
+            model: "QL-570",
+            capabilities: { dpi: 300, media: { width_mm: 62, length_mm: null, printable_px: 696 }, cutter: true, colors: ["black"], status_query: true, confirms_print: true },
+            status: { reachable: true, ready: true, media_detected: true, errors: [] },
+            loaded: null,
+          },
+        ],
+        ...extra,
+      },
+      problem: null,
+      error: null,
+    };
+  }
+
+  /** Die Attrappe, deren Pi beim Prüfen so antwortet; `network`: was er auf „WLAN des Pi“ antwortet. */
+  function withPiAnswer(probe: PrinterProbe | (() => PrinterProbe), network?: () => Promise<PiNetworkResult>, options: MockOptions = {}): Core {
+    const base = mock(options);
+    return {
+      ...base,
+      printers: {
+        ...base.printers,
+        probe: async () => (typeof probe === "function" ? probe() : probe),
+        ...(network ? { network } : {}),
+      },
+    };
+  }
+
+  async function probeCellar(): Promise<HTMLElement> {
+    const cellar = card("Keller (Pi)");
+    await userEvent.click(within(cellar).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
+    await within(cellar).findByLabelText("Pi beim Prüfen");
+    return cellar;
+  }
+
+  it("zeigt nach dem Prüfen das Zertifikat von Stowly und das eigene WLAN des Pi, mit „WLAN des Pi …“", async () => {
+    renderApp({ scenarios: ["at-pi"] }, ROUTES.printers);
+    await ready();
+    const cellar = await probeCellar();
+    const facts = within(cellar).getByLabelText("Pi beim Prüfen");
+    expect(facts).toHaveTextContent(/HTTPSZertifikat von Stowly bis \d{2}\.\d{2}\.\d{4}/);
+    expect(facts).toHaveTextContent("WLANeigenes WLAN „Stowly-Keller“");
+    expect(facts).toHaveTextContent("Reichweitenormal");
+    expect(within(cellar).getByRole("button", { name: "WLAN des Pi: Keller (Pi)" })).toHaveTextContent("WLAN des Pi …");
+  });
+
+  it("nennt ein eigenes Zertifikat mit Aussteller und Ablauf, das Heim-WLAN und was nur bis zum Ausschalten gilt", async () => {
+    const own: ServiceCertificate = { origin: "own", issuer: "Heim-CA", not_after: "2028-06-30T12:00:00Z" };
+    const network: ServiceNetwork = { ...OWN_SSID_NETWORK, mode: "home", persistent: false, error: "Das eigene WLAN lief nach einer Minute nicht." };
+    renderWith(withPiAnswer(piProbe({ certificate: own, network })));
+    await ready();
+    const facts = within(await probeCellar()).getByLabelText("Pi beim Prüfen");
+    expect(facts).toHaveTextContent("HTTPSeigenes Zertifikat (Aussteller Heim-CA) bis 30.06.2028");
+    expect(facts).toHaveTextContent("WLANHeim-WLAN, gilt bis zum Ausschalten");
+    expect(facts).toHaveTextContent("Letzter WechselDas eigene WLAN lief nach einer Minute nicht.");
+    expect(facts).not.toHaveTextContent("Reichweite");
+  });
+
+  it("sagt bei einem Druckdienst vor 0.8.0, dass erst der neue umschaltet; ab 0.8.0 ohne WLAN nichts davon", async () => {
+    renderApp({ scenarios: ["at-pi", "pi-old"] }, ROUTES.printers);
+    await ready();
+    const cellar = card("Keller (Pi)");
+    await userEvent.click(within(cellar).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
+    expect(await within(cellar).findByText("WLAN des Pi: Umschalten kann erst der neue Druckdienst; einmal neu koppeln.")).toBeInTheDocument();
+    expect(within(cellar).queryByLabelText("Pi beim Prüfen")).not.toBeInTheDocument();
+    expect(within(cellar).queryByRole("button", { name: "WLAN des Pi: Keller (Pi)" })).not.toBeInTheDocument();
+    cleanup();
+
+    // 0.8.0, aber ohne Helfer (`network: null`): kein Satz, kein Knopf; das Zertifikat steht da.
+    renderWith(withPiAnswer(piProbe({ certificate: { origin: "stowly", issuer: "Stowly CA", not_after: "2029-03-13T12:00:00Z" }, network: null })));
+    await ready();
+    const fresh = await probeCellar();
+    expect(fresh).not.toHaveTextContent("Umschalten kann erst der neue Druckdienst");
+    expect(within(fresh).queryByRole("button", { name: "WLAN des Pi: Keller (Pi)" })).not.toBeInTheDocument();
+    // Ohne eingerichtetes eigenes WLAN gibt es den Knopf auch nicht.
+    cleanup();
+    renderWith(withPiAnswer(piProbe({ network: { ...OWN_SSID_NETWORK, mode: "home", own_ssid: null } })));
+    await ready();
+    const unset = await probeCellar();
+    expect(within(unset).getByLabelText("Pi beim Prüfen")).toHaveTextContent("WLANHeim-WLAN");
+    expect(within(unset).queryByRole("button", { name: "WLAN des Pi: Keller (Pi)" })).not.toBeInTheDocument();
+  });
+
+  it("schaltet über den Dialog ins Heim-WLAN und sagt, was jetzt zu tun ist, statt eines Fehlers", async () => {
+    const core = mock({ scenarios: ["at-pi"] });
+    const network = vi.spyOn(core.printers, "network");
+    renderWith(core);
+    await ready();
+    const cellar = await probeCellar();
+    await userEvent.click(within(cellar).getByRole("button", { name: "WLAN des Pi: Keller (Pi)" }));
+    const dialog = screen.getByRole("dialog", { name: "WLAN des Pi" });
+    expect(dialog).toHaveTextContent("Jetzt: eigenes WLAN „Stowly-Keller“.");
+    expect(dialog).toHaveTextContent("Der Pi ist schon im eigenen WLAN „Stowly-Keller“; die Reichweite gilt dort sofort.");
+    expect(dialog).toHaveTextContent("Mehr als „normal“ geht nicht");
+    // Nichts geändert: nichts zu schicken.
+    expect(within(dialog).getByRole("button", { name: "Übernehmen" })).toBeDisabled();
+
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Heim-WLAN" }));
+    expect(dialog).toHaveTextContent("Danach ist der Pi wieder im Heim-WLAN und dort wie gewohnt erreichbar.");
+    // Die Reichweite gilt nur im eigenen WLAN: Im Heim-WLAN gibt es keine Wahl.
+    expect(within(dialog).queryByRole("radiogroup", { name: "Reichweite" })).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Umschalten" }));
+    expect(await within(dialog).findByRole("status")).toHaveTextContent(
+      "Der Pi wechselt jetzt ins Heim-WLAN. Gleich erreicht ihn dieses Gerät hier nicht mehr; das ist so gewollt. Dieses Gerät zurück ins Heim-WLAN bringen, dann „Verbindung prüfen“.",
+    );
+    expect(network).toHaveBeenCalledWith(PRINTER_IDS.cellar, { mode: "home" });
+    // Die Karte zeigt den Stand danach.
+    expect(within(cellar).getByLabelText("Pi beim Prüfen")).toHaveTextContent("Wechselläuft gerade");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Fertig" }));
+    expect(screen.queryByRole("dialog", { name: "WLAN des Pi" })).not.toBeInTheDocument();
+  });
+
+  it("nennt beim Weg ins eigene WLAN, was danach gilt, und übernimmt die Reichweite", async () => {
+    const core = mock({ scenarios: ["at-pi"] });
+    core.control.setPiNetwork({ ...OWN_SSID_NETWORK, mode: "home" });
+    const network = vi.spyOn(core.printers, "network");
+    renderWith(core);
+    await ready();
+    const cellar = await probeCellar();
+    await userEvent.click(within(cellar).getByRole("button", { name: "WLAN des Pi: Keller (Pi)" }));
+    const dialog = screen.getByRole("dialog", { name: "WLAN des Pi" });
+    expect(dialog).toHaveTextContent("Jetzt: Heim-WLAN.");
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Eigenes WLAN" }));
+    expect(dialog).toHaveTextContent("Danach erreichst du den Pi nur im WLAN „Stowly-Keller“. Das Passwort steht auf dem QR-Code vom Einrichten.");
+    await userEvent.click(within(dialog).getByRole("radio", { name: "gering" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "Umschalten" }));
+    expect(network).toHaveBeenCalledWith(PRINTER_IDS.cellar, { mode: "own", power: "low" });
+    expect(await within(dialog).findByRole("status")).toHaveTextContent(/^Der Pi wechselt jetzt ins WLAN „Stowly-Keller“\. Gleich erreicht ihn dieses Gerät hier nicht mehr; das ist so gewollt\./);
+  });
+
+  it("gibt jeder Antwort des Pi im Dialog einen klaren Satz", async () => {
+    const cases: [string, () => Promise<PiNetworkResult>, string][] = [
+      ["200", async () => ({ outcome: "unchanged", network: OWN_SSID_NETWORK }), "Es war nichts zu tun: Der Pi ist schon so eingestellt."],
+      ["202 Reichweite", async () => ({ outcome: "accepted", network: { ...OWN_SSID_NETWORK, power: "medium" } }), "Der Pi stellt die Reichweite auf „mittel“."],
+      [
+        "400",
+        async () => {
+          throw new CoreError("invalid", "Unbekannte Reichweite.");
+        },
+        "Der Pi hat den Auftrag abgelehnt: Unbekannte Reichweite.",
+      ],
+      [
+        "401",
+        async () => {
+          throw new CoreError("offline", "Unter der Adresse antwortet kein Stowly-Druckdienst, der dieses Token kennt.", { problem: "not_verified" });
+        },
+        "Der Pi hat das Token dieses Druckers nicht angenommen. Das Token unter „Bearbeiten“ prüfen oder den Pi neu koppeln.",
+      ],
+      [
+        "404",
+        async () => {
+          throw new CoreError("not_supported", "Der Druckdienst auf dem Pi kann das WLAN nicht umschalten.");
+        },
+        "Umschalten kann erst der neue Druckdienst; einmal neu koppeln.",
+      ],
+      [
+        "409 not_set_up",
+        async () => {
+          throw new CoreError("conflict", "Das eigene WLAN ist nicht eingerichtet.", { reason: "not_set_up" });
+        },
+        "Das eigene WLAN ist auf dem Pi nicht eingerichtet. Eingerichtet wird es einmal mit access-point.sh; wie, steht in pi/README.md.",
+      ],
+      [
+        "409 switching",
+        async () => {
+          throw new CoreError("conflict", "Der Pi wechselt gerade das WLAN.", { reason: "switching" });
+        },
+        "Der Pi wechselt gerade schon das WLAN. Kurz warten, dann „Verbindung prüfen“.",
+      ],
+      [
+        "409 unavailable",
+        async () => {
+          throw new CoreError("conflict", "NetworkManager antwortet nicht.", { reason: "unavailable" });
+        },
+        "Der Pi kann gerade nicht umschalten: NetworkManager antwortet nicht.",
+      ],
+      [
+        "nicht erreichbar",
+        async () => {
+          throw new CoreError("offline", "Der Druckdienst antwortet auf keiner seiner Adressen.", { problem: "unreachable" });
+        },
+        "Der Druckdienst antwortet auf keiner Adresse. Umschalten geht erst, wenn „Verbindung prüfen“ den Pi wieder erreicht.",
+      ],
+      [
+        "Antwort verloren",
+        async () => {
+          throw new CoreError("offline", "Die Antwort des Pi kam nicht an.", { problem: "unreachable", lost: true });
+        },
+        "Die Antwort des Pi kam nicht an. Ob er den Auftrag bekommen hat, ist offen: Antwortet er gleich bei „Verbindung prüfen“ nicht mehr, wechselt er gerade das WLAN.",
+      ],
+      [
+        "gelöscht",
+        async () => {
+          throw new CoreError("not_found", "Den Drucker gibt es nicht.");
+        },
+        "Diesen Drucker gibt es nicht mehr.",
+      ],
+    ];
+    for (const [name, answer, text] of cases) {
+      renderWith(withPiAnswer(piProbe({ network: OWN_SSID_NETWORK }), answer));
+      await ready();
+      const cellar = await probeCellar();
+      await userEvent.click(within(cellar).getByRole("button", { name: "WLAN des Pi: Keller (Pi)" }));
+      const dialog = screen.getByRole("dialog", { name: "WLAN des Pi" });
+      await userEvent.click(within(dialog).getByRole("radio", { name: "mittel" }));
+      await userEvent.click(within(dialog).getByRole("button", { name: "Übernehmen" }));
+      const tone = name.startsWith("20") ? "status" : "alert";
+      expect(await within(dialog).findByRole(tone), name).toHaveTextContent(text);
+      cleanup();
+    }
+  });
+
+  it("warnt vor dem Ablauf nach dem Datum, das der Pi meldet: bei einem eigenen Zertifikat ohne „Neu koppeln“", async () => {
+    const soon = new Date(Date.now() + 20.5 * DAY_MS).toISOString();
+    renderWith(withPiAnswer(piProbe({ certificate: { origin: "own", issuer: "Heim-CA", not_after: soon }, network: OWN_SSID_NETWORK })));
+    await ready();
+    expect(screen.queryByText(/^Das Zertifikat des Pi/)).not.toBeInTheDocument();
+    await probeCellar();
+    const title = await screen.findByText(/^Das Zertifikat des Pi „Keller \(Pi\)“ läuft in 20 Tagen ab/);
+    const warning = title.closest("div")?.parentElement as HTMLElement;
+    expect(warning).toHaveTextContent("Es ist ein eigenes Zertifikat: Neu koppeln ersetzt es nicht. Ein neues spielt auf dem Pi der Befehl „cert --own“ ein");
+    expect(within(warning).queryByRole("button", { name: "Neu koppeln" })).not.toBeInTheDocument();
+  });
+
+  it("nimmt das gemeldete Datum auch vor dem aus der Kopplung, und ohne HTTPS warnt nichts", async () => {
+    const later = new Date(Date.now() + 400 * DAY_MS).toISOString();
+    let certificate: ServiceCertificate | null = { origin: "stowly", issuer: "Stowly CA", not_after: later };
+    // Erst gilt die Kopplung mit nahem Ablauf …
+    renderWith(withPiAnswer(() => piProbe({ certificate }), undefined, { scenarios: ["pi-cert-expiring"] }));
+    await ready();
+    expect(await screen.findByText(/^Das Zertifikat des Pi „Keller \(Pi\)“ läuft in 20 Tagen ab/)).toBeInTheDocument();
+    // … dann meldet der Pi ein Zertifikat, das noch lange gilt: keine Warnung mehr.
+    await probeCellar();
+    await waitFor(() => expect(screen.queryByText(/^Das Zertifikat des Pi/)).not.toBeInTheDocument());
+    // HTTPS ist am Pi aus: nichts läuft ab.
+    certificate = null;
+    await userEvent.click(within(card("Keller (Pi)")).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
+    await waitFor(() => expect(within(card("Keller (Pi)")).getByLabelText("Pi beim Prüfen")).toHaveTextContent("HTTPSaus"));
+    expect(screen.queryByText(/^Das Zertifikat des Pi/)).not.toBeInTheDocument();
+  });
+
+  it("bietet beim Grund `certificate` die CA von Stowly und die Probe im Browser an", async () => {
+    renderWith(withPiAnswer({ reachable: false, url: null, health: null, problem: "certificate", error: "Rückfall" }));
+    await ready();
+    const cellar = card("Keller (Pi)");
+    await userEvent.click(within(cellar).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
+    const notice = await within(cellar).findByRole("status");
+    expect(within(notice).getByRole("link", { name: "CA von Stowly laden" })).toHaveAttribute("href", "/api/setup/ca.crt?download=true");
+    const check = within(notice).getByRole("link", { name: "https://10.71.83.1:8443/v1/health" });
+    expect(check).toHaveAttribute("href", "https://10.71.83.1:8443/v1/health");
+    expect(check).toHaveAttribute("target", "_blank");
+    expect(notice).toHaveTextContent("Warnt der Browser dort vor dem Zertifikat, vertraut dieses Gerät der CA noch nicht.");
+    expect(within(notice).getByRole("button", { name: "Über die Seite des Druckers drucken" })).toBeInTheDocument();
+  });
+
+  it("nennt bei einem eigenen Zertifikat dessen CA und bietet die von Stowly nicht an", async () => {
+    let answer: PrinterProbe = piProbe({ certificate: { origin: "own", issuer: "Heim-CA", not_after: "2028-06-30T12:00:00Z" } });
+    renderWith(withPiAnswer(() => answer));
+    await ready();
+    await probeCellar();
+    // Danach antwortet der Pi nicht mehr: Der Rat kennt sein Zertifikat aus dieser Sitzung.
+    answer = { reachable: false, url: null, health: null, problem: "certificate", error: "Rückfall" };
+    const cellar = card("Keller (Pi)");
+    await userEvent.click(within(cellar).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
+    const notice = await within(cellar).findByText(/^Keller \(Pi\): Dieses Gerät vertraut dem Zertifikat des Pi nicht/);
+    const status = notice.closest("[role=status]") as HTMLElement;
+    expect(status).toHaveTextContent("Dieses Gerät muss der CA, die das Zertifikat des Pi ausgestellt hat (Heim-CA), vertrauen");
+    expect(within(status).queryByRole("link", { name: "CA von Stowly laden" })).not.toBeInTheDocument();
+  });
+
+  it("sagt bei gedrehten Etiketten, was dem Druckdienst fehlt", async () => {
+    const turned: LabelTemplatesInfo = { paper: "29", schema: 3, hashes: { package: "a1", zone: "b1" } };
+    const base = mock({ scenarios: ["pi-outdated"] });
+    const core: Core = { ...base, labels: { ...base.labels, templates: async () => turned } };
+    renderWith(core);
+    await ready();
+    // Ohne Abfrage aus der Kopplung (0.4.0) …
+    const cellar = card("Keller (Pi)");
+    expect(await within(cellar).findByText("Druckdienst 0.4.0 kann noch keine gedrehten Etiketten.")).toBeInTheDocument();
+    cleanup();
+    // … und nach dem Prüfen aus der frischen Angabe (0.7.1 kann nur 1 und 2).
+    const old = mock();
+    const fresh: Core = {
+      ...old,
+      labels: { ...old.labels, templates: async () => turned },
+      printers: { ...old.printers, probe: async () => ({ ...piProbe({ version: "0.7.1", template_schemas: [1, 2] }), problem: "outdated", error: "Rückfall" }) },
+    };
+    renderWith(fresh);
+    await ready();
+    await userEvent.click(within(card("Keller (Pi)")).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
+    expect(await within(card("Keller (Pi)")).findByText("Druckdienst 0.7.1 kann noch keine gedrehten Etiketten.")).toBeInTheDocument();
   });
 });

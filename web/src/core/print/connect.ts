@@ -20,11 +20,31 @@
  *                 sich das Gerät das (`promptFree`), und von da an läuft es auch von selbst.
  *   erteilt oder  die Anfrage läuft
  *   unbekannt
+ *
+ * Seit 0.8.0 sagt ein sofortiger Fehlschlag mehr (`immediateReason`). Den Grund selbst nennt
+ * kein Browser; die Regeln nehmen deshalb nur, was naheliegt:
+ *
+ *   https mit IP         scheitert sofort, auch ohne CORS: Dieses Gerät vertraut dem Zertifikat
+ *                        nicht, oder HTTPS ist am Pi aus ("certificate"). Bei einem Namen
+ *                        (`stowly-pi.local`) kann es ebenso die Namensauflösung sein; dort nicht.
+ *                        Auch nicht, wenn an derselben IP eine weitere Adresse ohne solchen Grund
+ *                        sofort scheiterte: Dann ist der Pi dort gar nicht erreichbar (etwa „Netz
+ *                        nicht erreichbar“ vom Router, weil dieses Gerät im falschen WLAN ist).
+ *   http aus HTTPS       scheitert sofort, und der Browser kennt keine Erlaubnis für das lokale
+ *                        Netzwerk: Er sperrt gemischte Inhalte ("mixed_content"). Chrome ab 142
+ *                        kennt sie und lässt solche Anfragen mit `targetAddressSpace` zu.
+ *
+ * Bei mehreren Adressen gilt der Grund, der am meisten hilft: "permission", dann was geantwortet
+ * hat ("blocked", "not_verified"), dann "certificate", dann "mixed_content", zuletzt
+ * "unreachable". "mixed_content" zählt nur, wenn keine Adresse bis zur Zeitgrenze schwieg: Dann
+ * ist der Pi womöglich gar nicht da (falsches WLAN), und daran änderte auch HTTP nichts. Ist das
+ * Gerät ganz ohne Netz (`navigator.onLine` ist false), scheitert alles sofort; dann bleibt es bei
+ * "unreachable". Ebenso, solange eine Adresse auf die Nachfrage des Browsers wartet (siehe oben).
  */
 import type { Printer, ServiceHealth, ServicePrinter } from "@/contract/api.gen";
 import type { PrinterProblem } from "@/contract/core";
 
-import { addressSpaceOf, baseOf, newNonce, proofOf, sameProof, type AddressSpace, type PermissionReader } from "./address";
+import { addressSpaceOf, baseOf, newNonce, proofOf, sameProof, type AddressSpace, type PermissionReader, type PermissionReading } from "./address";
 import { HEALTH_TIMEOUT_MS, type PrintServiceClient, type ServiceEndpoint } from "./client";
 
 export const PRINT_SERVICE_APP = "stowly-print";
@@ -98,6 +118,53 @@ export interface ConnectOptions {
   learnPromptFree(space: AddressSpace): void;
   /** Das Papier des Haushalts (`media` der Abfrage, seit 0.5.0); null = keines bekannt. */
   media?: string | null;
+  /**
+   * Seit 0.8.0: Kam die Seite selbst über HTTPS (`location.protocol`)? Nur dann kann der Browser
+   * eine http-Adresse als gemischten Inhalt sperren. Vorgabe false.
+   */
+  httpsPage?: boolean;
+}
+
+/**
+ * Weiß der Browser sicher, dass das Gerät ohne Netz ist? Dann scheitert jede Anfrage sofort, und
+ * daraus folgt nichts über Zertifikat oder gemischte Inhalte. `navigator.onLine` ist nur verlässlich,
+ * wenn es false ist.
+ */
+function deviceOffline(): boolean {
+  return typeof navigator !== "undefined" && navigator.onLine === false;
+}
+
+/** Der Host einer Adresse (IPv6 in eckigen Klammern); null, wenn sie sich nicht lesen lässt. */
+function hostOf(base: string): string | null {
+  try {
+    return new URL(base).hostname;
+  } catch {
+    return null;
+  }
+}
+
+/** Ist der Host einer Adresse eine IP (IPv4 oder IPv6 in eckigen Klammern) und kein Name? */
+function hostIsIp(base: string): boolean {
+  const host = hostOf(base);
+  return host !== null && (/^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.startsWith("["));
+}
+
+/**
+ * Seit 0.8.0: was es nahelegt, dass eine Adresse sofort scheiterte, auch ohne CORS (siehe oben);
+ * null, wenn nichts davon zutrifft. `permission`: die Erlaubnis vor der Anfrage.
+ */
+export function immediateReason(base: string, permission: PermissionReading, httpsPage: boolean): "certificate" | "mixed_content" | null {
+  let protocol: string;
+  try {
+    protocol = new URL(base).protocol;
+  } catch {
+    return null;
+  }
+  if (protocol === "https:") {
+    return hostIsIp(base) ? "certificate" : null;
+  }
+  // Loopback gilt den Browsern als sicher und ist kein gemischter Inhalt (Entwicklung).
+  return protocol === "http:" && httpsPage && permission === "unknown" && addressSpaceOf(base) === "local" ? "mixed_content" : null;
 }
 
 async function connectServer(printer: Printer, options: ConnectOptions): Promise<ConnectResult> {
@@ -132,6 +199,13 @@ async function connectDirect(printer: Printer, options: ConnectOptions): Promise
   let denied = false;
   let waiting = false;
   let answered: PrinterProblem | null = null;
+  // Seit 0.8.0: was sofortige Fehlschläge nahelegen, und ob eine Adresse bis zur Zeitgrenze schwieg.
+  // Je Host: wo eine https-Adresse aufs Zertifikat deutet, und wo eine Adresse ohne Grund scheiterte.
+  const certificateHosts = new Set<string>();
+  const failedHosts = new Set<string>();
+  let mixed = false;
+  let silent = false;
+  const inferable = !deviceOffline();
   const startedAt = Date.now();
   for (const raw of direct.urls) {
     const base = baseOf(raw);
@@ -186,21 +260,47 @@ async function connectDirect(printer: Printer, options: ConnectOptions): Promise
       // noch auf die Antwort des Anwenders auf seine Nachfrage. Eine zweite Anfrage ohne CORS
       // kostete nur Zeit und könnte die Nachfrage ein zweites Mal auslösen. Erteilt der
       // Anwender die Erlaubnis danach, stellt der Kern von selbst zu (src/core/index.ts).
+      silent = true;
       continue;
     }
     // Die Anfrage scheiterte sofort. Ist dort überhaupt etwas? Dann fehlt nur der Ursprung der
     // App in der Konfiguration des Dienstes.
-    if (await options.client.respondsWithoutCors(base)) {
+    const bare = await options.client.withoutCors(base);
+    if (bare === "answered") {
       answered ??= "blocked";
+    } else if (bare === "silent") {
+      silent = true;
+    } else if (inferable) {
+      const reason = immediateReason(base, permission, options.httpsPage ?? false);
+      const host = hostOf(base) ?? base;
+      if (reason === "certificate") {
+        certificateHosts.add(host);
+      } else if (reason === "mixed_content") {
+        mixed = true;
+      } else {
+        failedHosts.add(host);
+      }
     }
   }
+  const certificate = [...certificateHosts].some((host) => !failedHosts.has(host));
   if (denied) {
     return { ok: false, problem: "permission" };
   }
   if (answered) {
     return { ok: false, problem: answered };
   }
-  return waiting ? { ok: false, problem: "unreachable", waiting_for_permission: true } : { ok: false, problem: "unreachable" };
+  if (waiting) {
+    // Eine Adresse blieb ungefragt: Sie könnte gehen, sobald der Anwender die Erlaubnis gibt. Ein
+    // Schluss aus den anderen wäre da nur geraten.
+    return { ok: false, problem: "unreachable", waiting_for_permission: true };
+  }
+  if (certificate) {
+    return { ok: false, problem: "certificate" };
+  }
+  if (mixed && !silent) {
+    return { ok: false, problem: "mixed_content" };
+  }
+  return { ok: false, problem: "unreachable" };
 }
 
 /** Nimmt die Verbindung zum Druckdienst dieses Druckers auf. Wirft nicht. */

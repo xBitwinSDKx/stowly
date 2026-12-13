@@ -10,7 +10,7 @@
  *
  * Tokens stehen nie in Fehlermeldungen oder Adressen.
  */
-import type { ServiceHealth, ServiceJob } from "@/contract/api.gen";
+import type { ServiceCertificate, ServiceHealth, ServiceJob, ServiceNetwork, ServiceNetworkRequest } from "@/contract/api.gen";
 
 import type { DeliveryContent } from "../db";
 import type { FetchLike } from "../http";
@@ -55,6 +55,54 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isHealth(value: unknown): value is ServiceHealth {
   return isRecord(value) && typeof value.boot_id === "string" && Array.isArray(value.printers);
 }
+
+const isText = (value: unknown): value is string => typeof value === "string";
+const isTextOrNull = (value: unknown): value is string | null => value === null || typeof value === "string";
+
+/** Seit 0.8.0: das Zertifikat in `/v1/health`, so weit die Oberfläche es liest. */
+function isCertificate(value: unknown): value is ServiceCertificate {
+  return isRecord(value) && (value.origin === "stowly" || value.origin === "own") && isTextOrNull(value.issuer) && isTextOrNull(value.not_after);
+}
+
+/** Seit 0.8.0: das WLAN des Pi, in `/v1/health` und als Antwort auf `POST /v1/network`. */
+function isNetwork(value: unknown): value is ServiceNetwork {
+  return (
+    isRecord(value) &&
+    (value.mode === "home" || value.mode === "own") &&
+    isTextOrNull(value.address) &&
+    isTextOrNull(value.own_ssid) &&
+    isText(value.power) &&
+    typeof value.switching === "boolean" &&
+    typeof value.persistent === "boolean" &&
+    isTextOrNull(value.error)
+  );
+}
+
+/**
+ * Der Zustand, wie ihn Kern und Oberfläche lesen. Was an den Angaben seit 0.8.0 (`certificate`,
+ * `network`) nicht stimmt, fällt weg, statt die Anzeige zu stören; für das Drucken zählen sie nicht.
+ */
+function readHealth(value: unknown): ServiceHealth | null {
+  if (!isHealth(value)) {
+    return null;
+  }
+  const health: ServiceHealth = { ...value };
+  if (health.certificate !== undefined && health.certificate !== null && !isCertificate(health.certificate)) {
+    delete health.certificate;
+  }
+  if (health.network !== undefined && health.network !== null && !isNetwork(health.network)) {
+    delete health.network;
+  }
+  return health;
+}
+
+/**
+ * Seit 0.8.0: was eine Anfrage ohne CORS ergab (`withoutCors`).
+ * - "answered": Unter der Adresse antwortet etwas; lesen darf die Seite es nicht.
+ * - "failed": Die Anfrage scheiterte sofort: abgewiesen, Zertifikat, gemischte Inhalte, Name unbekannt.
+ * - "silent": Bis zur Zeitgrenze kam nichts.
+ */
+export type BareReply = "answered" | "failed" | "silent";
 
 function isJob(value: unknown): value is ServiceJob {
   return isRecord(value) && typeof value.id === "string" && typeof value.state === "string" && typeof value.boot_id === "string";
@@ -169,10 +217,7 @@ export class PrintServiceClient {
     }
     const search = query.toString();
     const path = search === "" ? "/v1/health" : `/v1/health?${search}`;
-    return this.call(endpoint, { method: "GET", path, timeoutMs }, async (response) => {
-      const value: unknown = await response.json();
-      return isHealth(value) ? value : null;
-    });
+    return this.call(endpoint, { method: "GET", path, timeoutMs }, async (response) => readHealth(await response.json()));
   }
 
   /**
@@ -225,11 +270,31 @@ export class PrintServiceClient {
   }
 
   /**
+   * Seit 0.8.0, nur am Pi: ein Auftrag für sein WLAN. Geschickt wie ein Druckauftrag, also ohne
+   * Vorabanfrage. 202 und 200 bringen den Stand des WLANs (`status` unterscheidet sie).
+   */
+  network(endpoint: ServiceEndpoint, request: ServiceNetworkRequest): Promise<ServiceReply<ServiceNetwork>> {
+    const body: Record<string, unknown> = {};
+    if (request.mode !== undefined && request.mode !== null) {
+      body.mode = request.mode;
+    }
+    if (request.power !== undefined && request.power !== null) {
+      body.power = request.power;
+    }
+    return this.call(endpoint, { method: "POST", path: "/v1/network", body, timeoutMs: SUBMIT_TIMEOUT_MS }, async (response) => {
+      const value: unknown = await response.json();
+      return isNetwork(value) ? value : null;
+    });
+  }
+
+  /**
    * Antwortet unter dieser Adresse überhaupt etwas? Eine Anfrage ohne CORS liefert der Seite
    * nichts Lesbares, aber sie gelingt, sobald ein Dienst da ist. So lässt sich „nicht
    * erreichbar" von „lässt diese App nicht mitlesen" unterscheiden (docs/etiketten.md, 5.6).
+   * Seit 0.8.0 zählt auch, ob sie sofort scheitert oder bis zur Zeitgrenze schweigt: Sofort
+   * scheitert, was der Browser selbst verweigert (Zertifikat, gemischte Inhalte).
    */
-  async respondsWithoutCors(base: string): Promise<boolean> {
+  async withoutCors(base: string): Promise<BareReply> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
     try {
@@ -242,9 +307,9 @@ export class PrintServiceClient {
         signal: controller.signal,
       };
       await this.fetchFn(`${baseOf(base)}/v1/health`, init);
-      return true;
+      return "answered";
     } catch {
-      return false;
+      return controller.signal.aborted ? "silent" : "failed";
     } finally {
       clearTimeout(timer);
     }

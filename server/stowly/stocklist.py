@@ -26,8 +26,10 @@ def date_text(day: str) -> str:
     return f"{day[8:10]}.{day[5:7]}.{day[0:4]}"
 
 
-def _target(zone_id: str, zones: Mapping[str, sqlite3.Row]) -> str | None:
-    """Die Zone, in der eine Packung steht: Eine gelöschte führt zu ihrem Ziel (``moved_to``), wie beim Sensor."""
+def target_zone(zone_id: str, zones: Mapping[str, sqlite3.Row]) -> str | None:
+    """Die Zone, in der eine Packung steht: Eine gelöschte führt zu ihrem Ziel (``moved_to``), wie beim Sensor.
+    Eine gelöschte ohne Ziel bleibt sie selbst; ``None``, wenn es die Zone nicht gibt. Seit 0.8.0 auch für die
+    Lese-Schnittstelle (``expiring.py``, ``calendar.py``)."""
     current = zone_id
     for _hop in range(_MAX_HOPS):
         row = zones.get(current)
@@ -67,7 +69,7 @@ def build(con: sqlite3.Connection, tz: Any, now: datetime) -> dict[str, Any]:
 
     by_zone: dict[str | None, dict[str, list[summary.Stocked]]] = {}
     for package in packages:
-        zone_id = _target(package.zone_id, zones)
+        zone_id = target_zone(package.zone_id, zones)
         by_zone.setdefault(zone_id, {}).setdefault(package.product_id, []).append(package)
 
     def zone_order(zone_id: str | None) -> tuple[bool, int, str, str]:

@@ -5,6 +5,7 @@ und wie der Server sie einbindet (jeder Aufruf braucht ein Token, kein CORS, kei
 """
 
 import base64
+import dataclasses
 import hashlib
 import hmac
 import io
@@ -20,7 +21,18 @@ from starlette.testclient import TestClient
 from stowly_print import __version__
 from stowly_print.drivers.image import ImageDriver
 from stowly_print.http import MAX_BODY_BYTES, TokenAuthorizer, create_app, page_html, unauthorized
-from stowly_print.model import MAX_PNG_BYTES, PrintOutcome
+from stowly_print.model import (
+    MAX_PNG_BYTES,
+    CertificateInfo,
+    CertificateOrigin,
+    NetworkInfo,
+    NetworkMode,
+    NetworkRequest,
+    PrintOutcome,
+    RadioPower,
+    to_dict,
+)
+from stowly_print.network import NetworkAnswer, NetworkError
 from stowly_print.render import Fonts
 from stowly_print.service import PrinterEntry, PrintService, StaticPrinters
 from stowly_print.templates import load_builtin
@@ -745,3 +757,196 @@ def test_token_authorizer_needs_a_token():
     for wrong in (None, "", "falsch", "richtig ", "Richtig", "richti"):
         with pytest.raises(Exception, match="Token"):
             check(wrong, write=True)
+
+
+# --- Zertifikat und WLAN am Pi (seit 0.8.0) -------------------------------------------------------
+
+
+class FakeNetwork:
+    """Das WLAN im Kleinen: merkt sich die Aufträge. ``fail`` spielt einen Konflikt, ``broken`` ein ``info``,
+    das scheitert."""
+
+    def __init__(self) -> None:
+        self.state = NetworkInfo(
+            mode=NetworkMode.HOME,
+            address="192.168.1.20",
+            own_ssid="Stowly-Drucker",
+            power=RadioPower.NORMAL,
+            switching=False,
+            persistent=True,
+            error=None,
+        )
+        self.requests: list[NetworkRequest] = []
+        self.fail: NetworkError | None = None
+        self.broken = False
+
+    def info(self) -> NetworkInfo:
+        if self.broken:
+            raise OSError("Zustand nicht lesbar")
+        return self.state
+
+    def request(self, wanted: NetworkRequest) -> NetworkAnswer:
+        self.requests.append(wanted)
+        if self.fail is not None:
+            raise self.fail
+        mode, power = wanted.mode or self.state.mode, wanted.power or self.state.power
+        placed = (mode, power) != (self.state.mode, self.state.power)
+        self.state = dataclasses.replace(
+            self.state, mode=mode, power=power, switching=mode != self.state.mode
+        )
+        return NetworkAnswer(self.state, placed)
+
+
+OWN_CERTIFICATE = CertificateInfo(CertificateOrigin.OWN, "Meine Heim-CA", "2028-01-17T22:11:46.000Z")
+
+
+@pytest.fixture
+def wlan(tmp_path):
+    """Der Dienst wie auf einem Pi mit WLAN-Helfer und eigenem Zertifikat."""
+    network = FakeNetwork()
+    service = PrintService(
+        StaticPrinters([PrinterEntry("bild", "image", None, ImageDriver(tmp_path))]), fonts=Fonts.builtin()
+    )
+    service.start()
+    app = create_app(
+        service,
+        authorize=TokenAuthorizer(TOKEN),
+        origins=[ORIGIN],
+        standalone=True,
+        certificate=OWN_CERTIFICATE,
+        network=network,
+    )
+    with TestClient(app) as client:
+        client.network = network
+        yield client
+    service.close()
+
+
+def test_health_names_the_certificate_and_the_network(wlan, bench):
+    body = wlan.get("/v1/health").json()
+    assert body["certificate"] == {
+        "origin": "own",
+        "issuer": "Meine Heim-CA",
+        "not_after": "2028-01-17T22:11:46.000Z",
+    }
+    assert body["network"] == to_dict(wlan.network.state)
+    assert body["network"]["mode"] == "home" and body["network"]["power"] == "normal"
+    # Ohne beides (HTTPS aus, kein Helfer, im Server) sind beide null.
+    plain = bench.get("/v1/health").json()
+    assert plain["certificate"] is None and plain["network"] is None
+
+
+def test_health_answers_when_the_network_cannot_be_read_and_logs_it_once(wlan, caplog):
+    wlan.network.broken = True
+    with caplog.at_level(logging.WARNING, logger="stowly_print.http"):
+        for _ in range(3):
+            response = wlan.get("/v1/health")
+            assert response.status_code == 200 and response.json()["network"] is None
+    (record,) = caplog.records
+    assert "Zustand nicht lesbar" in record.getMessage()
+    wlan.network.broken = False
+    assert wlan.get("/v1/health").json()["network"]["mode"] == "home"
+
+
+def test_without_a_network_helper_switching_is_404_even_without_a_token(bench, mounted):
+    for client in (bench, mounted):
+        for kwargs in (as_text({"mode": "own"}), {"content": b"{}"}):
+            response = client.post("/v1/network", **kwargs)
+            assert (response.status_code, error_code(response)) == (404, "not_found")
+            assert response.json()["error"]["message"] == "Dieser Druckdienst kann das WLAN nicht umschalten."
+
+
+def test_switching_needs_the_token_like_a_job(wlan):
+    for kwargs in (
+        {"json": {"mode": "own"}},
+        {"json": {"mode": "own", "token": "falsch-falsch-falsch"}},
+        {"json": {"mode": "own"}, "headers": {"Authorization": "Bearer falsch-falsch-falsch"}},
+        {"content": b"[1, 2]"},
+    ):
+        response = wlan.post("/v1/network", **kwargs)
+        assert (response.status_code, error_code(response)) == (401, "unauthorized"), kwargs
+    assert wlan.network.requests == []
+
+
+@pytest.mark.parametrize(
+    ("body", "word"),
+    [
+        (b"[]", "JSON-Objekt"),
+        (b"kein json", ""),
+        (b"{}", "weder"),
+        (b'{"mode": null, "power": null}', "weder"),
+        (b'{"mode": "away"}', "'mode'"),
+        (b'{"mode": 1}', "'mode'"),
+        (b'{"mode": ["own"]}', "'mode'"),
+        (b'{"power": "max"}', "'power'"),
+        (b'{"mode": "own", "power": "MEDIUM"}', "'power'"),
+    ],
+)
+def test_wrong_bodies_and_values_are_400(wlan, body, word):
+    response = wlan.post("/v1/network", content=body, headers=AUTH)
+    assert (response.status_code, error_code(response)) == (400, "invalid_request")
+    assert word in response.json()["error"]["message"]
+    assert wlan.network.requests == []
+
+
+def test_a_change_of_mode_is_202_with_the_state_after(wlan):
+    response = wlan.post("/v1/network", **as_text({"mode": "own"}))
+    assert response.status_code == 202
+    assert response.json() == to_dict(wlan.network.state)
+    assert response.json()["mode"] == "own" and response.json()["switching"] is True
+    assert wlan.network.requests == [NetworkRequest(mode=NetworkMode.OWN)]
+
+
+def test_a_change_of_range_alone_is_202_too(wlan):
+    response = wlan.post("/v1/network", json={"power": "low"}, headers=AUTH)
+    assert response.status_code == 202
+    assert (response.json()["power"], response.json()["switching"]) == ("low", False)
+    assert wlan.network.requests == [NetworkRequest(power=RadioPower.LOW)]
+
+
+def test_nothing_to_do_is_200_and_unknown_keys_do_not_matter(wlan):
+    response = wlan.post(
+        "/v1/network", **as_text({"mode": "home", "power": "normal", "ssid": "x", "password": "geheim"})
+    )
+    assert response.status_code == 200 and response.json() == to_dict(wlan.network.state)
+    assert wlan.network.requests == [NetworkRequest(mode=NetworkMode.HOME, power=RadioPower.NORMAL)]
+
+
+def test_a_conflict_is_409_with_its_reason(wlan):
+    wlan.network.fail = NetworkError("Das eigene WLAN ist nicht eingerichtet.", reason="not_set_up")
+    response = wlan.post("/v1/network", **as_text({"mode": "own"}))
+    assert response.status_code == 409
+    assert response.json() == {
+        "error": {
+            "code": "network_conflict",
+            "message": "Das eigene WLAN ist nicht eingerichtet.",
+            "details": {"reason": "not_set_up"},
+        }
+    }
+
+
+def test_switching_from_the_app_needs_no_preflight_and_gets_cors_like_a_job(wlan):
+    # text/plain ist eine einfache Anfrage: Der Browser schickt sie ohne OPTIONS davor.
+    def from_origin(origin: str, body: dict) -> dict:
+        return {
+            "content": json.dumps({"token": TOKEN, **body}).encode(),
+            "headers": {"Origin": origin, "Content-Type": "text/plain"},
+        }
+
+    response = wlan.post("/v1/network", **from_origin(ORIGIN, {"power": "medium"}))
+    assert response.status_code == 202
+    assert response.headers["access-control-allow-origin"] == ORIGIN
+    assert "Origin" in response.headers["vary"]
+    foreign = wlan.post("/v1/network", **from_origin("https://fremd.example", {"mode": "home"}))
+    assert foreign.status_code == 200 and "access-control-allow-origin" not in foreign.headers
+    preflight = wlan.options(
+        "/v1/network", headers={"Origin": ORIGIN, "Access-Control-Request-Method": "POST"}
+    )
+    assert preflight.status_code == 204 and preflight.headers["access-control-allow-origin"] == ORIGIN
+
+
+def test_the_token_of_a_network_request_never_appears_in_the_log(wlan, caplog):
+    with caplog.at_level(logging.DEBUG):
+        wlan.post("/v1/network", **as_text({"mode": "own"}))
+        wlan.post("/v1/network", content=b"kaputt " + TOKEN.encode(), headers=AUTH)
+    assert TOKEN not in "\n".join(record.getMessage() for record in caplog.records)

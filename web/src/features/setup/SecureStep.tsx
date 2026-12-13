@@ -79,9 +79,21 @@ export interface SecureStepProps {
 }
 
 /**
- * „Sichere Verbindung": Über HTTPS ist nichts mehr zu tun (am Desktop gibt es die QR-Codes für
- * weitere Geräte). Über http: Zertifikat laden, ihm nach der Anleitung des Geräts vertrauen, prüfen,
- * dann zur HTTPS-Adresse wechseln. Ohne eigenes HTTPS ein Verweis auf die Anleitung zum Betrieb.
+ * Seit 0.8.0: die eigene HTTPS-Adresse von Stowly im Heimnetz, an der sich prüfen lässt, ob dieses
+ * Gerät der CA von Stowly vertraut: eine Adresse aus dem Zertifikat mit dem HTTPS-Port. Nicht
+ * `https.origins`: Dort stehen auch die Adressen eines Reverse Proxy. null, wenn keine bekannt ist.
+ */
+export function stowlyHttpsOrigin(https: Pick<HttpsStatus, "port" | "addresses">): string | null {
+  const address = https.addresses.find((entry) => entry.in_certificate && !isLoopback(entry.address));
+  return https.port === null || !address ? null : `https://${urlHost(address.address)}:${String(https.port)}`;
+}
+
+/**
+ * „Sichere Verbindung": Über das HTTPS von Stowly ist nichts mehr zu tun (am Desktop gibt es die
+ * QR-Codes für weitere Geräte). Über einen fremden HTTPS-Weg (Reverse Proxy) zählt für den
+ * Direktdruck die CA von Stowly (seit 0.8.0). Über http: Zertifikat laden, ihm nach der Anleitung
+ * des Geräts vertrauen, prüfen, dann zur HTTPS-Adresse wechseln. Ohne eigenes HTTPS ein Verweis auf
+ * die Anleitung zum Betrieb.
  */
 export function SecureStep({ status, update, secure }: SecureStepProps) {
   const desktop = useMediaQuery(DESKTOP_QUERY);
@@ -89,13 +101,21 @@ export function SecureStep({ status, update, secure }: SecureStepProps) {
   if (secure) {
     return (
       <>
-        <Notice tone="success" icon={<ShieldCheckIcon />} title="Diese Seite läuft über HTTPS.">
-          Scannen, Offline-Betrieb und Direktdruck gehen damit auf diesem Gerät.
-        </Notice>
+        {https.via_https ? (
+          <Notice tone="success" icon={<ShieldCheckIcon />} title="Diese Seite läuft über HTTPS.">
+            Scannen, Offline-Betrieb und Direktdruck gehen damit auf diesem Gerät.
+          </Notice>
+        ) : (
+          <SecureElsewhere https={https} />
+        )}
         {desktop ? (
           <section className={styles.block}>
             <h3 className={styles.subtitle}>Weitere Geräte</h3>
-            <p className={styles.muted}>Mit der Kamera des Handys scannen: erst das Zertifikat laden und ihm vertrauen, dann Stowly über HTTPS öffnen.</p>
+            <p className={styles.muted}>
+              {https.via_https
+                ? "Mit der Kamera des Handys scannen: erst das Zertifikat laden und ihm vertrauen, dann Stowly über HTTPS öffnen."
+                : "Mit der Kamera des Handys scannen. Das Zertifikat braucht ein Handy nur, wenn es direkt auf einen Pi drucken soll."}
+            </p>
             <div className={styles.qrs}>
               <QrFigure value={certificateUrl(https, window.location)} caption="Zertifikat laden" />
               <QrFigure value={window.location.origin} caption="Stowly über HTTPS" />
@@ -116,6 +136,103 @@ export function SecureStep({ status, update, secure }: SecureStepProps) {
 }
 
 type Check = "checking" | "trusted" | "untrusted";
+
+/**
+ * Seit 0.8.0: Die Seite kommt über HTTPS, aber nicht über das von Stowly, etwa über einen Reverse
+ * Proxy. Scannen und Offline-Betrieb gehen damit. Direktdruck nicht unbedingt: Ein gekoppelter Pi
+ * hat ein Zertifikat der CA von Stowly, und dieses Gerät muss ihr vertrauen. Ob es das tut, prüft
+ * `reachesSecurely` an der eigenen HTTPS-Adresse von Stowly. Ein Fehlschlag heißt nur „nicht
+ * bestätigt": Auch ein Port, der von hier aus nicht erreichbar ist, sieht so aus.
+ */
+function SecureElsewhere({ https }: { https: HttpsStatus }) {
+  const core = useCore();
+  const [{ platform, isFirefox }] = useState(() => detectPlatform(typeof navigator === "undefined" ? undefined : navigator));
+  const origin = https.ca ? stowlyHttpsOrigin(https) : null;
+  const [check, setCheck] = useState<Check>(origin === null ? "untrusted" : "checking");
+  const latest = useRef(0);
+
+  const run = useCallback(async () => {
+    latest.current += 1;
+    const call = latest.current;
+    if (origin === null) {
+      setCheck("untrusted");
+      return;
+    }
+    setCheck("checking");
+    const trusted = await core.setup.reachesSecurely(origin);
+    if (call === latest.current) {
+      setCheck(trusted ? "trusted" : "untrusted");
+    }
+  }, [core, origin]);
+
+  // Geprüft wird beim Öffnen und bei jeder Rückkehr auf die Seite (etwa aus den Einstellungen des Geräts).
+  useEffect(() => {
+    void run();
+    const onVisible = () => {
+      if (document.visibilityState !== "hidden") {
+        void run();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [run]);
+
+  const download = `${ENDPOINTS.download_ca.path}${platform === "ios" ? "" : "?download=true"}`;
+  return (
+    <>
+      <Notice tone="success" icon={<ShieldCheckIcon />} title="Diese Seite läuft über HTTPS.">
+        Scannen und Offline-Betrieb gehen damit auf diesem Gerät. Sie kommt aber nicht über das HTTPS von Stowly, sondern über einen anderen Weg, etwa einen Reverse Proxy.
+      </Notice>
+      {https.ca ? (
+        <section className={styles.block}>
+          <h3 className={styles.subtitle}>Direktdruck auf einen Pi</h3>
+          <p className={styles.muted}>
+            Ein gekoppelter Pi bekommt ein Zertifikat der CA von Stowly. Direkt auf ihn drucken kann dieses Gerät nur, wenn es dieser CA vertraut; der Weg über den Reverse Proxy ändert daran
+            nichts.
+          </p>
+          {check === "checking" ? (
+            <p className={styles.actions}>
+              <Spinner size={18} label="Das Vertrauen in die CA von Stowly wird geprüft" />
+              <span aria-hidden="true">Das Vertrauen in die CA von Stowly wird geprüft …</span>
+            </p>
+          ) : check === "trusted" ? (
+            <Notice tone="success" role="status" icon={<ShieldCheckIcon />} title="Dieses Gerät vertraut der CA von Stowly." />
+          ) : (
+            <Notice
+              tone="warn"
+              role="status"
+              icon={<WarningIcon />}
+              title="Nicht bestätigt, dass dieses Gerät der CA von Stowly vertraut."
+              action={
+                origin === null ? undefined : (
+                  <Button size="sm" icon={<RefreshIcon />} onClick={() => void run()}>
+                    Erneut prüfen
+                  </Button>
+                )
+              }
+            >
+              <p>
+                {origin === null
+                  ? "Prüfen lässt es sich von hier nicht: Stowly kennt keine eigene HTTPS-Adresse im Heimnetz."
+                  : `Geprüft wurde ${origin}. Das scheitert auch, wenn dieses Gerät die Adresse gar nicht erreicht.`}{" "}
+                Soll es direkt auf einen Pi drucken: das Zertifikat laden und ihm vertrauen.
+              </p>
+              <div className={styles.actions}>
+                <ButtonLink reloadDocument to={download} icon={<DownloadIcon />}>
+                  Zertifikat laden
+                </ButtonLink>
+              </div>
+              <details className={styles.details}>
+                <summary>So vertraut dieses Gerät der CA</summary>
+                <TrustGuide platform={platform} firefox={isFirefox} caName={https.ca.name} />
+              </details>
+            </Notice>
+          )}
+        </section>
+      ) : null}
+    </>
+  );
+}
 
 function SecureViaHttp({ https, update, desktop }: { https: HttpsStatus; update: SecureStepProps["update"]; desktop: boolean }) {
   const core = useCore();

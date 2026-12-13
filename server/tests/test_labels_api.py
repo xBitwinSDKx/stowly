@@ -168,7 +168,8 @@ def test_preview_refuses_with_a_sentence(client, make_device):
         ),
         (
             {"layout": {**DEFAULT["package"], "qr": {"side": "left", "size": "l"}}},
-            "Das MHD passt nicht in seine Zeile: kleiner wählen, das kurze Datum nehmen oder den QR-Code verkleinern.",
+            "Das MHD passt nicht in seine Zeile: kleiner wählen, das kurze Datum nehmen, den QR-Code verkleinern "
+            "oder das Etikett länger machen.",
             ["body", "layout", "fields", "2"],
         ),
         (
@@ -362,6 +363,137 @@ def test_reset_brings_back_the_bundled_templates(client, make_device):
     assert label_events(client, device) == events
 
 
+# --- Seit 0.8.0: gedreht, übereinander, Schrift in mm, QR-Code in Punkten je Modul ----------------
+
+# Hochkant auf der 29-mm-Rolle: der QR-Code zwischen Name und den übrigen Feldern, Schrift in mm.
+PORTRAIT = {
+    "length_mm": 50,
+    "qr": {"side": "stacked", "size": "m", "module_px": 8, "split": 1},
+    "fields": [
+        {"field": "title", "size": "m", "lines": 2, "size_mm": 4.6},
+        {"field": "best_before", "size": "s", "lines": None, "size_mm": 3.0},
+        {"field": "id", "size": "m", "lines": None, "size_mm": None},
+        {"field": "stored", "size": "s", "lines": None, "size_mm": 2.4},
+    ],
+    "date": "long",
+    "text": "",
+    "divider": True,
+    "turned": True,
+}
+PORTRAIT_ZONE = {**DEFAULT["zone"], "qr": {"side": "stacked", "size": "m", "split": 0}, "turned": True}
+
+
+def test_save_and_load_the_settings_of_0_8_0(client, make_device):
+    phone, tablet = make_device("Handy"), make_device("Tablet")
+    design = {"paper": "29", "package": PORTRAIT, "zone": {**PORTRAIT_ZONE, "length_mm": 50}}
+    answer = put_design(client, phone, design)
+    assert answer["design"] == LabelDesign.model_validate(design).model_dump(mode="json")
+    assert answer["design"]["package"]["qr"] == {"side": "stacked", "size": "m", "module_px": 8, "split": 1}
+    assert answer["is_default"] is False
+    model = LabelDesign.model_validate(design)
+    for kind in LabelKind:
+        expected = labels.build_template(kind, "29", getattr(model, kind.value))
+        assert answer["templates"][kind.value] == template_hash(expected)
+    assert get_design(client, tablet) == answer
+
+    # Die Geräte bekommen Vorlagen in Format 3, hochkant in Leserichtung.
+    tablet.sync()
+    package = tablet.label_templates["package"]["body"]
+    assert (package["schema"], package["rotate"], package["design"]) == (
+        3,
+        0,
+        {"width_mm": 25.9, "height_mm": 50.0},
+    )
+    assert package["elements"][0]["quiet"] == 3
+    assert tablet.label_templates["zone"]["body"]["schema"] == 3
+
+
+def test_preview_with_the_settings_of_0_8_0(client, make_device):
+    device = make_device()
+    response = preview(client, device, paper="29", layout=PORTRAIT)
+    assert response.status_code == 200, response.text
+    answer = response.json()
+    # So, wie man es liest: hochkant, auch wenn der Drucker es quer zur Rolle druckt.
+    assert (answer["width_px"], answer["height_px"]) == (306, 590)
+    assert png_of(answer).size == (306, 590)
+    answer = preview(
+        client, device, kind="zone", paper="62", layout={**PORTRAIT_ZONE, "length_mm": 29}
+    ).json()
+    assert (answer["width_px"], answer["height_px"]) == (342, 696)
+
+
+def test_the_limits_of_the_new_settings(client, make_device):
+    """Was der Vertrag begrenzt, lehnt schon das Modell ab: 422 mit der Stelle, beim Speichern wie in der
+    Vorschau; was nicht aufs Etikett passt, der Generator mit einem Satz."""
+    device = make_device()
+    qr = DEFAULT["package"]["qr"]
+    title = DEFAULT["package"]["fields"][0]
+    cases = [
+        ({"qr": {**qr, "module_px": 5}}, ["body", "package", "qr", "module_px"]),
+        ({"qr": {**qr, "module_px": 25}}, ["body", "package", "qr", "module_px"]),
+        ({"fields": [{**title, "size_mm": 1.9}]}, ["body", "package", "fields", "0", "size_mm"]),
+        ({"fields": [{**title, "size_mm": 12.1}]}, ["body", "package", "fields", "0", "size_mm"]),
+        ({"qr": {**qr, "side": "stacked", "split": 10}}, ["body", "package", "qr", "split"]),
+    ]
+    for changes, loc in cases:
+        response = client.put("/api/labels/design", json=custom(**changes), headers=device.headers)
+        assert response.status_code == 422, changes
+        errors = response.json()["error"]["details"]["errors"]
+        assert [str(part) for part in errors[0]["loc"]] == loc, errors
+        layout = {**DEFAULT["package"], **changes}
+        assert preview(client, device, layout=layout).status_code == 422, changes
+    # Passt der QR-Code nicht, steht die Stelle module_px im Satz des Generators.
+    response = client.put(
+        "/api/labels/design", json=custom(length_mm=29, qr={**qr, "module_px": 13}), headers=device.headers
+    )
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["message"] == (
+        "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder das Etikett länger machen."
+    )
+    assert error["details"]["errors"][0]["loc"] == ["body", "package", "qr", "module_px"]
+    assert get_design(client, device)["is_default"] is True
+
+
+def test_split_beside_the_qr_code_is_dropped(client, make_device):
+    """Bei links und rechts verwirft der Server ``split``: dieselbe Gestaltung, dieselbe Vorlage."""
+    device = make_device()
+    with_split = custom(qr={"side": "left", "size": "m", "split": 2})
+    answer = put_design(client, device, with_split)
+    assert answer["design"]["package"]["qr"] == {
+        "side": "left",
+        "size": "m",
+        "module_px": None,
+        "split": None,
+    }
+    assert answer == put_design(client, device, custom(qr={"side": "left", "size": "m"}))
+    # Die Vorgabe mit split bleibt die Vorgabe: die mitgelieferten Vorlagen.
+    default_with_split = json.loads(json.dumps(DEFAULT))
+    default_with_split["package"]["qr"]["split"] = 2
+    answer = put_design(client, device, default_with_split)
+    assert (answer["is_default"], answer["templates"]) == (True, BUILTIN)
+
+
+def test_the_default_with_the_new_settings_spelled_out_is_the_default(client, make_device):
+    """Wer die Angaben seit 0.8.0 mit ihrer Vorgabe mitschickt, speichert die Vorgabe."""
+    device = make_device()
+    spelled_out = json.loads(json.dumps(DEFAULT))
+    for kind in ("package", "zone"):
+        spelled_out[kind]["turned"] = False
+        spelled_out[kind]["qr"].update({"module_px": None, "split": None})
+        for entry in spelled_out[kind]["fields"]:
+            entry["size_mm"] = None
+    put_design(client, device, custom())
+    answer = put_design(client, device, spelled_out)
+    assert (answer["is_default"], answer["updated_at"], answer["templates"]) == (True, None, BUILTIN)
+    assert answer["design"] == DEFAULT
+    # Schon eine Angabe anders, und es ist eine eigene Gestaltung: 9 Punkte je Modul wie die mittlere Stufe,
+    # aber mit 3 statt 4 Modulen Ruhezone ein kleineres Feld.
+    spelled_out["package"]["qr"]["module_px"] = 9
+    answer = put_design(client, device, spelled_out)
+    assert answer["is_default"] is False and answer["templates"]["package"] != BUILTIN["package"]
+
+
 # --- install() beim Start --------------------------------------------------------------------------
 
 
@@ -473,7 +605,8 @@ def test_restoring_a_backup_of_0_4_0_runs_migration_6_and_keeps_the_bundled_temp
         phone.client = client
         con = db.connect(settings.database_path)
         try:
-            assert db.schema_version(con) == len(db.list_migrations()) == 6
+            # Alle Migrationen bis zur neuesten, 0006 eingeschlossen (spätere Versionen bringen weitere).
+            assert db.schema_version(con) == len(db.list_migrations()) >= 6
             assert con.execute("SELECT COUNT(*) FROM label_design").fetchone()[0] == 0
         finally:
             con.close()

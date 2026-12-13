@@ -2,6 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   isCoreError,
+  LABEL_FONT_MM_MAX,
+  LABEL_FONT_MM_MIN,
+  LABEL_FONT_MM_STEP,
+  LABEL_QR_MODULE_PX_MIN,
   LIMITS,
   packageLabelData,
   productTitle,
@@ -25,27 +29,37 @@ import { rememberPapers, useHouseholdPaper } from "@/features/printers/paper";
 import { outdatedService, paperName, serviceOf } from "@/features/printers/verdict";
 import { ConfirmDialog, errorText, FieldGroup, List, ListRow, Notice, Section, Select, Stepper } from "@/ui";
 import { Button, ButtonLink, cx, IconButton, SegmentedControl, Spinner, Switch, TextField, useToast } from "@/ui/base";
-import { ArrowDownIcon, ArrowUpIcon, CloudOffIcon, InfoIcon, PrinterIcon, RefreshIcon, UndoIcon, WarningIcon } from "@/ui/icons";
+import { ArrowDownIcon, ArrowUpIcon, CloudOffIcon, InfoIcon, PrinterIcon, QrCodeIcon, RefreshIcon, UndoIcon, WarningIcon } from "@/ui/icons";
 
 import styles from "./LabelsPage.module.css";
 import {
+  designFormat,
   fieldLabel,
   fieldRows,
+  formatMm,
   layoutOfProblem,
+  layoutWithoutDefaults,
   LENGTH_MAX_MM,
   LENGTH_MIN_MM,
-  moveField,
-  needsFormat2,
+  maxModulePx,
+  modulePx,
+  moveLine,
+  qrEdgeMm,
   rollFits,
   sameDesign,
-  setFieldSize,
+  setFieldFontMm,
+  setQrModulePx,
+  setQrSide,
   setTitleLines,
+  setTurned,
   SIDE_OPTIONS,
-  SIZE_OPTIONS,
   TITLE_LINES_MAX,
   toggleField,
+  turnedText,
+  withoutDefaults,
   withPaper,
 } from "./model";
+import { Slider } from "./Slider";
 import { usePreview } from "./usePreview";
 
 /**
@@ -56,6 +70,8 @@ const remembered = new WeakMap<object, LabelDesignState>();
 
 /** Wert der Auswahl „Beispiel mit langem Namen" (statt einer Packung oder Zone). */
 const EXAMPLE = "";
+/** Der Name des QR-Codes in der Liste der Felder (bei „übereinander“) und an seinen Pfeilen. */
+const QR_NAME = "QR-Code";
 /** So viele Packungen bietet die Auswahl für die Vorschau höchstens an. */
 const SAMPLE_PACKAGES = 50;
 
@@ -74,20 +90,61 @@ interface PrinterHint {
   repair: boolean;
 }
 
-/** Die Felder einer Etikettenart: an und aus, Reihenfolge mit Pfeilen, Größe, beim Namen die Zeilen. */
+/** Die Pfeile einer Zeile: nach oben und nach unten, an den Enden gesperrt. */
+function Arrows({ name, position, count, onMove }: { name: string; position: number; count: number; onMove: (step: -1 | 1) => void }) {
+  return (
+    <span className={styles.arrows}>
+      <IconButton label={`Nach oben: ${name}`} size="sm" disabled={position <= 0} onClick={() => onMove(-1)}>
+        <ArrowUpIcon />
+      </IconButton>
+      <IconButton label={`Nach unten: ${name}`} size="sm" disabled={position >= count - 1} onClick={() => onMove(1)}>
+        <ArrowDownIcon />
+      </IconButton>
+    </span>
+  );
+}
+
+/**
+ * Die Felder einer Etikettenart: an und aus, Reihenfolge mit Pfeilen, Schrift in mm, beim Namen die
+ * Zeilen. Bei „übereinander“ steht der QR-Code als eigene Zeile dazwischen und wandert mit den Pfeilen
+ * wie ein Feld (seit 0.8.0).
+ */
 function FieldList({ kind, layout, onChange }: { kind: LabelKind; layout: LabelLayout; onChange: (layout: LabelLayout) => void }) {
   const rows = fieldRows(kind, layout);
-  const count = layout.fields.length;
+  const count = rows.filter((row) => row.field === "qr" || row.on).length;
   return (
     <ul className={styles.fields} aria-label="Felder">
       {rows.map((row) => {
+        if (row.field === "qr") {
+          return (
+            <li key="qr" className={cx(styles.field, styles.qrLine)} data-field="qr">
+              <div className={styles.fieldControls}>
+                <span className={styles.qrName}>
+                  <QrCodeIcon size={18} aria-hidden="true" />
+                  {QR_NAME}
+                </span>
+                <Arrows name={QR_NAME} position={row.position} count={count} onMove={(step) => onChange(moveLine(layout, "qr", step))} />
+              </div>
+            </li>
+          );
+        }
         const name = fieldLabel(kind, row.field);
         return (
           <li key={row.field} className={cx(styles.field, !row.on && styles.fieldOff)} data-field={row.field}>
             <Switch className={styles.fieldSwitch} label={name} checked={row.on} onChange={(on) => onChange(toggleField(layout, row.field, on))} />
             {row.on ? (
               <div className={styles.fieldControls}>
-                <SegmentedControl label={`Größe: ${name}`} options={SIZE_OPTIONS} value={row.size} onChange={(size) => onChange(setFieldSize(layout, row.field, size))} />
+                <Slider
+                  className={styles.font}
+                  label="Schrift"
+                  name={`Schrift: ${name}`}
+                  value={row.fontMm}
+                  min={LABEL_FONT_MM_MIN}
+                  max={LABEL_FONT_MM_MAX}
+                  step={LABEL_FONT_MM_STEP}
+                  format={formatMm}
+                  onChange={(mm) => onChange(setFieldFontMm(layout, kind, row.field, mm))}
+                />
                 {row.field === "title" ? (
                   <Select
                     className={styles.lines}
@@ -98,14 +155,7 @@ function FieldList({ kind, layout, onChange }: { kind: LabelKind; layout: LabelL
                     options={Array.from({ length: TITLE_LINES_MAX }, (_, index) => ({ value: String(index + 1), label: index === 0 ? "1 Zeile" : `${String(index + 1)} Zeilen` }))}
                   />
                 ) : null}
-                <span className={styles.arrows}>
-                  <IconButton label={`Nach oben: ${name}`} size="sm" disabled={row.position <= 0} onClick={() => onChange(moveField(layout, row.field, -1))}>
-                    <ArrowUpIcon />
-                  </IconButton>
-                  <IconButton label={`Nach unten: ${name}`} size="sm" disabled={row.position >= count - 1} onClick={() => onChange(moveField(layout, row.field, 1))}>
-                    <ArrowDownIcon />
-                  </IconButton>
-                </span>
+                <Arrows name={name} position={row.position} count={count} onMove={(step) => onChange(moveLine(layout, row.field, step))} />
               </div>
             ) : null}
           </li>
@@ -139,7 +189,8 @@ export function LabelsPage() {
   const [loadProblem, setLoadProblem] = useState<"offline" | string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [kind, setKind] = useState<LabelKind>("package");
-  const [samples, setSamples] = useState<Record<LabelKind, string>>({ package: EXAMPLE, zone: EXAMPLE });
+  // Inhalt der Vorschau je Etikettenart; null = noch nicht gewählt (dann eine echte Packung bzw. Zone).
+  const [samples, setSamples] = useState<Record<LabelKind, string | null>>({ package: null, zone: null });
   const [busy, setBusy] = useState<"save" | "reset" | "print" | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
@@ -185,17 +236,19 @@ export function LabelsPage() {
   const serverReady = online !== false && state !== null;
 
   // Inhalt der Vorschau: eine Packung aus dem Bestand, eine Zone, oder das Beispiel des Servers.
-  const sample = samples[kind];
   const sampleOptions = useMemo(() => {
     if (kind === "zone") {
-      return (zones ?? []).map((zone) => ({ value: zone.id, label: zone.name }));
+      return (zones ?? []).map((zone) => ({ value: zone.id, label: zone.name, dated: false }));
     }
     const byId = new Map((products ?? []).map((product) => [product.id, product]));
     return (packages ?? [])
-      .map((pkg) => ({ value: pkg.id, label: `${productTitle(byId.get(pkg.product_id))} · ${pkg.id}` }))
+      .map((pkg) => ({ value: pkg.id, label: `${productTitle(byId.get(pkg.product_id))} · ${pkg.id}`, dated: pkg.best_before !== null }))
       .sort((a, b) => a.label.localeCompare(b.label, "de"))
       .slice(0, SAMPLE_PACKAGES);
   }, [kind, packages, products, zones]);
+  // Seit 0.8.0 zeigt die Vorschau von sich aus ein echtes Etikett: die erste Packung mit MHD (sonst die
+  // erste) bzw. die erste Zone. Das Beispiel mit langem Namen bleibt wählbar und gilt ohne Bestand.
+  const sample = samples[kind] ?? (sampleOptions.find((option) => option.dated) ?? sampleOptions[0])?.value ?? EXAMPLE;
   const sampleData = useMemo((): Record<string, string> | null => {
     if (sample === EXAMPLE) {
       return null;
@@ -212,7 +265,10 @@ export function LabelsPage() {
     return { ...packageLabelData(pkg, product, zones?.find((zone) => zone.id === pkg.zone_id)) };
   }, [kind, sample, packages, products, zones]);
 
-  const input: LabelPreviewInput | null = draft && layout && paper ? { kind, paper: draft.paper, layout, data: sampleData } : null;
+  // Erst wenn der Bestand gelesen ist: sonst zeichnete der Server zuerst das Beispiel und gleich danach die Packung.
+  const stockKnown = kind === "zone" ? zones !== undefined : packages !== undefined && products !== undefined && zones !== undefined;
+  // Wie beim Speichern ohne die Angaben seit 0.8.0, die ihrer Vorgabe gleichen (model.ts, `withoutDefaults`).
+  const input: LabelPreviewInput | null = draft && layout && paper && stockKnown ? { kind, paper: draft.paper, layout: layoutWithoutDefaults(layout), data: sampleData } : null;
   const preview = usePreview(input, serverReady);
 
   function change(next: LabelLayout) {
@@ -227,7 +283,7 @@ export function LabelsPage() {
     setBusy("save");
     setSaveError(null);
     try {
-      const saved = await core.labels.save(draft);
+      const saved = await core.labels.save(withoutDefaults(draft));
       remembered.set(core, saved);
       baseline.current = saved.design;
       setState(saved);
@@ -309,7 +365,7 @@ export function LabelsPage() {
     );
   }
 
-  const format2 = needsFormat2(draft, paper);
+  const format = designFormat(draft, paper);
   // Probedruck erst, wenn alles gespeichert ist und die neuen Vorlagen über den Sync da sind.
   const synced = household !== null && household.hashes.package === state.templates.package && household.hashes.zone === state.templates.zone;
   const printBlock = !hasPrinter
@@ -329,10 +385,13 @@ export function LabelsPage() {
   for (const printer of printers ?? []) {
     const entry = probes.get(printer.id);
     const probe = entry?.status === "done" ? entry.probe : undefined;
-    if (printer.connection === "direct" && format2) {
-      const old = outdatedService(2, probe, paired.paired.find((candidate) => candidate.printer_id === printer.id));
+    if (printer.connection === "direct" && format > 1) {
+      const old = outdatedService(format, probe, paired.paired.find((candidate) => candidate.printer_id === printer.id));
       if (old) {
-        hints.push({ printer, text: `Der Druckdienst ${old.version ?? "auf dem Pi"} kann nur 62 mm endlos. Neu koppeln aktualisiert ihn.`, repair: true });
+        const service = `Der Druckdienst ${old.version ?? "auf dem Pi"}`;
+        // Gedreht (Format 3) kann erst der Druckdienst 0.8.0; anderes Papier (Format 2) seit 0.5.0.
+        const text = format === 3 ? `${service} kann noch keine gedrehten Etiketten.` : `${service} kann nur 62 mm endlos.`;
+        hints.push({ printer, text: `${text} Neu koppeln aktualisiert ihn.`, repair: true });
       }
     }
     const loaded = probe ? (serviceOf(probe, printer)?.loaded ?? null) : null;
@@ -342,6 +401,9 @@ export function LabelsPage() {
   }
   const probing = [...probes.values()].some((entry) => entry.status === "busy");
   const probed = probes.size > 0 && !probing;
+  const qrPx = modulePx(kind, layout.qr);
+  const smallestQr = formatMm(qrEdgeMm(kind, LABEL_QR_MODULE_PX_MIN));
+  const portrait = preview.preview !== null && preview.preview.height_px > preview.preview.width_px;
 
   return (
     <Page title="Etiketten gestalten" description="Gilt für den ganzen Haushalt: ein Papier für alle Drucker, je eine Gestaltung für Packungen und Zonen.">
@@ -359,9 +421,13 @@ export function LabelsPage() {
               label="Inhalt der Vorschau"
               value={sample}
               onChange={(value) => setSamples((current) => ({ ...current, [kind]: value }))}
-              options={[{ value: EXAMPLE, label: kind === "package" ? "Beispiel mit langem Namen" : "Beispiel" }, ...sampleOptions]}
+              options={[{ value: EXAMPLE, label: kind === "package" ? "Beispiel mit langem Namen" : "Beispiel" }, ...sampleOptions.map(({ value, label }) => ({ value, label }))]}
             />
-            <figure className={styles.frame} aria-busy={preview.busy} style={preview.preview ? { aspectRatio: `${String(preview.preview.width_px)} / ${String(preview.preview.height_px)}` } : undefined}>
+            <figure
+              className={cx(styles.frame, portrait && styles.portrait)}
+              aria-busy={preview.busy}
+              style={preview.preview ? { aspectRatio: `${String(preview.preview.width_px)} / ${String(preview.preview.height_px)}` } : undefined}
+            >
               {preview.preview && preview.problem?.kind !== "invalid" ? (
                 <img
                   className={cx(styles.image, preview.busy && styles.stale)}
@@ -434,14 +500,34 @@ export function LabelsPage() {
               />
             ) : null}
             <List>
-              <ListRow label="QR-Code" hint="Die kleinste Stufe scannt noch sicher." stacked>
+              <ListRow label="Um 90° drehen" hint={paper ? turnedText(paper, layout) : undefined}>
+                <Switch label="Um 90° drehen" hideLabel checked={layout.turned === true} onChange={(on) => change(setTurned(layout, on))} />
+              </ListRow>
+              <ListRow label="QR-Code" hint={`Kleiner als ${smallestQr} geht nicht: Aus der Nähe, die ein kleinerer Code bräuchte, stellt die Hauptkamera nicht scharf.`} stacked>
                 <div className={styles.qr}>
-                  <SegmentedControl label="Seite des QR-Codes" options={SIDE_OPTIONS} value={layout.qr.side} onChange={(side) => change({ ...layout, qr: { ...layout.qr, side } })} />
-                  <SegmentedControl label="Größe des QR-Codes" options={SIZE_OPTIONS} value={layout.qr.size} onChange={(size) => change({ ...layout, qr: { ...layout.qr, size } })} />
+                  <div className={styles.control}>
+                    <span className={styles.controlLabel} aria-hidden="true">
+                      Lage
+                    </span>
+                    <SegmentedControl label="Lage des QR-Codes" options={SIDE_OPTIONS} value={layout.qr.side} onChange={(side) => change(setQrSide(layout, side))} />
+                  </div>
+                  <Slider
+                    label="Größe"
+                    name="Größe des QR-Codes"
+                    value={qrPx}
+                    min={LABEL_QR_MODULE_PX_MIN}
+                    max={Math.max(qrPx, maxModulePx(kind, paper, layout))}
+                    step={1}
+                    format={(px) => formatMm(qrEdgeMm(kind, px))}
+                    onChange={(px) => change(setQrModulePx(layout, kind, px))}
+                  />
                 </div>
               </ListRow>
             </List>
-            <FieldGroup label="Felder" hint="Von oben nach unten, wie auf dem Etikett. Stehen Packungs-ID und Einlagerdatum direkt nacheinander, teilen sie sich die unterste Zeile.">
+            <FieldGroup
+              label="Felder"
+              hint={`Von oben nach unten, wie auf dem Etikett. Stehen Packungs-ID und Einlagerdatum direkt nacheinander, teilen sie sich die unterste Zeile.${layout.qr.side === "stacked" ? " Der QR-Code steht als eigene Zeile dazwischen und wandert mit den Pfeilen." : ""}`}
+            >
               <FieldList kind={kind} layout={layout} onChange={change} />
             </FieldGroup>
             <List>

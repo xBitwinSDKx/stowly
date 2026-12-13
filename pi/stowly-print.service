@@ -26,12 +26,18 @@ TimeoutStopSec=20
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 
-# Härtung. Schreiben darf der Dienst nur in /var/lib/stowly-print (Bilder des Bild-Treibers).
+# Härtung. Schreiben darf der Dienst nur in /var/lib/stowly-print (Bilder des Bild-Treibers) und, seit
+# 0.8.0, in /run/stowly-print: Dort legt er Aufträge an den WLAN-Helfer ab (pi/network.sh, über
+# stowly-network-request.path). Preserve: Ein Neustart des Dienstes löscht das Verzeichnis nicht, auch nicht
+# einen Auftrag, den der Helfer gerade abholt; es verfällt mit dem Neustart des Pi.
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes
 StateDirectory=stowly-print
+RuntimeDirectory=stowly-print
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

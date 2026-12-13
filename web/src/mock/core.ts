@@ -103,6 +103,17 @@
  * Servers: ein Auftrag zugleich ("busy"), 30 Sekunden Abstand je Gerät ("too_soon") und 20 am Tag
  * ("daily_limit", Tag in der Zeitzone des Servers); scheitert ein Auftrag an Anthropic, ohne dass es
  * etwas berechnet hätte, zählt er nicht.
+ *
+ * Seit 0.8.0 (docs/plan-0.8.md, Teile 1 und 4): Der Druckdienst des Pi ist 0.8.0. Beim Prüfen meldet
+ * er die Formate 1 bis 3, sein Zertifikat (von Stowly, Ablauf wie in `paired_printers`) und sein WLAN:
+ * Er ist im eigenen WLAN „Stowly-Keller“. Jedes Format braucht einen Mindeststand des Druckdienstes
+ * (2 ab 0.5.0, 3 ab 0.8.0); "pi-old" (0.7.1), "pi-outdated" (0.4.0) und `stowlyMock.setPiVersion`
+ * geben einen älteren vor, der vor 0.8.0 weder Zertifikat noch WLAN meldet und nicht umschalten kann.
+ * `printers.network` schaltet wie der Pi: Ein Wechsel des WLANs „läuft gerade“, bis er mit Wartezeit
+ * nach drei Sekunden durch ist, ohne Wartezeit erst mit `stowlyMock.finishPiSwitch`. Danach ist der Pi
+ * aus dem WLAN dieses Geräts verschwunden, bis `setPiReachable(true)`. `setPiNetworkConflict` lässt das
+ * nächste Umschalten mit 409 scheitern, `setPiNetwork` setzt das WLAN (null: kann nicht umschalten).
+ * `setPiProblem` kennt auch "certificate" und "mixed_content".
  */
 import { x25519 } from "@noble/curves/ed25519.js";
 import { bech32 } from "@scure/base";
@@ -205,7 +216,9 @@ import {
   type RestoreStatus,
   type RestoreUpload,
   type ServerConfig,
+  type ServiceCertificate,
   type ServiceHealth,
+  type ServiceNetwork,
   type ServicePaper,
   type ServicePrinter,
   type SessionState,
@@ -295,6 +308,8 @@ import { computeStats } from "./stats";
  * - "pi-outdated": der Pi wurde mit Druckdienst 0.4.0 gekoppelt (`paired_printers`), und das Papier
  *                  des Haushalts braucht Format 2 (29 mm endlos, ohne "labels-…"): Seine Etiketten
  *                  bleiben mit `outdated` ausstehend, bis er neu gekoppelt ist
+ * - "pi-old":      der Pi hat Druckdienst 0.7.1 (seit 0.8.0): Formate 1 und 2, weder Zertifikat noch
+ *                  WLAN beim Prüfen; „WLAN des Pi“ sagt, dass erst der neue Druckdienst umschaltet
  * - "lookup-refresh": „Online abfragen" findet jeden Barcode, mit Angaben, die vom Produkt abweichen,
  *                  und einem Bild; derselbe Barcode in der Minute danach kommt gebremst (`throttled`)
  * - "ai-ready":    Vorschläge von Claude sind eingerichtet (Schlüssel aus der App); heute schon 3 von 20 Anfragen
@@ -349,6 +364,7 @@ export type MockScenario =
   | "labels-die-cut"
   | "printer-off"
   | "pi-outdated"
+  | "pi-old"
   | "lookup-refresh"
   | "ai-ready"
   | "ai-key-missing"
@@ -402,6 +418,7 @@ export const MOCK_SCENARIOS: readonly MockScenario[] = [
   "labels-die-cut",
   "printer-off",
   "pi-outdated",
+  "pi-old",
   "lookup-refresh",
   "ai-ready",
   "ai-key-missing",
@@ -663,10 +680,55 @@ function mockHttps(off: boolean, seenAt: string | null, nowMs: number): HttpsSta
 const HOME_ADDRESS = /^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|[a-z0-9.-]+\.(local|lan|home|home\.arpa|internal|localdomain|fritz\.box))$/i;
 
 /** Der nachgespielte Pi: Hostname, Adresse, Drucker und Version des Druckdienstes, so wie er sich beim Koppeln meldet. */
-const MOCK_PI = { hostname: "stowly-pi", address: "192.168.1.20", model: "QL-570", version: "0.5.0" } as const;
+const MOCK_PI = { hostname: "stowly-pi", address: "192.168.1.20", model: "QL-570", version: "0.8.0" } as const;
 
-/** Der Satz des Kerns zu `outdated` (src/core/print/texts.ts). */
-const OUTDATED_MESSAGE = "Der Druckdienst auf dem Pi ist zu alt für dieses Papier. Neu koppeln aktualisiert ihn.";
+/** Das WLAN des nachgespielten Pi (seit 0.8.0): im eigenen WLAN, wie im Keller. */
+const MOCK_PI_NETWORK: ServiceNetwork = { mode: "own", address: MOCK_PI.address, own_ssid: "Stowly-Keller", power: "normal", switching: false, persistent: true, error: null };
+
+/**
+ * Der Satz des Kerns zu `outdated` (src/core/print/texts.ts, `outdatedText`): ab Format 3 mit dem,
+ * was fehlt, und der Version.
+ */
+function outdatedMessage(schema: number, version: string): string {
+  return schema >= 3
+    ? `Der Druckdienst ${version} kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.`
+    : "Der Druckdienst auf dem Pi ist zu alt für dieses Papier. Neu koppeln aktualisiert ihn.";
+}
+
+/** Ist ein Druckdienst dieser Version älter als (Haupt, Neben)? Eine unlesbare gilt als neu. */
+function olderThan(version: string, major: number, minor: number): boolean {
+  const match = /^(\d+)\.(\d+)/.exec(version);
+  if (!match) {
+    return false;
+  }
+  const [have, sub] = [Number(match[1]), Number(match[2])];
+  return have !== major ? have < major : sub < minor;
+}
+
+/**
+ * Die Formate, die ein Druckdienst dieser Version rendert (seit 0.8.0 je Format ein Mindeststand: 2 ab
+ * 0.5.0, 3 ab 0.8.0); null vor 0.5.0, der die Angabe `template_schemas` nicht kennt und nur Format 1 kann.
+ */
+function mockSchemas(version: string): number[] | null {
+  if (olderThan(version, 0, 5)) {
+    return null;
+  }
+  return olderThan(version, 0, 8) ? [1, 2] : [1, 2, 3];
+}
+
+/** Die Sätze des Pi zu 409 `network_conflict` (seit 0.8.0). */
+const NETWORK_CONFLICTS: Record<"not_set_up" | "switching" | "unavailable", string> = {
+  not_set_up: "Das eigene WLAN ist nicht eingerichtet.",
+  switching: "Der Pi wechselt gerade das WLAN.",
+  unavailable: "Der Helfer für das WLAN antwortet nicht (Attrappe).",
+};
+
+/** Warum der Pi nicht benutzbar ist, mit den Sätzen des Kerns; ein anderer Grund bekommt einen allgemeinen. */
+const PI_PROBLEM_MESSAGES: Partial<Record<PrinterProblem, string>> = {
+  unreachable: "Der Druckdienst antwortet auf keiner Adresse.",
+  certificate: "Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.",
+  mixed_content: "Der Browser sperrt die http-Adresse des Pi, weil diese Seite über HTTPS läuft.",
+};
 
 /** Die eingelegte Rolle am Drucker des Pi in der Attrappe: die 62-mm-Endlosrolle. */
 const MOCK_LOADED: ServicePaper = { id: "62", kind: "endless", width_mm: 62, length_mm: null };
@@ -736,6 +798,20 @@ export interface MockControl {
    * null: dann gilt `setPiReachable`. Wirkt auf `printers.probe` und `print.flush`.
    */
   setPiProblem(problem: PrinterProblem | null): void;
+  /**
+   * Seit 0.8.0: die Version des Druckdienstes am Pi (Vorgabe "0.8.0"). Davon hängen die Formate ab,
+   * die er rendert, und ob er Zertifikat und WLAN meldet und umschalten kann (erst ab 0.8.0).
+   */
+  setPiVersion(version: string): void;
+  /** Seit 0.8.0: das WLAN des Pi; null: Er kann nicht umschalten (der Helfer fehlt). */
+  setPiNetwork(network: ServiceNetwork | null): void;
+  /** Seit 0.8.0: Das nächste Umschalten scheitert mit 409 `network_conflict` aus diesem Grund. */
+  setPiNetworkConflict(reason: "not_set_up" | "switching" | "unavailable" | null): void;
+  /**
+   * Seit 0.8.0: Der laufende Wechsel des WLANs ist durch; danach erreicht dieses Gerät den Pi nicht
+   * mehr. Mit `error` misslang er, und der Pi bleibt, wo er war.
+   */
+  finishPiSwitch(error?: string): void;
   /** Wie die nächsten Drucke ausgehen: "printed" (Vorgabe), "failed" (Etiketten leer) oder "unknown". */
   setPrintOutcome(outcome: MockPrintOutcome): void;
   /** Der Server schlägt Barcodes nach oder nicht (`sync.status.lookup_enabled`). */
@@ -1041,8 +1117,17 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   let piReachable = scenarios.has("at-pi") || piPrinterOff;
   /** Ein Grund, aus dem der Pi nicht benutzbar ist (`setPiProblem`); null = es gilt `piReachable`. */
   let piProblem: PrinterProblem | null = null;
-  /** Der Druckdienst des Pi ist 0.4.0 ("pi-outdated"): nur Format 1, ohne eingelegte Rolle. Neu koppeln aktualisiert ihn. */
-  let piServiceOutdated = piOutdated;
+  /**
+   * Die Version des Druckdienstes am Pi: 0.4.0 mit "pi-outdated" (nur Format 1, ohne eingelegte Rolle),
+   * 0.7.1 mit "pi-old" (ohne Zertifikat und WLAN). Neu koppeln spielt den aktuellen ein.
+   */
+  let piVersion: string = piOutdated ? "0.4.0" : scenarios.has("pi-old") ? "0.7.1" : MOCK_PI.version;
+  /** Seit 0.8.0: das WLAN des Pi; null = er kann nicht umschalten. */
+  let piNetwork: ServiceNetwork | null = { ...MOCK_PI_NETWORK };
+  /** Das WLAN, in das ein laufender Wechsel führt. */
+  let piSwitchTo: ServiceNetwork["mode"] | null = null;
+  /** Ein Grund, aus dem das nächste Umschalten scheitert (`setPiNetworkConflict`). */
+  let piNetworkConflict: keyof typeof NETWORK_CONFLICTS | null = null;
   let printOutcome: MockPrintOutcome = "printed";
   const troubled = scenarios.has("printer-trouble");
   const BOOT_IDS = { server: "5e77e700-0000-4000-8000-000000000001", pi: "c0ffee00-0000-4000-8000-000000000001" } as const;
@@ -1327,9 +1412,39 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     if (printer.connection === "server") {
       return { problem: "offline", message: "Der Server ist nicht erreichbar." };
     }
-    return piProblem === null
-      ? { problem: "unreachable", message: "Der Druckdienst antwortet auf keiner Adresse." }
-      : { problem: piProblem, message: "Der Druckdienst ist nicht benutzbar (Attrappe)." };
+    const problem = piProblem ?? "unreachable";
+    return { problem, message: PI_PROBLEM_MESSAGES[problem] ?? "Der Druckdienst ist nicht benutzbar (Attrappe)." };
+  }
+
+  /** Rendert der Druckdienst am Pi das Format der Vorlagen des Haushalts? */
+  function piRenders(): boolean {
+    return (mockSchemas(piVersion) ?? [1]).includes(labelTemplates.schema);
+  }
+
+  /** Seit 0.8.0: Was der Pi beim Prüfen über sich meldet; vor 0.8.0 nur die Version. */
+  function piService(): MockPiService {
+    if (olderThan(piVersion, 0, 8)) {
+      return { version: piVersion };
+    }
+    const paired = piCertificates.get(PRINTER_IDS.cellar)?.not_after ?? new Date(clock().getTime() + 400 * 86_400_000).toISOString();
+    const certificate: ServiceCertificate = { origin: "stowly", issuer: "Stowly CA 3F2A1C", not_after: paired };
+    return { version: piVersion, certificate, network: piNetwork === null ? null : { ...piNetwork } };
+  }
+
+  /** Seit 0.8.0: Der Wechsel des WLANs ist durch (`finishPiSwitch`, mit Wartezeit von selbst). */
+  function finishPiSwitch(error?: string): void {
+    const target = piSwitchTo;
+    if (piNetwork === null || target === null) {
+      return;
+    }
+    piSwitchTo = null;
+    if (error !== undefined) {
+      piNetwork = { ...piNetwork, switching: false, error };
+      return;
+    }
+    piNetwork = { ...piNetwork, mode: target, switching: false, error: null };
+    // Der Pi ist jetzt in einem anderen WLAN als dieses Gerät.
+    piReachable = false;
   }
 
   function ownDeviceId(): string | null {
@@ -1354,7 +1469,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     if (piPrinterOff) {
       return { reachable: false, ready: null, media_detected: null, errors: ["offline"] };
     }
-    if (!piServiceOutdated && labelTemplates.paper !== null && labelTemplates.paper !== MOCK_LOADED.id) {
+    if (!olderThan(piVersion, 0, 5) && labelTemplates.paper !== null && labelTemplates.paper !== MOCK_LOADED.id) {
       return { reachable: true, ready: false, media_detected: true, errors: ["media_mismatch"] };
     }
     return { reachable: true, ready: true, media_detected: true, errors: [] };
@@ -1409,7 +1524,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     const seen = new Set<string | null>();
     for (const job of ownPending()) {
       const printer = printerFor(job);
-      if (printer && reachable(printer) && !(printer.connection === "direct" && piServiceOutdated && labelTemplates.schema > 1)) {
+      if (printer && reachable(printer) && !(printer.connection === "direct" && !piRenders())) {
         accepted.push({ job, printer });
         continue;
       }
@@ -1418,7 +1533,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         report.pending += 1;
         if (!seen.has(printer.id)) {
           seen.add(printer.id);
-          report.problems.push({ printer_id: printer.id, problem: "outdated", message: OUTDATED_MESSAGE });
+          report.problems.push({ printer_id: printer.id, problem: "outdated", message: outdatedMessage(labelTemplates.schema, piVersion) });
         }
         continue;
       }
@@ -1938,7 +2053,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     // Neu koppeln spielt den aktuellen Druckdienst ein.
     piCertificates.set(printerId, { hostname, not_after: notAfter, version: MOCK_PI.version, model });
     if (printerId === PRINTER_IDS.cellar) {
-      piServiceOutdated = false;
+      piVersion = MOCK_PI.version;
     }
     piReachable = true;
   }
@@ -2743,8 +2858,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         }
         const status = printerStatusFor(printer);
         rememberStatus(status);
-        const outdated = printer.connection === "direct" && piServiceOutdated;
-        const health = sampleHealth(printer, status, outdated);
+        const health = sampleHealth(printer, status, printer.connection === "direct" ? piService() : null);
         // Ein direkter Drucker bringt seinen Zustand mit dem nächsten Abgleich zum Server
         // (`printer.report`). Wartet von ihm noch eine ungesendete Meldung, ersetzt die neue sie.
         if (printer.connection === "direct") {
@@ -2754,8 +2868,53 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         }
         deliverSoon();
         // Wie im Kern: Kennt der Dienst das Format der Vorlagen nicht, ist er zu alt für das Papier.
-        const tooOld = outdated && labelTemplates.schema > 1;
-        return { reachable: true, url: printer.direct?.urls[0] ?? null, health, problem: tooOld ? "outdated" : null, error: tooOld ? OUTDATED_MESSAGE : null };
+        const tooOld = printer.connection === "direct" && !piRenders();
+        return {
+          reachable: true,
+          url: printer.direct?.urls[0] ?? null,
+          health,
+          problem: tooOld ? "outdated" : null,
+          error: tooOld ? outdatedMessage(labelTemplates.schema, piVersion) : null,
+        };
+      },
+      // Seit 0.8.0: das WLAN des Pi umschalten, wie der Pi antwortet (siehe Kopf der Datei).
+      async network(id, request) {
+        const printer = activePrinter(id);
+        if (printer.connection !== "direct") {
+          throw new CoreError("not_found", "Das WLAN umschalten geht nur bei einem Pi, der direkt druckt.");
+        }
+        const mode = request.mode ?? null;
+        const power = request.power ?? null;
+        if (mode === null && power === null) {
+          throw new CoreError("invalid", "Es ist weder ein WLAN noch eine Reichweite gewählt.");
+        }
+        await wait();
+        if (!reachable(printer)) {
+          const { problem, message } = problemOf(printer);
+          throw new CoreError("offline", message, { problem });
+        }
+        if (olderThan(piVersion, 0, 8) || piNetwork === null) {
+          throw new CoreError("not_supported", "Der Druckdienst auf dem Pi kann das WLAN nicht umschalten. Neu koppeln aktualisiert ihn.");
+        }
+        const switches = mode !== null && mode !== piNetwork.mode;
+        // Wie der echte Pi: erst ein laufender Wechsel, dann ein nicht eingerichtetes eigenes WLAN.
+        const conflict = piNetworkConflict ?? (piNetwork.switching ? "switching" : switches && mode === "own" && piNetwork.own_ssid === null ? "not_set_up" : null);
+        if (conflict !== null) {
+          piNetworkConflict = null;
+          throw new CoreError("conflict", NETWORK_CONFLICTS[conflict], { reason: conflict });
+        }
+        if (!switches && (power === null || power === piNetwork.power)) {
+          return { outcome: "unchanged", network: { ...piNetwork } };
+        }
+        piNetwork = { ...piNetwork, power: power ?? piNetwork.power, switching: switches, error: null };
+        if (switches) {
+          piSwitchTo = mode;
+          if (latency > 0) {
+            // Der Helfer wartet drei Sekunden, damit die Antwort noch ankommt; dann wechselt er.
+            setTimeout(() => finishPiSwitch(), latency * 5);
+          }
+        }
+        return { outcome: "accepted", network: { ...piNetwork } };
       },
       // Einen Pi koppeln (Protokoll 11.8), nachgespielt; siehe Kopf der Datei.
       async pair(input) {
@@ -3830,6 +3989,19 @@ export function createMockCore(options: MockOptions = {}): MockCore {
           deliverSoon();
         }
       },
+      setPiVersion(version: string) {
+        piVersion = version;
+      },
+      setPiNetwork(network: ServiceNetwork | null) {
+        piNetwork = network === null ? null : { ...network };
+        piSwitchTo = null;
+      },
+      setPiNetworkConflict(reason: "not_set_up" | "switching" | "unavailable" | null) {
+        piNetworkConflict = reason;
+      },
+      finishPiSwitch(error?: string) {
+        finishPiSwitch(error);
+      },
       setPrintOutcome(outcome: MockPrintOutcome) {
         printOutcome = outcome;
       },
@@ -3905,11 +4077,21 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   return core;
 }
 
+/** Was der Druckdienst am Pi beim Prüfen über sich meldet: die Version, seit 0.8.0 Zertifikat und WLAN. */
+interface MockPiService {
+  version: string;
+  certificate?: ServiceCertificate | null;
+  network?: ServiceNetwork | null;
+}
+
 /**
- * Was der Druckdienst bei „Verbindung prüfen" meldet. `outdated`: ein Druckdienst vor 0.5.0, ohne
- * `template_schemas` und ohne eingelegte Rolle.
+ * Was der Druckdienst bei „Verbindung prüfen" meldet. `pi`: der Druckdienst am Pi; vor 0.5.0 ohne
+ * `template_schemas` und ohne eingelegte Rolle, vor 0.8.0 ohne Zertifikat und WLAN. Der am Server ist
+ * immer aktuell und meldet beides nicht.
  */
-function sampleHealth(printer: Printer, status: PrinterStatus, outdated: boolean): ServiceHealth {
+function sampleHealth(printer: Printer, status: PrinterStatus, pi: MockPiService | null): ServiceHealth {
+  const schemas = mockSchemas(pi?.version ?? MOCK_PI.version);
+  const outdated = schemas === null;
   const direct = printer.connection === "direct";
   const described: ServicePrinter = {
     // Am Server heißt ein Drucker im Druckdienst wie seine Kennung, am Pi trägt er einen eigenen Namen.
@@ -3928,7 +4110,7 @@ function sampleHealth(printer: Printer, status: PrinterStatus, outdated: boolean
   };
   const health: ServiceHealth = {
     app: "stowly-print",
-    version: outdated ? "0.4.0" : MOCK_PI.version,
+    version: pi?.version ?? MOCK_PI.version,
     protocol: 1,
     boot_id: status.boot_id ?? "",
     uptime_s: 4321,
@@ -3937,7 +4119,16 @@ function sampleHealth(printer: Printer, status: PrinterStatus, outdated: boolean
     // Die Rolle meldet nur ein Drucker mit Etiketten (nicht der Bild-Treiber), und erst ab 0.5.0.
     printers: [outdated ? described : { ...described, loaded: direct && status.status?.reachable !== false ? MOCK_LOADED : null }],
   };
-  return outdated ? health : { ...health, template_schemas: [1, 2] };
+  if (schemas !== null) {
+    health.template_schemas = schemas;
+  }
+  if (pi?.certificate !== undefined) {
+    health.certificate = pi.certificate;
+  }
+  if (pi?.network !== undefined) {
+    health.network = pi.network;
+  }
+  return health;
 }
 
 /**

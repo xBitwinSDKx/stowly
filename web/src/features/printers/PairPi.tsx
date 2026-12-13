@@ -10,6 +10,7 @@ import { CopyField } from "@/ui/CopyField";
 import { useHouseholdPaper } from "./paper";
 import { ProbeResult } from "./PrinterCard";
 import styles from "./PrintersPage.module.css";
+import { rememberCertificate } from "./reported";
 
 /** So oft fragt die App nach, solange der Pi wartet oder sich einrichtet (nur bei sichtbarer Seite). */
 export const PAIRING_POLL_MS = 3_000;
@@ -136,7 +137,9 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
   async function runProbe(target: Printer) {
     setProbe({ status: "busy" });
     try {
-      setProbe({ status: "done", probe: await core.printers.probe(target.id) });
+      const result = await core.printers.probe(target.id);
+      rememberCertificate(target.id, result.health);
+      setProbe({ status: "done", probe: result });
     } catch (caught) {
       setProbe({ status: "failed", message: errorText(caught, { not_found: "Diesen Drucker gibt es nicht mehr." }) });
     }
@@ -151,7 +154,7 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
         <section className={styles.pairBlock}>
           <h3 className={styles.pairTitle}>1. SD-Karte vorbereiten</h3>
           <ol className={styles.pairSteps}>
-            <li>Im Raspberry Pi Imager das Modell wählen, „Raspberry Pi OS Lite (64-bit)“ und die SD-Karte.</li>
+            <li>Im Raspberry Pi Imager das Modell wählen, „Raspberry Pi OS Lite (64-bit)“ (beim Pi Zero W „Raspberry Pi OS Lite (32-bit)“) und die SD-Karte.</li>
             <li>In den Anpassungen: Hostname, der mit „stowly“ beginnt (z. B. stowly-pi), Benutzer mit Passwort, Heim-WLAN, SSH an.</li>
             <li>Den Drucker per USB anschließen, den Pi einschalten.</li>
           </ol>

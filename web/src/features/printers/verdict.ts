@@ -180,31 +180,62 @@ export function probeVerdict(probe: PrinterProbe, printer: Pick<Printer, "id" | 
   return advice ? { kind: "printer", advice, roll } : { kind: "ready", roll };
 }
 
-/** Kann ein Druckdienst dieser Version Vorlagen im Format 2? Erst ab 0.5.0 (auch ihre Vorabversionen). */
-export function rendersFormat2(version: string): boolean {
+/**
+ * Ab welcher Version (Haupt, Neben) ein Druckdienst ein Format der Vorlagen kann: 2 ab 0.5.0, 3
+ * (gedrehte Etiketten) seit 0.8.0. Format 1 kann jeder.
+ */
+const SCHEMA_SINCE: Readonly<Record<number, readonly [number, number]>> = { 2: [0, 5], 3: [0, 8] };
+
+/** Seit 0.8.0 kann der Druckdienst am Pi sein WLAN umschalten (`POST /v1/network`). */
+const NETWORK_SINCE: readonly [number, number] = [0, 8];
+
+/**
+ * Ist `version` mindestens `since`? Vorabversionen zählen mit („0.8.0-rc.1" ist 0.8). Eine Version,
+ * die sich nicht lesen lässt, gilt als neu genug: Dann entscheidet, was der Dienst selbst meldet.
+ */
+function atLeast(version: string, since: readonly [number, number]): boolean {
   const match = /^(\d+)\.(\d+)/.exec(version.trim());
   if (!match) {
     return true;
   }
   const major = Number(match[1]);
   const minor = Number(match[2]);
-  return major > 0 || minor >= 5;
+  return major !== since[0] ? major > since[0] : minor >= since[1];
+}
+
+/**
+ * Kann ein Druckdienst dieser Version Vorlagen in diesem Format? Format 1 immer; ein Format, das
+ * diese App nicht kennt, beurteilt sie nicht (ja).
+ */
+export function rendersSchema(version: string, schema: number): boolean {
+  const since = SCHEMA_SINCE[schema];
+  return since === undefined ? true : atLeast(version, since);
+}
+
+/** Seit 0.8.0: Kann der Druckdienst dieser Version am Pi das WLAN umschalten? */
+export function switchesNetwork(version: string): boolean {
+  return atLeast(version, NETWORK_SINCE);
 }
 
 /**
  * Ist der Druckdienst des Pi zu alt für das Papier des Haushalts? Nach „Verbindung prüfen" gilt die
  * frische Angabe (`template_schemas`), sonst die Version vom Koppeln (`PairedPrinter.version`).
- * Liefert die Version, wenn er zu alt ist; sonst null.
+ * `schema`: das höchste Format der Vorlagen des Haushalts. Liefert die Version und das Format, wenn
+ * er zu alt ist; sonst null.
  */
-export function outdatedService(schema: number, probe: PrinterProbe | undefined, paired: Pick<PairedPrinter, "version"> | undefined): { version: string | null } | null {
+export function outdatedService(
+  schema: number,
+  probe: PrinterProbe | undefined,
+  paired: Pick<PairedPrinter, "version"> | undefined,
+): { version: string | null; schema: number } | null {
   if (schema < 2) {
     return null;
   }
   if (probe?.health) {
-    return (probe.health.template_schemas ?? [1]).includes(schema) ? null : { version: probe.health.version };
+    return (probe.health.template_schemas ?? [1]).includes(schema) ? null : { version: probe.health.version, schema };
   }
   const version = paired?.version ?? null;
-  return version !== null && !rendersFormat2(version) ? { version } : null;
+  return version !== null && !rendersSchema(version, schema) ? { version, schema } : null;
 }
 
 /** Der Hinweis zum zuletzt gesehenen Zustand eines Druckers (ohne neue Abfrage); null, wenn es keinen gibt. */

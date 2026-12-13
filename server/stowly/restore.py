@@ -25,7 +25,8 @@ gelungen ist. Abgelaufenes räumt ``RestoreManager.sweep`` regelmäßig weg, auc
 2. Die laufende Datenbank checkpointen und auf ``journal_mode = DELETE`` stellen; das gelingt nur ohne
    offene Verbindung. Danach gibt es kein ``-wal`` mehr, das SQLite einer neuen Datei unterschieben könnte.
 3. In einer Kopie (``swap.sqlite3``): die Zugänge des laufenden Stowly übernehmen (Geräte, Passwort-Hash,
-   VAPID-Schlüssel samt Abos, ``server_config``, ``job_runs``), Kennungen jüngerer Pakete reservieren, neue
+   VAPID-Schlüssel samt Abos, ``server_config``, ``job_runs``, seit 0.8.0 die Lese-Zugänge), Kennungen
+   jüngerer Pakete reservieren, neue
    ``dataset_id``, Ereignis ``server.restored``.
 4. Die alte Datenbank als ``previous.next.sqlite3`` festhalten (``os.link``, sonst Kopie), dann die Kopie an
    den Platz der Datenbank (``os.replace``): der Punkt ohne Wiederkehr. Zuletzt ``previous.sqlite3``,
@@ -154,8 +155,12 @@ STAT_TABLES: Mapping[str, str] = MappingProxyType(
 # der Spalte ``type``.
 _TRIGGER_OR_VIEW_SQL = re.compile(r"\s*create\s+(?:temp(?:orary)?\s+)?(?:trigger|view)\b", re.IGNORECASE)
 # Was ein laufender Stowly behält (Plan, Abschnitt 2): so wird niemand abgemeldet. Ausnahme in
-# server_config: der Merker ``ha_links_entity`` gehört zu ``ha_links`` und kommt mit der Sicherung.
-TAKEN_OVER_TABLES = ("devices", "push_subscriptions", "server_config", "job_runs")
+# server_config: der Merker ``ha_links_entity`` gehört zu ``ha_links`` und kommt mit der Sicherung. Seit 0.8.0
+# auch die Lese-Zugänge (``readtokens.py``): Ein nach der Sicherung gelöschter bleibt gelöscht, ein danach
+# angelegter gilt weiter, und die einer Sicherung gelten nie.
+TAKEN_OVER_TABLES = ("devices", "push_subscriptions", "server_config", "job_runs", "read_tokens")
+# Fehlt eine dieser Tabellen in der laufenden Datenbank, bleibt aus der Sicherung trotzdem nichts davon.
+EMPTIED_WITHOUT_OLD = ("read_tokens",)
 TAKEN_OVER_META = (auth.PASSWORD_HASH, push.VAPID_PRIVATE, push.VAPID_PUBLIC)
 
 # --- Meldungen ----------------------------------------------------------------------------------
@@ -1394,8 +1399,9 @@ def _rate_limited(retry_after: int) -> ApiError:
 
 def _first_start(path: Path, new_password: str | None, device_name: str) -> tuple[str, sqlite3.Row]:
     """Beim ersten Start, im Kandidaten: das neue Gerät (sein Token gilt nach dem Neustart), ohne Passwort in
-    der Sicherung ein neues (dann gelten die Geräte der Sicherung nicht mehr), und was zur alten CA gehört
-    wird vergessen: Zeitpunkt der Einrichtung, „über HTTPS gesehen", gelernte Ports, der Schritt HTTPS."""
+    der Sicherung ein neues (dann gelten die Geräte und, seit 0.8.0, die Lese-Zugänge der Sicherung nicht
+    mehr), und was zur alten CA gehört wird vergessen: Zeitpunkt der Einrichtung, „über HTTPS gesehen",
+    gelernte Ports, der Schritt HTTPS."""
     con = open_copy(path)
     con.row_factory = sqlite3.Row
     try:
@@ -1410,6 +1416,8 @@ def _first_start(path: Path, new_password: str | None, device_name: str) -> tupl
                 )
                 con.execute("UPDATE devices SET revoked_at = ? WHERE revoked_at IS NULL", (now,))
                 con.execute("DELETE FROM push_subscriptions")
+                # Seit 0.8.0: Wie ihre Geräte gelten dann auch die Lese-Zugänge der Sicherung nicht mehr.
+                con.execute("UPDATE read_tokens SET deleted_at = ? WHERE deleted_at IS NULL", (now,))
             _forget_old_ca(con)
         token, device = auth.create_device(con, device_name)
         if new_password is not None:
@@ -1595,9 +1603,14 @@ def _take_over(con: sqlite3.Connection, now: str) -> None:
     abgemeldet, und gesperrte Geräte bleiben gesperrt; Geräte aus einer gefälschten Datei zählen nicht."""
     for table in TAKEN_OVER_TABLES:
         old = set(_columns(con, "old", table))
+        main = _columns(con, "main", table)
+        if not main:
+            continue  # ein Kandidat aus einem älteren Server; die Migration legt die Tabelle leer an
         if not old:
+            if table in EMPTIED_WITHOUT_OLD:
+                con.execute(f'DELETE FROM main."{table}"')
             continue
-        names = ", ".join(f'"{name}"' for name in _columns(con, "main", table) if name in old)
+        names = ", ".join(f'"{name}"' for name in main if name in old)
         con.execute(f'DELETE FROM main."{table}"')
         con.execute(f'INSERT INTO main."{table}" ({names}) SELECT {names} FROM old."{table}"')
     for key in TAKEN_OVER_META:

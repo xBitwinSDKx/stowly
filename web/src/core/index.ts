@@ -104,6 +104,11 @@ export interface CoreOptions {
   watchPermissions?: PermissionWatcher;
   /** Gilt die Umgebung als sicherer Kontext? Vorgabe: `isSecureContext` des Browsers. Für Tests. */
   secureContext?: boolean;
+  /**
+   * Seit 0.8.0: Kam die Seite über HTTPS? Davon hängt ab, ob der Browser eine http-Adresse des Pi
+   * als gemischten Inhalt sperren kann. Vorgabe: `location.protocol` der Seite. Für Tests.
+   */
+  httpsPage?: boolean;
   /** Lädt die Seite neu (`app.applyUpdate`). Vorgabe: `location.reload()`. Für Tests. */
   reload?: () => void;
   /**
@@ -429,6 +434,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
     now,
     lockName: dbName === DEFAULT_DB_NAME ? PRINT_LOCK_NAME : `${PRINT_LOCK_NAME}:${dbName}`,
     isSecureContext: () => app.get()?.secure_context !== false,
+    isHttpsPage: () => options.httpsPage ?? (typeof location !== "undefined" && location.protocol === "https:"),
     readPermission: options.permissions ?? readPermission,
     onChange: () => scheduler.notifyChange(),
     onUnauthorized: (token) => store.markRevoked(token).catch(() => undefined),
@@ -988,6 +994,15 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       },
       cancelPairing(id) {
         return runtime.server((token) => api.cancelPairing(token, id));
+      },
+      // Seit 0.8.0: Der Auftrag geht direkt an den Pi; den Server braucht er nicht.
+      async network(id, request) {
+        await ready;
+        try {
+          return await delivery.network(id, request);
+        } catch (error) {
+          throw toCoreError(error);
+        }
       },
     },
     print: createPrintApi(runtime, printRuntime),

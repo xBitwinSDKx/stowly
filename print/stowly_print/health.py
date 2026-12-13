@@ -126,6 +126,13 @@ def _storage_read_only(mount: tuple[str, set[str]] | None) -> bool | None:
     return "ro" in mount[1]
 
 
+def root_is_overlay(root: Path | str = "/") -> bool:
+    """Liegt ``/`` als Overlay im RAM, wie beim Schreibschutz? Seit 0.8.0 fragen ``pair`` und ``cert`` danach,
+    bevor sie etwas schreiben. Unter Windows nie."""
+    mount = _root_mount(Path(root))
+    return mount is not None and mount[0] == "overlay"
+
+
 def _overlay_used(mount: tuple[str, set[str]] | None, statvfs: Callable[[str], Any] | None) -> float | None:
     """Belegter Anteil des Overlays in Prozent; ``None``, wenn ``/`` kein Overlay ist."""
     if mount is None or mount[0] != "overlay" or statvfs is None:

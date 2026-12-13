@@ -27,6 +27,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, Response
 from starlette.routing import Route
 
+from stowly import accesslog
 from stowly.config import Settings
 from stowly.contract.api import ErrorCode
 from stowly.errors import error_response
@@ -175,6 +176,9 @@ class RescueServer:
             proxy_headers=False,
             log_level=settings.log_level,
         )
+        # Seit 0.8.0: Auch hier kein Schlüssel eines Kalender-Abos im Zugriffslog (die Config oben richtet das
+        # Logging von uvicorn neu ein; der Filter sitzt am Logger und bleibt).
+        accesslog.install()
         self.server = uvicorn.Server(config)
 
     async def _watch(self) -> None:

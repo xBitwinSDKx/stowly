@@ -1708,13 +1708,13 @@ describe("Einrichtung (docs/sync-protokoll.md, 11.6 bis 11.8)", () => {
     const core = mock({ scenarios: ["pi-cert-expiring"] });
     // Seit 0.5.0 mit Version des Druckdienstes und Modell vom Koppeln.
     expect((await core.setup.load()).paired_printers).toEqual([
-      { printer_id: PRINTER_IDS.cellar, hostname: "stowly-pi", not_after: new Date(NOW.getTime() + 20.5 * 86_400_000).toISOString(), version: "0.5.0", model: "QL-570" },
+      { printer_id: PRINTER_IDS.cellar, hostname: "stowly-pi", not_after: new Date(NOW.getTime() + 20.5 * 86_400_000).toISOString(), version: "0.8.0", model: "QL-570" },
     ]);
     // Neu gekoppelt: Das neue Zertifikat gilt 825 Tage.
     const again = await core.printers.pair({ origin: "http://192.168.1.10:8010", printer_id: PRINTER_IDS.cellar });
     core.control.completePairing(again.id);
     expect((await core.setup.load()).paired_printers).toEqual([
-      { printer_id: PRINTER_IDS.cellar, hostname: "stowly-pi", not_after: new Date(NOW.getTime() + 825 * 86_400_000).toISOString(), version: "0.5.0", model: "QL-570" },
+      { printer_id: PRINTER_IDS.cellar, hostname: "stowly-pi", not_after: new Date(NOW.getTime() + 825 * 86_400_000).toISOString(), version: "0.8.0", model: "QL-570" },
     ]);
     // Ein gelöschter Drucker fällt weg.
     await core.printers.remove(PRINTER_IDS.cellar);
@@ -1998,7 +1998,7 @@ describe("Etiketten gestalten (seit 0.5.0)", () => {
 describe("Drucker und Papier (seit 0.5.0)", () => {
   it("meldet beim Prüfen Formate und eingelegte Rolle; bei anderem Papier eine falsche Rolle", async () => {
     const ready = await mock({ scenarios: ["at-pi"] }).printers.probe(PRINTER_IDS.cellar);
-    expect(ready).toMatchObject({ reachable: true, problem: null, health: { version: "0.5.0", template_schemas: [1, 2] } });
+    expect(ready).toMatchObject({ reachable: true, problem: null, health: { version: "0.8.0", template_schemas: [1, 2, 3] } });
     expect(ready.health?.printers[0]).toMatchObject({ loaded: { id: "62", kind: "endless" }, status: { ready: true, errors: [] } });
     const dieCut = await mock({ scenarios: ["at-pi", "labels-die-cut"] }).printers.probe(PRINTER_IDS.cellar);
     expect(dieCut.health?.printers[0]?.status).toMatchObject({ ready: false, errors: ["media_mismatch"] });
@@ -2031,10 +2031,78 @@ describe("Drucker und Papier (seit 0.5.0)", () => {
     // Neu gekoppelt: neuer Druckdienst, und das Etikett geht hinaus (an die 62-mm-Rolle passt das Papier 29 mm nicht).
     const again = await core.printers.pair({ origin: "http://192.168.1.10:8010", printer_id: PRINTER_IDS.cellar });
     core.control.completePairing(again.id);
-    expect((await core.setup.load()).paired_printers).toMatchObject([{ printer_id: PRINTER_IDS.cellar, version: "0.5.0" }]);
+    expect((await core.setup.load()).paired_printers).toMatchObject([{ printer_id: PRINTER_IDS.cellar, version: "0.8.0" }]);
     expect((await core.printers.probe(PRINTER_IDS.cellar)).problem).toBeNull();
     await core.print.flush();
     expect(value(core.data.printJobs).find((entry) => entry.id === job?.id)).toMatchObject({ state: "failed", error: "media_mismatch" });
+  });
+});
+
+describe("Pi seit 0.8.0: Zertifikat, WLAN, Gründe", () => {
+  it("meldet beim Prüfen das Zertifikat und das eigene WLAN; der Drucker am Server meldet beides nicht", async () => {
+    const core = mock({ scenarios: ["at-pi", "pi-cert-expiring"] });
+    const probe = await core.printers.probe(PRINTER_IDS.cellar);
+    expect(probe.health).toMatchObject({
+      certificate: { origin: "stowly", issuer: "Stowly CA 3F2A1C", not_after: new Date(NOW.getTime() + 20.5 * 86_400_000).toISOString() },
+      network: { mode: "own", own_ssid: "Stowly-Keller", power: "normal", switching: false, persistent: true, error: null },
+    });
+    const kitchen = await core.printers.probe(PRINTER_IDS.kitchen);
+    expect(kitchen.health).not.toHaveProperty("certificate");
+    expect(kitchen.health).not.toHaveProperty("network");
+  });
+
+  it("pi-old: Ein Druckdienst 0.7.1 kann Format 2, meldet weder Zertifikat noch WLAN und schaltet nicht um", async () => {
+    const core = mock({ scenarios: ["at-pi", "pi-old", "labels-die-cut"] });
+    const probe = await core.printers.probe(PRINTER_IDS.cellar);
+    expect(probe).toMatchObject({ reachable: true, problem: null, health: { version: "0.7.1", template_schemas: [1, 2] } });
+    expect(probe.health).not.toHaveProperty("certificate");
+    expect(probe.health).not.toHaveProperty("network");
+    await expect(core.printers.network(PRINTER_IDS.cellar, { mode: "home" })).rejects.toMatchObject({ code: "not_supported" });
+    // Der Schalter: ein Druckdienst 0.4.0 ist zu alt für Format 2.
+    core.control.setPiVersion("0.4.0");
+    expect(await core.printers.probe(PRINTER_IDS.cellar)).toMatchObject({ problem: "outdated", error: "Der Druckdienst auf dem Pi ist zu alt für dieses Papier. Neu koppeln aktualisiert ihn." });
+  });
+
+  it("schaltet das WLAN um wie der Pi: 202, Wechsel läuft, danach ist er aus diesem WLAN verschwunden", async () => {
+    const core = mock({ scenarios: ["at-pi"] });
+    expect(await core.printers.network(PRINTER_IDS.cellar, { power: "medium" })).toMatchObject({ outcome: "accepted", network: { mode: "own", power: "medium", switching: false } });
+    expect(await core.printers.network(PRINTER_IDS.cellar, { mode: "own" })).toMatchObject({ outcome: "unchanged", network: { mode: "own", power: "medium" } });
+    expect(await core.printers.network(PRINTER_IDS.cellar, { mode: "home" })).toMatchObject({ outcome: "accepted", network: { mode: "own", switching: true } });
+    await expect(core.printers.network(PRINTER_IDS.cellar, { mode: "own" })).rejects.toMatchObject({ code: "conflict", details: { reason: "switching" } });
+    core.control.finishPiSwitch();
+    // Der Pi ist jetzt im Heim-WLAN, dieses Gerät noch im Keller.
+    await expect(core.printers.network(PRINTER_IDS.cellar, { mode: "own" })).rejects.toMatchObject({ code: "offline", details: { problem: "unreachable" } });
+    core.control.setPiReachable(true);
+    expect((await core.printers.probe(PRINTER_IDS.cellar)).health?.network).toMatchObject({ mode: "home", switching: false });
+  });
+
+  it("lässt das Umschalten auf Wunsch scheitern und kennt einen Pi ohne Helfer", async () => {
+    const core = mock({ scenarios: ["at-pi"] });
+    core.control.setPiNetworkConflict("unavailable");
+    await expect(core.printers.network(PRINTER_IDS.cellar, { mode: "home" })).rejects.toMatchObject({ code: "conflict", details: { reason: "unavailable" } });
+    // Nur das nächste.
+    expect(await core.printers.network(PRINTER_IDS.cellar, { power: "low" })).toMatchObject({ outcome: "accepted" });
+    core.control.setPiNetwork(null);
+    expect((await core.printers.probe(PRINTER_IDS.cellar)).health?.network).toBeNull();
+    await expect(core.printers.network(PRINTER_IDS.cellar, { mode: "home" })).rejects.toMatchObject({ code: "not_supported" });
+    await expect(core.printers.network(PRINTER_IDS.cellar, {})).rejects.toMatchObject({ code: "invalid" });
+    await expect(core.printers.network(PRINTER_IDS.kitchen, { mode: "home" })).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  it("kennt die neuen Gründe mit den Sätzen des Kerns", async () => {
+    const core = mock({ scenarios: ["at-pi"] });
+    core.control.setPiProblem("certificate");
+    expect(await core.printers.probe(PRINTER_IDS.cellar)).toMatchObject({
+      reachable: false,
+      problem: "certificate",
+      error: "Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.",
+    });
+    core.control.setPiProblem("mixed_content");
+    expect(await core.printers.probe(PRINTER_IDS.cellar)).toMatchObject({
+      problem: "mixed_content",
+      error: "Der Browser sperrt die http-Adresse des Pi, weil diese Seite über HTTPS läuft.",
+    });
+    await expect(core.printers.network(PRINTER_IDS.cellar, { mode: "home" })).rejects.toMatchObject({ code: "offline", details: { problem: "mixed_content" } });
   });
 });
 

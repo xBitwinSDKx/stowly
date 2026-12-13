@@ -13,6 +13,8 @@ und in Starlette 1.x (Server) gleichermaßen gibt.
   (``template_schemas``), und je Drucker die eingelegte Rolle (``loaded``); ``?media=<Papier>``
   vergleicht die Rolle mit diesem Papier. ``/v1/render`` liefert das Etikett in der Größe des
   Papiers der Vorlage, so wie man es liest. Protokoll 1 bleibt: Es kommt nur etwas hinzu.
+* Seit 0.8.0 nennt ``/v1/health`` am Pi das Zertifikat für HTTPS (``certificate``) und das WLAN
+  (``network``). ``POST /v1/network`` schaltet das WLAN um; wo es das nicht gibt, antwortet es 404.
 """
 
 import base64
@@ -39,12 +41,18 @@ from stowly_print.model import (
     MAX_PNG_BYTES,
     PROTOCOL_VERSION,
     TEMPLATE_SCHEMAS,
+    CertificateInfo,
     Health,
     HostHealth,
     JobRequest,
+    NetworkInfo,
+    NetworkMode,
+    NetworkRequest,
+    RadioPower,
     ServiceError,
     to_dict,
 )
+from stowly_print.network import NetworkAnswer, NetworkControl, NetworkError
 from stowly_print.service import PrintService, ServiceFault
 
 log = logging.getLogger("stowly_print.http")
@@ -58,6 +66,8 @@ ALLOW_METHODS = "GET, POST, PUT, DELETE, OPTIONS"
 ALLOW_HEADERS = "authorization, content-type"
 PREFLIGHT_MAX_AGE = "7200"
 NO_STORE = {"Cache-Control": "no-store"}
+# Seit 0.8.0: POST /v1/network, wo der Dienst das WLAN nicht umschalten kann (kein Pi, Helfer fehlt, Server).
+NO_NETWORK = "Dieser Druckdienst kann das WLAN nicht umschalten."
 
 
 class Authorizer(Protocol):
@@ -159,6 +169,23 @@ def page_headers(html: str) -> dict[str, str]:
     }
 
 
+def network_request(body: dict[str, Any]) -> NetworkRequest:
+    """``POST /v1/network`` als ``NetworkRequest`` (seit 0.8.0). Es zählen ``mode`` und ``power``; ``null`` gilt
+    wie nicht angegeben, weitere Schlüssel übergeht es wie ``JobRequest.from_dict``."""
+    mode, power = body.get("mode"), body.get("power")
+    if mode is None and power is None:
+        raise invalid("Der Auftrag nennt weder 'mode' noch 'power'.")
+    try:
+        wanted_mode = None if mode is None else NetworkMode(mode)
+    except (ValueError, TypeError):
+        raise invalid("'mode' muss 'home' oder 'own' sein.") from None
+    try:
+        wanted_power = None if power is None else RadioPower(power)
+    except (ValueError, TypeError):
+        raise invalid("'power' muss 'normal', 'medium' oder 'low' sein.") from None
+    return NetworkRequest(mode=wanted_mode, power=wanted_power)
+
+
 def normalise_origin(origin: str) -> str:
     """Ein Ursprung, wie ihn der Browser schickt: Schema, Rechner, Port, klein und ohne Schrägstrich."""
     return origin.strip().rstrip("/").lower()
@@ -233,13 +260,35 @@ def create_app(
     origins: Sequence[str] = (),
     standalone: bool = False,
     host_health: Callable[[], HostHealth | None] | None = None,
+    certificate: CertificateInfo | None = None,
+    network: NetworkControl | None = None,
 ) -> ASGIApp:
     """Baut die HTTP-Schnittstelle zu einem laufenden ``PrintService``.
 
     ``standalone`` (Raspberry Pi): mit CORS für ``origins`` und mit der Seite ``/p``.
     Eingebunden im Server gibt es beides nicht; ``authorize`` prüft dort das Geräte-Token.
     ``host_health`` liefert den Zustand des Rechners für ``/v1/health``; ohne ist ``host`` null.
+    Seit 0.8.0: ``certificate`` ist das Zertifikat für HTTPS, einmal beim Start gelesen; ohne ist es null.
+    ``network`` schaltet das WLAN um (``POST /v1/network``) und nennt es in ``/v1/health``; ohne antwortet
+    ``POST /v1/network`` mit 404, und ``network`` ist null.
     """
+    # Die letzte Meldung, weil das WLAN nicht lesbar war: Die App fragt /v1/health alle paar Sekunden, und
+    # dieselbe Meldung jedes Mal füllte das Journal im RAM.
+    network_trouble: list[str] = []
+
+    def network_info() -> NetworkInfo | None:
+        if network is None:
+            return None
+        try:
+            info = network.info()
+        except Exception as exc:
+            text = f"{type(exc).__name__}: {exc}"
+            if network_trouble != [text]:
+                log.warning("Das WLAN ließ sich nicht abfragen; network bleibt leer (%s).", text)
+                network_trouble[:] = [text]
+            return None
+        network_trouble.clear()
+        return info
 
     async def read_body(request: Request) -> tuple[dict[str, Any], ServiceFault | None]:
         """Der Rumpf als JSON-Objekt, gleich welcher ``Content-Type``. Ein leerer Rumpf ist ``{}``.
@@ -324,9 +373,30 @@ def create_app(
                 host=None if host_health is None else host_health(),
                 printers=service.printers(paper=paper),
                 template_schemas=list(TEMPLATE_SCHEMAS),
+                certificate=certificate,
+                network=network_info(),
             )
 
         return json_response(to_dict(await run_in_threadpool(build)))
+
+    async def switch_network(request: Request) -> Response:
+        """``POST /v1/network``: wie ein Auftrag angemeldet, aber ohne Kennung; der Helfer schaltet um."""
+        if network is None:
+            # Wie ein Druckdienst vor 0.8.0, der den Pfad nicht kennt: ohne Anmeldung.
+            raise ServiceFault(ServiceError.NOT_FOUND, NO_NETWORK)
+        body, unreadable = await read_body(request)
+
+        def run() -> NetworkAnswer:
+            authorize(token_of(request, body), write=True)
+            if unreadable is not None:
+                raise unreadable
+            return network.request(network_request(body))
+
+        try:
+            answer = await run_in_threadpool(run)
+        except NetworkError as exc:
+            return error_response(exc.status, exc.code, exc.message, exc.details)
+        return json_response(to_dict(answer.info), 202 if answer.placed else 200)
 
     async def printers(request: Request) -> Response:
         def build() -> dict[str, Any]:
@@ -461,6 +531,7 @@ def create_app(
         Route("/v1/jobs/{job_id}/cancel", cancel, methods=["POST"]),
         Route("/v1/jobs/{job_id}/image", job_image, methods=["GET"]),
         Route("/v1/jobs/{job_id}", job, methods=["GET", "POST", "PUT", "DELETE"]),
+        Route("/v1/network", switch_network, methods=["POST"]),
     ]
     if standalone:
         routes.append(Route("/p", page, methods=["GET"]))

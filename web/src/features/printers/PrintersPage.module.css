@@ -428,3 +428,17 @@
   display: grid;
   gap: var(--space-4);
 }
+
+/* Seit 0.8.0: „WLAN des Pi“. */
+.networkDialog {
+  display: grid;
+  gap: var(--space-3);
+}
+
+/* Seit 0.8.0: Schaltflächen im Text eines Hinweises, etwa „CA von Stowly laden“. */
+.inlineActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block: var(--space-2);
+}

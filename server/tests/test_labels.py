@@ -515,19 +515,36 @@ def test_the_qr_code_too_large_and_no_room_beside_it():
         error.message
         == "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder ein größeres Papier nehmen."
     )
+    # Seit 0.8.0 nennt der Satz nur, was wirklich hilft: Bei 29 mm Länge lässt auch der kleinste QR-Code der
+    # Zone keine Spalte, länger liegt das Etikett quer und hat Platz.
     error = failure(ZONE, "29", layout(ZONE, length_mm=29, qr={"side": "left", "size": "m"}))
     assert error.message == (
-        "Neben dem QR-Code bleibt zu wenig Platz für die Felder: QR-Code kleiner wählen, alle Felder ausschalten "
-        "oder ein größeres Etikett nehmen."
+        "Neben dem QR-Code bleibt zu wenig Platz für die Felder: das Etikett länger machen oder ein größeres "
+        "Etikett nehmen."
+    )
+    assert error.loc == ("qr", "size")
+    # Gestanzt 29 × 42 mm: Mit dem kleinsten QR-Code bleibt eine Spalte, gedreht passt es übereinander.
+    error = failure(ZONE, "29x42", layout(ZONE, length_mm=None, qr={"side": "left", "size": "m"}))
+    assert error.message == (
+        "Neben dem QR-Code bleibt zu wenig Platz für die Felder: QR-Code kleiner wählen, drehen und übereinander "
+        "stellen oder ein größeres Etikett nehmen."
+    )
+    # Auf 23 × 23 mm hilft nichts davon.
+    error = failure(PACKAGE, "23x23", layout(length_mm=None, qr={"side": "left", "size": "s"}))
+    assert error.message == (
+        "Neben dem QR-Code bleibt zu wenig Platz für die Felder: alle Felder ausschalten oder ein größeres "
+        "Etikett nehmen."
     )
     # Ohne Felder genügt der QR-Code.
     assert labels.check(ZONE, "29", layout(ZONE, length_mm=29, qr={"side": "left", "size": "s"}, fields=[]))
 
 
 def test_an_id_or_a_date_that_only_fits_cut_off_is_refused():
+    # Seit 0.8.0 auch „länger": Ab 62 mm Länge liegt das Etikett quer, und das MHD hat Platz.
     error = failure(PACKAGE, "62", layout(qr={"side": "left", "size": "l"}))
     assert error.message == (
-        "Das MHD passt nicht in seine Zeile: kleiner wählen, das kurze Datum nehmen oder den QR-Code verkleinern."
+        "Das MHD passt nicht in seine Zeile: kleiner wählen, das kurze Datum nehmen, den QR-Code verkleinern "
+        "oder das Etikett länger machen."
     )
     assert error.loc == ("fields", 2)
     narrow = layout(

@@ -1,23 +1,28 @@
 /**
- * Etiketten gestalten auf der Attrappe (docs/plan-0.5.md, 1): Formular, Reihenfolge, entprellte
- * Vorschau, Sätze des Servers, ohne Server, Probedruck und Hinweise je Drucker.
+ * Etiketten gestalten auf der Attrappe (docs/plan-0.5.md, 1; seit 0.8.0 docs/plan-0.8.md, Teil 3):
+ * Formular, Reihenfolge, entprellte Vorschau, Sätze des Servers, ohne Server, Probedruck und Hinweise je
+ * Drucker; dazu Drehen, der QR-Code übereinander, Regler für Schrift und QR-Code, die Vorschau mit einer
+ * echten Packung und was beim Speichern hinausgeht.
  */
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CoreError, ROUTES, type Core, type LabelPreview, type LabelPreviewInput, type LabelTemplatesInfo } from "@/contract";
+import { CoreError, ROUTES, type Core, type LabelDesign, type LabelPreview, type LabelPreviewInput, type LabelTemplatesInfo } from "@/contract";
 import { App } from "@/app/App";
 import { renderApp } from "@/app/render.test-setup";
 import { createMockCore, MockScanPage, type MockCore, type MockOptions } from "@/mock";
+
+/** Die Angaben seit 0.8.0: Bei der Vorgabe gehen sie nie hinaus. */
+const SINCE_080 = /"(turned|module_px|split|size_mm)"/;
 
 function mock(options: MockOptions = {}): MockCore {
   return createMockCore({ latency: 0, ...options });
 }
 
-function renderWith(core: Core): void {
+function renderWith(core: Core): () => void {
   window.history.replaceState(null, "", ROUTES.labels);
-  render(<App core={core} scanPage={MockScanPage} />);
+  return render(<App core={core} scanPage={MockScanPage} />).unmount;
 }
 
 async function ready(): Promise<void> {
@@ -25,19 +30,57 @@ async function ready(): Promise<void> {
   await screen.findByLabelText("Papier für alle Drucker");
 }
 
-/** Die Felder in der Reihenfolge der Liste, eingeschaltete mit „+". */
+/** Die Zeilen in der Reihenfolge der Liste, eingeschaltete mit „+“; der QR-Code (bei „übereinander“) als „+qr“. */
 function fieldOrder(): string[] {
   return within(screen.getByRole("list", { name: "Felder" }))
     .getAllByRole("listitem")
-    .map((item) => `${within(item).getByRole("switch").getAttribute("aria-checked") === "true" ? "+" : "-"}${item.dataset.field ?? ""}`);
+    .map((item) => (item.dataset.field === "qr" ? "+qr" : `${within(item).getByRole("switch").getAttribute("aria-checked") === "true" ? "+" : "-"}${item.dataset.field ?? ""}`));
+}
+
+/** Die Zeile eines Felds in der Liste. */
+function fieldItem(field: string): HTMLElement {
+  const item = screen.getByRole("list", { name: "Felder" }).querySelector<HTMLElement>(`[data-field="${field}"]`);
+  if (!item) {
+    throw new Error(`Keine Zeile für ${field}`);
+  }
+  return item;
 }
 
 function button(name: string): HTMLElement {
   return screen.getByRole("button", { name });
 }
 
+function slider(name: string): HTMLInputElement {
+  return screen.getByRole("slider", { name }) as HTMLInputElement;
+}
+
+/** Zieht einen Regler auf einen Wert, wie die Hand es täte. */
+function slide(name: string, value: number): void {
+  fireEvent.change(slider(name), { target: { value: String(value) } });
+}
+
 function isLocked(element: HTMLElement): boolean {
   return element.hasAttribute("disabled") || element.getAttribute("aria-disabled") === "true";
+}
+
+async function choose(group: string, option: string): Promise<void> {
+  await userEvent.click(within(screen.getByRole("radiogroup", { name: group })).getByRole("radio", { name: option }));
+}
+
+/** Ein Kern der Attrappe, der jede Vorschau festhält. */
+function recording(base: MockCore): { core: Core; asked: LabelPreviewInput[] } {
+  const asked: LabelPreviewInput[] = [];
+  const core: Core = {
+    ...base,
+    labels: {
+      ...base.labels,
+      preview: (input) => {
+        asked.push(input);
+        return base.labels.preview(input);
+      },
+    },
+  };
+  return { core, asked };
 }
 
 afterEach(() => {
@@ -57,7 +100,7 @@ describe("Etiketten gestalten", () => {
     expect(screen.getByText("Es gelten die mitgelieferten Etiketten.")).toBeInTheDocument();
 
     // Der Reiter „Zone" zeigt die Felder eines Zonen-Etiketts.
-    await userEvent.click(within(screen.getByRole("radiogroup", { name: "Etikettenart" })).getByRole("radio", { name: "Zone" }));
+    await choose("Etikettenart", "Zone");
     expect(fieldOrder()).toEqual(["+title", "+subtitle", "-text"]);
     expect(screen.getByRole("heading", { name: "Zonen-Etikett" })).toBeInTheDocument();
     // Ohne Datum auf dem Zonen-Etikett.
@@ -81,26 +124,28 @@ describe("Etiketten gestalten", () => {
     expect(fieldOrder().indexOf("+brand")).toBe(5);
     await userEvent.click(screen.getByRole("switch", { name: "MHD" }));
     expect(fieldOrder()).toContain("-best_before");
-    await userEvent.click(within(screen.getByRole("radiogroup", { name: "Größe: Packungs-ID" })).getByRole("radio", { name: "klein" }));
+    await userEvent.click(button("Kleiner: Schrift: Packungs-ID"));
     await userEvent.selectOptions(screen.getByLabelText("Zeilen: Produktname"), "3 Zeilen");
-    await userEvent.click(within(screen.getByRole("radiogroup", { name: "Seite des QR-Codes" })).getByRole("radio", { name: "rechts" }));
-    await userEvent.click(within(screen.getByRole("radiogroup", { name: "Datum" })).getByRole("radio", { name: "kurz (25.03.27)" }));
+    await choose("Lage des QR-Codes", "rechts");
+    await choose("Datum", "kurz (25.03.27)");
     await userEvent.type(screen.getByLabelText("Inhalt des eigenen Texts"), "Vorrat Oma");
 
     await userEvent.click(button("Speichern"));
     await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
     const design = save.mock.calls[0]?.[0];
-    expect(design?.package).toMatchObject({
+    expect(design?.package).toEqual({
+      length_mm: 29,
       qr: { side: "right", size: "m" },
-      date: "short",
-      text: "Vorrat Oma",
       fields: [
-        { field: "subtitle", size: "m" },
+        { field: "subtitle", size: "m", lines: null },
         { field: "title", size: "m", lines: 3 },
-        { field: "id", size: "s" },
-        { field: "stored", size: "s" },
+        { field: "id", size: "m", lines: null, size_mm: 5.8 },
+        { field: "stored", size: "s", lines: null },
         { field: "brand", size: "s", lines: null },
       ],
+      date: "short",
+      text: "Vorrat Oma",
+      divider: true,
     });
     expect(await screen.findByText(/Gestaltung gespeichert\. Alle Geräte bekommen die neue Vorlage/)).toBeInTheDocument();
     expect(screen.getByText("Eigene Gestaltung des Haushalts.")).toBeInTheDocument();
@@ -149,9 +194,9 @@ describe("Etiketten gestalten", () => {
     const reply = (index: number, notes: string[] = []) => answers[index]?.({ png: "iVBORw0KGgo=", width_px: 696, height_px: 342, notes });
     renderWith(core);
     await ready();
-    // Die erste Vorschau: das Beispiel mit langem Namen.
+    // Die erste Vorschau: eine echte Packung aus dem Bestand.
     await waitFor(() => expect(asked).toHaveLength(1));
-    expect(asked[0]).toMatchObject({ kind: "package", paper: "62", data: null });
+    expect(asked[0]).toMatchObject({ kind: "package", paper: "62", data: { qr: expect.stringMatching(/^STOWLY\/P\//) } });
 
     // Schnelles Tippen: eine Anfrage, nach der letzten Änderung.
     await userEvent.type(screen.getByLabelText("Inhalt des eigenen Texts"), "Vorrat");
@@ -178,6 +223,177 @@ describe("Etiketten gestalten", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(screen.getByRole("list", { name: "Hinweise zur Vorschau" })).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "Vorschau des Packungs-Etiketts" })).toHaveAttribute("src", "data:image/png;base64,iVBORw0KGgo=");
+    // Keine der Vorschauen trug die Angaben seit 0.8.0: Die Gestaltung ist die Vorgabe.
+    expect(asked.map((input) => JSON.stringify(input.layout)).filter((layout) => SINCE_080.test(layout))).toEqual([]);
+  });
+
+  it("zeigt in der Vorschau eine echte Packung aus dem Bestand; das Beispiel bleibt wählbar", async () => {
+    const base = mock();
+    const { core, asked } = recording(base);
+    renderWith(core);
+    await ready();
+    await waitFor(() => expect(asked).toHaveLength(1));
+    const content = screen.getByLabelText("Inhalt der Vorschau");
+    const chosen = (content as HTMLSelectElement).value;
+    expect(chosen).not.toBe("");
+    expect(within(content).getByRole("option", { selected: true })).not.toHaveTextContent("Beispiel mit langem Namen");
+    // Die Daten der gewählten Packung, mit MHD, wie beim Drucken.
+    const pkg = (await base.data.packages.get())?.find((candidate) => candidate.id === chosen);
+    expect(pkg?.best_before).not.toBeNull();
+    expect(asked[0]?.data).toMatchObject({ id: chosen, qr: `STOWLY/P/${chosen}` });
+    expect(asked[0]?.data?.title).not.toBe("");
+
+    // Das Beispiel mit langem Namen: ohne Daten, der Server nimmt sein eigenes.
+    await userEvent.selectOptions(content, "Beispiel mit langem Namen");
+    await waitFor(() => expect(asked).toHaveLength(2));
+    expect(asked[1]?.data).toBeNull();
+
+    // Die Zone zeigt eine echte Zone.
+    await choose("Etikettenart", "Zone");
+    await waitFor(() => expect(asked).toHaveLength(3));
+    expect(asked[2]).toMatchObject({ kind: "zone", data: { subtitle: "Lagerzone", qr: expect.stringMatching(/^STOWLY\/Z\//) } });
+  });
+
+  it("beschriftet die Regler sichtbar und zeigt Schrift und QR-Code in mm", async () => {
+    renderApp({}, ROUTES.labels);
+    await ready();
+    // Je Feld „Schrift“ mit dem Wert der Stufe, solange niemand den Regler bewegt.
+    const title = fieldItem("title");
+    expect(within(title).getByText("Schrift")).toBeInTheDocument();
+    expect(within(title).getByText("4,2 mm")).toBeInTheDocument();
+    expect(slider("Schrift: Produktname")).toHaveAttribute("aria-valuetext", "4,2 mm");
+    expect(slider("Schrift: Produktname")).toHaveAttribute("min", "2");
+    expect(slider("Schrift: Produktname")).toHaveAttribute("max", "12");
+    expect(slider("Schrift: Packungs-ID")).toHaveAttribute("aria-valuetext", "6,0 mm");
+    // Der QR-Code: „Lage“ und „Größe“, die Kante in mm; dazu, warum es nicht kleiner geht.
+    expect(screen.getByText("Lage")).toBeInTheDocument();
+    expect(screen.getByText("Größe")).toBeInTheDocument();
+    expect(within(screen.getByRole("radiogroup", { name: "Lage des QR-Codes" })).getAllByRole("radio").map((radio) => radio.textContent)).toEqual(["links", "rechts", "übereinander"]);
+    expect(slider("Größe des QR-Codes")).toHaveAttribute("aria-valuetext", "16,0 mm");
+    expect(screen.getByText("Kleiner als 10,7 mm geht nicht: Aus der Nähe, die ein kleinerer Code bräuchte, stellt die Hauptkamera nicht scharf.")).toBeInTheDocument();
+    // Auf 62 mm bei 29 mm Länge geht es von 10,7 bis 21,3 mm.
+    expect(slider("Größe des QR-Codes")).toHaveAttribute("min", "6");
+    expect(slider("Größe des QR-Codes")).toHaveAttribute("max", "12");
+    slide("Größe des QR-Codes", 12);
+    expect(slider("Größe des QR-Codes")).toHaveAttribute("aria-valuetext", "21,3 mm");
+    expect(isLocked(button("Größer: Größe des QR-Codes"))).toBe(true);
+    slide("Größe des QR-Codes", 6);
+    expect(slider("Größe des QR-Codes")).toHaveAttribute("aria-valuetext", "10,7 mm");
+    expect(isLocked(button("Kleiner: Größe des QR-Codes"))).toBe(true);
+    // Das Zonen-Etikett hat einen größeren QR-Code (29 Module): kleiner als 14,7 mm geht dort nicht.
+    await choose("Etikettenart", "Zone");
+    expect(slider("Größe des QR-Codes")).toHaveAttribute("aria-valuetext", formatEdge(29 * 8));
+    expect(screen.getByText(/^Kleiner als 14,7 mm geht nicht/)).toBeInTheDocument();
+  });
+
+  it("gilt als ungeändert, wenn ein Regler oder Schalter wieder auf der Vorgabe steht", async () => {
+    const core = renderApp({}, ROUTES.labels);
+    const save = vi.spyOn(core.labels, "save");
+    await ready();
+    // Die Antwort des Servers trägt die Vorgaben ausdrücklich; der Entwurf danach nicht.
+    expect((await core.labels.design()).design.package).toMatchObject({ turned: false, qr: { module_px: null, split: null } });
+    await userEvent.click(button("Größer: Schrift: Produktname"));
+    expect(slider("Schrift: Produktname")).toHaveAttribute("aria-valuetext", "4,4 mm");
+    expect(within(fieldItem("title")).getByText("4,4 mm")).toBeInTheDocument();
+    expect(isLocked(button("Speichern"))).toBe(false);
+    await userEvent.click(button("Kleiner: Schrift: Produktname"));
+    expect(isLocked(button("Speichern"))).toBe(true);
+    await userEvent.click(screen.getByRole("switch", { name: "Um 90° drehen" }));
+    expect(isLocked(button("Speichern"))).toBe(false);
+    await userEvent.click(screen.getByRole("switch", { name: "Um 90° drehen" }));
+    expect(isLocked(button("Speichern"))).toBe(true);
+    slide("Größe des QR-Codes", 7);
+    expect(isLocked(button("Speichern"))).toBe(false);
+    slide("Größe des QR-Codes", 9);
+    expect(isLocked(button("Speichern"))).toBe(true);
+
+    // Eine echte Änderung: Gespeichert wird ohne die Angaben, die ihrer Vorgabe gleichen.
+    await userEvent.type(screen.getByLabelText("Inhalt des eigenen Texts"), "x");
+    await userEvent.click(button("Speichern"));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(JSON.stringify(save.mock.calls[0]?.[0])).not.toMatch(SINCE_080);
+  });
+
+  it("dreht ein Etikett um 90°: Format 3, die Vorschau hochkant", async () => {
+    const core = renderApp({}, ROUTES.labels);
+    const save = vi.spyOn(core.labels, "save");
+    await ready();
+    const turn = screen.getByRole("switch", { name: "Um 90° drehen" });
+    expect(turn).toHaveAttribute("aria-checked", "false");
+    expect(screen.getByText("Gedreht steht es hochkant, 29 mm breit und 58,9 mm hoch.")).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "Vorschau des Packungs-Etiketts" }, { timeout: 2000 })).toHaveAttribute("width", "696");
+
+    await userEvent.click(turn);
+    expect(turn).toHaveAttribute("aria-checked", "true");
+    // Daneben bleibt hochkant kein Platz für die Felder: der Satz der Prüfung. Übereinander passt es.
+    expect(await screen.findByText(/^Neben dem QR-Code bleibt zu wenig Platz für die Felder/, {}, { timeout: 2000 })).toBeInTheDocument();
+    await choose("Lage des QR-Codes", "übereinander");
+    await waitFor(() => expect(screen.getByRole("img", { name: "Vorschau des Packungs-Etiketts" })).toHaveAttribute("height", "696"), { timeout: 2000 });
+    const image = screen.getByRole("img", { name: "Vorschau des Packungs-Etiketts" });
+    expect(image).toHaveAttribute("width", "342");
+    expect(image.closest("figure")).toHaveClass("portrait");
+
+    await userEvent.click(button("Speichern"));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const design = save.mock.calls[0]?.[0] as LabelDesign;
+    expect(design.package).toMatchObject({ turned: true, qr: { side: "stacked", size: "m" } });
+    // Der QR-Code steht oben: split 0 gilt wie null und geht nicht hinaus; die Zone bleibt ungedreht.
+    expect("split" in design.package.qr).toBe(false);
+    expect("turned" in design.zone).toBe(false);
+    expect(await screen.findByText(/Gestaltung gespeichert/)).toBeInTheDocument();
+    // Gedreht ergibt Vorlagen im Format 3.
+    await expect.poll(async () => (await core.labels.templates()).schema).toBe(3);
+  });
+
+  it("lässt den QR-Code bei „übereinander“ mit den Pfeilen zwischen die Felder wandern", async () => {
+    const core = renderApp({}, ROUTES.labels);
+    const save = vi.spyOn(core.labels, "save");
+    await ready();
+    await choose("Lage des QR-Codes", "übereinander");
+    // Der QR-Code ist eine Zeile der Liste, erst ganz oben.
+    expect(fieldOrder().slice(0, 6)).toEqual(["+qr", "+title", "+subtitle", "+best_before", "+id", "+stored"]);
+    expect(within(fieldItem("qr")).queryByRole("switch")).not.toBeInTheDocument();
+    expect(isLocked(button("Nach oben: QR-Code"))).toBe(true);
+    await userEvent.click(button("Nach unten: QR-Code"));
+    await userEvent.click(button("Nach unten: QR-Code"));
+    expect(fieldOrder().slice(0, 6)).toEqual(["+title", "+subtitle", "+qr", "+best_before", "+id", "+stored"]);
+    // Ein Feld darüber geht aus: Der QR-Code bleibt unter dem übrigen.
+    await userEvent.click(screen.getByRole("switch", { name: "Produktname" }));
+    expect(fieldOrder().slice(0, 5)).toEqual(["+subtitle", "+qr", "+best_before", "+id", "+stored"]);
+    // Ein Feld kommt dazu: ans Ende der Texte, der QR-Code bleibt, wo er ist.
+    await userEvent.click(screen.getByRole("switch", { name: "Marke" }));
+    expect(fieldOrder().slice(0, 6)).toEqual(["+subtitle", "+qr", "+best_before", "+id", "+stored", "+brand"]);
+    // Ganz nach unten: Dort ist „nach unten“ gesperrt.
+    for (let step = 0; step < 4; step += 1) {
+      await userEvent.click(button("Nach unten: QR-Code"));
+    }
+    expect(fieldOrder().slice(0, 6)).toEqual(["+subtitle", "+best_before", "+id", "+stored", "+brand", "+qr"]);
+    expect(isLocked(button("Nach unten: QR-Code"))).toBe(true);
+    await userEvent.click(button("Nach oben: QR-Code"));
+    await userEvent.click(button("Nach oben: QR-Code"));
+    await userEvent.click(button("Nach oben: QR-Code"));
+
+    // Gespeichert wird die Reihenfolge der Felder und, wie viele über dem QR-Code stehen (split).
+    await userEvent.click(screen.getByRole("switch", { name: "Größe · Marke" }));
+    await userEvent.click(screen.getByRole("switch", { name: "Marke" }));
+    expect(fieldOrder().slice(0, 4)).toEqual(["+best_before", "+qr", "+id", "+stored"]);
+    const length = screen.getByLabelText("Länge in mm");
+    await userEvent.clear(length);
+    await userEvent.type(length, "50");
+    await userEvent.tab();
+    slide("Größe des QR-Codes", 6);
+    await userEvent.click(button("Speichern"));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    const sent = save.mock.calls[0]?.[0] as LabelDesign;
+    expect(sent.package.fields.map((field) => field.field)).toEqual(["best_before", "id", "stored"]);
+    expect(sent.package.qr).toEqual({ side: "stacked", size: "m", module_px: 6, split: 1 });
+    expect(await screen.findByText(/Gestaltung gespeichert/)).toBeInTheDocument();
+    expect((await core.labels.design()).design.package.qr).toEqual({ side: "stacked", size: "m", module_px: 6, split: 1 });
+
+    // Zurück auf „links“: Der QR-Code verlässt die Liste, split gilt nicht mehr.
+    await choose("Lage des QR-Codes", "links");
+    expect(screen.getByRole("list", { name: "Felder" }).querySelector('[data-field="qr"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Nach unten: QR-Code" })).not.toBeInTheDocument();
   });
 
   it("zeigt den Satz des Servers, wenn die Gestaltung nicht passt: in der Vorschau und beim Speichern", async () => {
@@ -212,18 +428,18 @@ describe("Etiketten gestalten", () => {
     // Das alte Bild passt nicht mehr dazu: Es steht nicht mehr da.
     expect(screen.queryByRole("img", { name: "Vorschau des Packungs-Etiketts" })).not.toBeInTheDocument();
 
-    await userEvent.click(within(screen.getByRole("radiogroup", { name: "Größe des QR-Codes" })).getByRole("radio", { name: "klein" }));
+    slide("Größe des QR-Codes", 6);
     await userEvent.click(screen.getByRole("switch", { name: "Größe · Marke" }));
     expect(await screen.findByRole("img", { name: "Vorschau des Packungs-Etiketts" }, { timeout: 2000 })).toBeInTheDocument();
     // Gespeichert wird beides: Am Zonen-Etikett ist der QR-Code noch zu groß. Die Seite wechselt dorthin.
     await userEvent.click(button("Speichern"));
     expect(await screen.findByRole("alert")).toHaveTextContent(`Zonen-Etikett: ${qrSentence}`);
     expect(within(screen.getByRole("radiogroup", { name: "Etikettenart" })).getByRole("radio", { name: "Zone" })).toHaveAttribute("aria-checked", "true");
-    await userEvent.click(within(screen.getByRole("radiogroup", { name: "Größe des QR-Codes" })).getByRole("radio", { name: "klein" }));
+    slide("Größe des QR-Codes", 6);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await userEvent.click(button("Speichern"));
     expect(await screen.findByText(/Gestaltung gespeichert/)).toBeInTheDocument();
-    expect((await core.labels.design()).design).toMatchObject({ paper: "62x29", package: { length_mm: null, qr: { size: "s" } }, zone: { qr: { size: "s" } } });
+    expect((await core.labels.design()).design).toMatchObject({ paper: "62x29", package: { length_mm: null, qr: { module_px: 6 } }, zone: { qr: { module_px: 6 } } });
   });
 
   it("bleibt ohne Server lesbar; Vorschau und Speichern brauchen ihn", async () => {
@@ -240,6 +456,25 @@ describe("Etiketten gestalten", () => {
     core.control.setOnline(true);
     await waitFor(() => expect(isLocked(button("Speichern"))).toBe(false));
     expect(fieldOrder().slice(0, 2)).toEqual(["+subtitle", "+title"]);
+  });
+
+  it("behält eine ungespeicherte Änderung nur an einer neuen Angabe, wenn die Seite neu lädt", async () => {
+    const core = mock();
+    const design = vi.spyOn(core.labels, "design");
+    const unmount = renderWith(core);
+    await ready();
+    unmount();
+    // Ohne Server geöffnet: die zuletzt geladene Gestaltung, und der Versuch zu laden scheitert.
+    core.control.setOnline(false);
+    renderWith(core);
+    await ready();
+    await waitFor(() => expect(design).toHaveBeenCalledTimes(2));
+    await userEvent.click(screen.getByRole("switch", { name: "Um 90° drehen" }));
+    // Der Server ist zurück: Die Seite lädt neu, und das Drehen bleibt stehen.
+    core.control.setOnline(true);
+    await waitFor(() => expect(design).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(isLocked(button("Speichern"))).toBe(false));
+    expect(screen.getByRole("switch", { name: "Um 90° drehen" })).toHaveAttribute("aria-checked", "true");
   });
 
   it("sagt beim Öffnen ohne Server, wo die Gestaltung liegt, und nennt das Papier laut den Vorlagen", async () => {
@@ -259,10 +494,15 @@ describe("Etiketten gestalten", () => {
     const request = vi.spyOn(base.print, "requestPackageLabels");
     renderWith(core);
     await ready();
+    // Die Vorschau zeigt von sich aus eine echte Packung: Probedruck geht.
+    await waitFor(() => expect(isLocked(button("Probedruck"))).toBe(false));
+
+    // Mit dem Beispiel nicht.
+    const content = screen.getByLabelText("Inhalt der Vorschau");
+    await userEvent.selectOptions(content, "Beispiel mit langem Namen");
     expect(isLocked(button("Probedruck"))).toBe(true);
     expect(screen.getByText("Für einen Probedruck oben eine Packung aus dem Bestand wählen.")).toBeInTheDocument();
 
-    const content = screen.getByLabelText("Inhalt der Vorschau");
     const option = within(content)
       .getAllByRole("option")
       .find((entry) => entry.textContent?.startsWith("Basmati Reis"));
@@ -313,6 +553,27 @@ describe("Etiketten gestalten", () => {
     expect(drucker).not.toHaveTextContent("Druckdienst 0.4.0");
   });
 
+  it("warnt je Pi, der noch keine gedrehten Etiketten kann, und speichert trotzdem", async () => {
+    const core = renderApp({ scenarios: ["pi-outdated"] }, ROUTES.labels);
+    await ready();
+    const drucker = screen.getByRole("region", { name: "Drucker" });
+    await userEvent.click(screen.getByRole("switch", { name: "Um 90° drehen" }));
+    expect(screen.getByText("Gedreht steht es hochkant, 25,9 mm breit und 50 mm hoch.")).toBeInTheDocument();
+    expect(drucker).toHaveTextContent("Keller (Pi): Der Druckdienst 0.4.0 kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.");
+    expect(drucker).not.toHaveTextContent("kann nur 62 mm endlos");
+    expect(within(drucker).getByRole("link", { name: "Zu den Druckern" })).toHaveAttribute("href", ROUTES.printers);
+    // Gespeichert werden darf trotzdem: hochkant mit dem QR-Code über den Feldern.
+    expect(isLocked(button("Speichern"))).toBe(false);
+    await choose("Lage des QR-Codes", "übereinander");
+    slide("Größe des QR-Codes", 6);
+    await userEvent.click(button("Speichern"));
+    expect(await screen.findByText(/Gestaltung gespeichert/)).toBeInTheDocument();
+    expect((await core.labels.design()).design.package).toMatchObject({ turned: true, qr: { side: "stacked", module_px: 6 } });
+    // Auch die 62-mm-Rolle braucht gedreht den neuen Druckdienst.
+    await userEvent.selectOptions(screen.getByLabelText("Papier für alle Drucker"), "62 mm endlos");
+    expect(drucker).toHaveTextContent("Der Druckdienst 0.4.0 kann noch keine gedrehten Etiketten.");
+  });
+
   it("prüft auf Wunsch die eingelegten Rollen", async () => {
     const core = renderApp({ scenarios: ["labels-die-cut", "at-pi"] }, ROUTES.labels);
     const probe = vi.spyOn(core.printers, "probe");
@@ -342,3 +603,8 @@ describe("Etiketten gestalten", () => {
     expect(await screen.findByText("Dieser Server kennt die Gestaltung noch nicht.")).toBeInTheDocument();
   });
 });
+
+/** Die Kante eines QR-Codes aus seinen Punkten, wie die Seite sie zeigt. */
+function formatEdge(points: number): string {
+  return `${((points * 25.4) / 300).toLocaleString("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 })} mm`;
+}

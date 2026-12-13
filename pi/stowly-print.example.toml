@@ -23,6 +23,8 @@ host = "0.0.0.0"
 port = 8080
 
 # HTTPS nur mit Zertifikat und Schlüssel (pi/make-cert.sh). Ohne diesen Abschnitt nur HTTP.
+# tls/ gehört dem Koppeln. Ein eigenes Zertifikat spielt seit 0.8.0 der Befehl cert --own ein; es liegt
+# dann in /etc/stowly-print/eigen/, und neu koppeln lässt es stehen (pi/README.md, „Eigenes Zertifikat").
 [https]
 host = "0.0.0.0"
 port = 8443

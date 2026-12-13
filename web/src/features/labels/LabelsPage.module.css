@@ -66,6 +66,17 @@
   transition: opacity var(--duration-fast) var(--ease-out);
 }
 
+/*
+ * Hochformat (gedreht, seit 0.8.0): Die Breite folgt der Höhe, damit ein schmales, langes Etikett die
+ * Vorschau nicht über den Bildschirm hinaus streckt.
+ */
+.portrait {
+  width: auto;
+  height: min(22rem, 60vh);
+  max-width: 100%;
+  margin-inline: auto;
+}
+
 /* Eine neuere Vorschau ist unterwegs. */
 .stale {
   opacity: 0.6;
@@ -108,15 +119,28 @@
 .qr {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2);
+  align-items: flex-end;
+  gap: var(--space-3) var(--space-5);
 }
 
-/* Felder: an und aus, darunter Größe, Zeilen und Pfeile. Am Handy brechen die Bedienelemente um. */
+/* Ein Bedienelement mit sichtbarer Beschriftung darüber, wie bei den Reglern („Lage“). */
+.control {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.controlLabel {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+/* Felder: an und aus, darunter Schrift, Zeilen und Pfeile. Am Handy brechen die Bedienelemente um. */
 .fields {
   display: grid;
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
+  overflow: hidden;
 }
 
 .field {
@@ -136,8 +160,25 @@
 .fieldControls {
   display: flex;
   flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2) var(--space-3);
+}
+
+.font {
+  flex: 1 1 14rem;
+  max-width: 24rem;
+}
+
+/* Der QR-Code als Zeile der Liste (bei „übereinander“): immer da, deshalb ohne Schalter. */
+.qrLine {
+  background: var(--color-surface-2);
+}
+
+.qrName {
+  display: inline-flex;
   align-items: center;
   gap: var(--space-2);
+  font-weight: var(--weight-medium);
 }
 
 .lines {

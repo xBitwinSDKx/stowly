@@ -1,0 +1,13 @@
+# Auftrag des Druckdienstes an den WLAN-Helfer (seit 0.8.0; installiert von pi/install.sh nach
+# /etc/systemd/system/). Der Dienst läuft ohne Rechte und legt nur eine Zeile in sein Laufzeit-Verzeichnis;
+# sobald sie da ist, startet systemd stowly-network-request.service, also pi/network.sh als root. Es braucht
+# weder sudo noch polkit, und die Härtung des Dienstes bleibt.
+
+[Unit]
+Description=Auftrag des Stowly-Druckdienstes: WLAN des Pi umschalten
+
+[Path]
+PathExists=/run/stowly-print/network-request
+
+[Install]
+WantedBy=multi-user.target

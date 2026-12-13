@@ -1,5 +1,5 @@
 """Etiketten gestalten: aus der Gestaltung des Haushalts die Vorlagen (docs/plan-0.5.md, 1;
-docs/etiketten.md, 3.1 bis 3.4).
+docs/plan-0.8.md, Teil 3; docs/etiketten.md, 3.1 bis 3.4).
 
 ``build_template(kind, paper, layout)`` erzeugt die Vorlage einer Etikettenart. Der Generator ist
 deterministisch (gleiche Gestaltung, gleiche Vorlage, gleicher ``hash``) und braucht die
@@ -9,30 +9,58 @@ Anordnung, alles in Millimetern der Zeichenfläche und in Leserichtung:
 
 * **Zeichenfläche** ist die druckbare Fläche des Papiers, auf 0,1 mm gerundet. Der Renderer bildet
   sie fast 1 : 1 ab; deshalb sind alle Größen echte Millimeter und auf jedem Papier dieselben.
-* **QR-Code:** ein Quadrat an der gewählten Seite, 0,5 mm vom Rand, senkrecht in der Mitte.
-* **Felder:** untereinander daneben, 1,5 mm vom QR-Code bis 0,5 mm vor den anderen Rand. Stehen
-  Packungs-ID und Einlagerdatum direkt nacheinander, teilen sie sich eine Zeile: das erste links, das
-  zweite rechtsbündig daneben.
+* **Gedreht** (``turned``, seit 0.8.0): um 90° gegenüber der Lage, die das Papier vorgibt. Breite und
+  Höhe tauschen, meist ergibt das ein Hochformat (29-mm-Rolle bei 50 mm Länge: 25,9 × 50 mm).
+* **QR-Code links oder rechts:** ein Quadrat an der gewählten Seite, 0,5 mm vom Rand, senkrecht in der
+  Mitte. Die Felder stehen untereinander daneben, 1,5 mm vom QR-Code bis 0,5 mm vor den anderen Rand.
+* **QR-Code übereinander** (``stacked``, seit 0.8.0): Der QR-Code steht waagerecht in der Mitte, in der
+  Spalte der Felder; die Felder nehmen die ganze Breite ein (je 0,5 mm vom Rand). Über ihm stehen die
+  ersten ``split`` Einträge von ``fields`` (``null`` wie 0, mehr als da sind wie alle), unter ihm die
+  übrigen, je mit 1,5 mm Abstand zum QR-Code. Steht nichts über ihm, steht er oben, 0,5 mm vom Rand;
+  steht nichts unter ihm, ebenso unten. Zwischen Zeilen steht er so mittig, wie sie es zulassen; ganz
+  ohne Zeilen in der Mitte.
+* **Packungs-ID und Einlagerdatum** direkt nacheinander teilen sich eine Zeile: das erste links, das
+  zweite rechtsbündig daneben. Übereinander nur auf derselben Seite des QR-Codes und nur, wenn das Datum
+  in seiner kleinsten Schrift neben die ID passt; sonst stehen sie untereinander.
 * **Senkrecht:** Die letzte Zeile steht unten (0,8 mm Rand) und bekommt, wenn Platz ist, mindestens
   6,8 mm Höhe (die einer Packungs-ID in mittlerer Größe). Die Trennlinie steht mit je 0,6 mm Abstand
   darüber. Die übrigen Zeilen folgen ab 1,5 mm vom oberen Rand mit 0,2 mm Abstand; was an Höhe übrig
   bleibt, verteilt sich gleich über und unter ihnen. Eine einzelne Zeile steht in der Mitte.
+  Übereinander gilt das je Band, über und unter dem QR-Code: Die unterste Textzeile ist die letzte
+  Zeile ihres Bands (ganz unten bzw. direkt über dem QR-Code), aber nur, wenn in ihrem Band eine
+  Textzeile über ihr steht. Nur dann gibt es die Trennlinie, und so steht sie nie direkt am QR-Code.
+  Die Zeilen des anderen Bands stehen in seiner Mitte.
 * **Wird es eng,** werden alle Zeilen gleichmäßig niedriger, höchstens bis auf eine Zeile in
   ``min_size``. Der Renderer verkleinert dann die Schrift bis ``min_size`` und kürzt zuletzt mit „…",
   wie bei den mitgelieferten Vorlagen. Reicht auch das nicht, gibt es einen Satz statt einer Vorlage
-  (``LabelDesignError``).
+  (``LabelDesignError``), der sagt, was hilft (siehe „Sätze").
+* **Schrift in mm** (``size_mm``, seit 0.8.0) gilt statt der Stufe. Die Untergrenze leitet der Generator
+  aus den Stufen des Felds ab (``font_of``): zwischen zwei Stufen linear, unter der kleinsten und über
+  der größten im Verhältnis dieser Stufe; auf 0,1 mm gerundet, nie unter 2,0 mm und nie über der Schrift.
+  Die mm einer Stufe ergeben so genau ihre Untergrenze.
+* **QR-Code in Punkten je Modul** (``module_px``, seit 0.8.0) gilt statt der Stufe: Das Feld des
+  QR-Codes ist (Module + 2 × 3 Module Ruhezone) × ``module_px`` Punkte groß und in Millimetern der
+  Zeichenfläche so bemessen, dass der Renderer genau ``module_px`` Punkte je Modul zeichnet.
 
 Format 1 bleibt für die 62-mm-Endlosrolle ohne Drehung (bis 62 mm Länge): Das druckt auch ein
-Druckdienst 0.4.0. Jedes andere Papier und jede Drehung ergibt Format 2 mit ``media.id`` und
-``rotate`` (docs/etiketten.md, 3.4).
+Druckdienst 0.4.0. Jedes andere Papier und jede Drehung, die das Papier vorgibt, ergibt Format 2 mit
+``media.id`` und ``rotate``; gedrehte Etiketten ergeben Format 3, das ``rotate`` frei wählt, auch auf der
+62-mm-Rolle (docs/etiketten.md, 3.4).
 
 Die Vorgabe (``DEFAULT_DESIGN``) beschreibt die mitgelieferten Vorlagen. Für sie gilt die
 mitgelieferte Vorlage selbst (``template_for``), mit ihrem ``hash``: Wer die Vorgabe speichert, ändert
-nichts. ``build_template`` mit der Vorgabe ergibt eine Vorlage, die genauso aussieht (Test).
+nichts. ``build_template`` mit der Vorgabe ergibt eine Vorlage, die genauso aussieht (Test). Ohne die
+Angaben seit 0.8.0 entsteht jede Vorlage Byte für Byte wie mit 0.7.1 (``test_label_golden.py``).
 
 Geprüft wird jede Vorlage, bevor sie gilt (``check``): gerendert mit Grenzdaten, also langem Namen und
 allen Feldern voll. Eine Packungs-ID oder ein Datum, das nur gekürzt passt, ist ein Fehler; verkleinerte
 oder gekürzte Namen sind Hinweise für die Vorschau (``preview``).
+
+Sätze: Passt eine Gestaltung nicht, sagt der Satz, was hilft, und nennt seit 0.8.0 nur, was an dieser
+Stelle wirklich hilft. Ein Feld weglassen und kleiner wählen nennt er immer, ein größeres Papier zuletzt.
+Alles andere (länger, drehen, die andere Anordnung des QR-Codes, das kurze Datum, ein kleinerer QR-Code;
+zwei Änderungen zusammen nur, wenn keine allein hilft) rechnet der Generator durch und prüft es wie
+``check``; ist der QR-Code selbst zu groß, genügt, dass er dort Platz hat.
 """
 
 import base64
@@ -43,6 +71,11 @@ from typing import Any
 
 from stowly.contract import ids
 from stowly.contract.api import (
+    LABEL_FONT_MM_MIN,
+    LABEL_LENGTH_MAX_MM,
+    LABEL_QR_MODULE_PX_MIN,
+    LABEL_QR_MODULES,
+    LABEL_QR_QUIET_MODULES,
     ZONE_LABEL_FIELDS,
     LabelDateStyle,
     LabelDesign,
@@ -63,8 +96,8 @@ PX_PER_MM = catalog.DPI / catalog.MM_PER_INCH
 
 # --- Maße der Anordnung (mm) ---------------------------------------------------------------------
 
-SIDE_MM = 0.5  # links und rechts zum Rand der Zeichenfläche
-QR_GAP_MM = 1.5  # zwischen dem Feld des QR-Codes und den Feldern
+SIDE_MM = 0.5  # links und rechts zum Rand der Zeichenfläche; übereinander auch der QR-Code oben und unten
+QR_GAP_MM = 1.5  # zwischen dem Feld des QR-Codes und den Feldern, daneben wie übereinander
 TOP_MM = 1.5  # über der ersten Zeile
 BOTTOM_MM = 0.8  # unter der letzten Zeile
 ROW_GAP_MM = 0.2  # zwischen zwei Zeilen
@@ -83,6 +116,11 @@ MIN_LINE_EM = 1.2
 MIN_FIXED_EM = 0.9
 # Breite der Packungs-ID: fünf Zeichen der Festbreitenschrift (je 0,602 Geviert) und etwas Luft.
 ID_WIDTH_EM = 3.07
+# Breite des Einlagerdatums in DejaVu Sans (Ziffern 0,636 Geviert, Punkt 0,318): 13.11.2026 bzw. 13.11.26.
+# Seit 0.8.0 für übereinander: Neben der ID braucht es so viel Platz in seiner kleinsten Schrift und etwas
+# Luft, sonst stehen beide untereinander. Die schmale Spalte im Hochformat hat ihn oft nicht.
+DATE_WIDTH_EM = {LabelDateStyle.LONG: 5.73, LabelDateStyle.SHORT: 4.46}
+PAIR_SPARE_MM = 0.3
 
 # --- Größen: feste Millimeter, auf jedem Papier dieselben ----------------------------------------
 
@@ -111,9 +149,10 @@ QR_SIZES: dict[LabelKind, dict[LabelSize, QrSize]] = {
         LabelSize.LARGE: QrSize(27.0, 4),
     },
 }
-# Module des QR-Codes ohne Ruhezone (docs/etiketten.md, 2): Packung Version 1, Zone Version 3.
-QR_MODULES = {LabelKind.PACKAGE: 21, LabelKind.ZONE: 29}
-QR_MIN_MODULE_PX = 6
+# Module des QR-Codes ohne Ruhezone, wie im Vertrag (LABEL_QR_MODULES; docs/etiketten.md, 2): Packung
+# Version 1, Zone Version 3.
+QR_MODULES: dict[LabelKind, int] = {kind: LABEL_QR_MODULES[kind.value] for kind in LabelKind}
+QR_MIN_MODULE_PX = LABEL_QR_MODULE_PX_MIN
 
 
 @dataclass(frozen=True)
@@ -333,6 +372,11 @@ NO_QR_FITS = (
     "Auf dieses Papier passt kein QR-Code, der sich sicher scannen lässt: ein breiteres Papier nehmen."
 )
 QR_TOO_SMALL = "Der QR-Code wäre zu klein, um sicher gescannt zu werden: größer wählen."
+# Seit 0.8.0: Das Rechenbudget des Renderers reicht nicht. Mit den Grenzen des Vertrags kommt das nicht vor
+# (test_labels_layout.py); der Satz ist die Rückfallebene.
+TOO_ELABORATE = (
+    "Das Etikett ist zu aufwendig zu setzen: eine kleinere Schrift wählen oder ein Feld weglassen."
+)
 
 
 @dataclass(frozen=True)
@@ -362,6 +406,7 @@ class Area:
     height_px: int
     width_mm: float  # design.width_mm
     height_mm: float  # design.height_mm
+    turned: bool = False  # seit 0.8.0: um 90° gegenüber der Lage, die das Papier vorgibt
 
     @property
     def scale(self) -> float:
@@ -370,14 +415,19 @@ class Area:
 
     @property
     def format(self) -> int:
-        """Format 1 nur für die 62-mm-Endlosrolle ohne Drehung, sonst Format 2."""
+        """Format 3 für gedrehte Etiketten (seit 0.8.0); sonst Format 1 nur für die 62-mm-Endlosrolle ohne
+        Drehung und Format 2 für alles andere."""
+        if self.turned:
+            return 3
         return 1 if self.paper.id == DEFAULT_PAPER_ID and self.rotate == 0 else 2
 
 
-def area_of(spec: catalog.PaperSpec, length_mm: float | None) -> Area:
+def area_of(spec: catalog.PaperSpec, length_mm: float | None, turned: bool = False) -> Area:
     """Die Fläche eines Papiers: quer zur Laufrichtung ``printable_width_px``, längs bei gestanzten
     ``printable_length_px``, bei Endlosrollen die gewählte Länge. Liegt das Etikett längs zur Rolle
-    (``media.rotated``), ist die Leserichtung gedreht."""
+    (``media.rotated``), ist die Leserichtung gedreht. ``turned`` (seit 0.8.0) dreht sie gegenüber dieser
+    Lage um 90°: ``rotate`` ist dann 0, wo das Papier 90 verlangt, und umgekehrt; Breite und Höhe tauschen,
+    so wie der Renderer die Fläche für dieses ``rotate`` rechnet (Format 3)."""
     across = spec.printable_width_px
     if spec.kind == catalog.DIE_CUT:
         along = int(spec.printable_length_px or 0)
@@ -386,6 +436,8 @@ def area_of(spec: catalog.PaperSpec, length_mm: float | None) -> Area:
         length = float(length_mm or 0.0)
         along = catalog.mm_to_px(length)
     rotate = 90 if catalog.rotated(spec, length) else 0
+    if turned:
+        rotate = 90 - rotate
     width_px, height_px = (along, across) if rotate else (across, along)
     return Area(
         paper=spec,
@@ -395,7 +447,62 @@ def area_of(spec: catalog.PaperSpec, length_mm: float | None) -> Area:
         height_px=height_px,
         width_mm=round(width_px / PX_PER_MM, 1),
         height_mm=round(height_px / PX_PER_MM, 1),
+        turned=turned,
     )
+
+
+# --- Der QR-Code -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Qr:
+    """Das Feld des QR-Codes einer Gestaltung: Kante samt Ruhezone in mm der Zeichenfläche, Ruhezone in
+    Modulen, und die Stelle der Gestaltung, die seine Größe bestimmt."""
+
+    size_mm: float
+    quiet: int
+    loc: tuple[str, ...]
+
+
+def qr_field_px(kind: LabelKind | str, module_px: int) -> int:
+    """Kante des QR-Felds in Punkten bei ``module_px`` Punkten je Modul, samt Ruhezone
+    (``LABEL_QR_QUIET_MODULES`` je Seite)."""
+    return (QR_MODULES[LabelKind(kind)] + 2 * LABEL_QR_QUIET_MODULES) * module_px
+
+
+def qr_field_mm(kind: LabelKind | str, module_px: int, area: Area) -> float:
+    """Kante des QR-Felds in mm der Zeichenfläche, auf 0,01 mm aufgerundet: genau so groß, dass der Renderer
+    ``module_px`` Punkte je Modul zeichnet. Die Zeichenfläche ist auf 0,1 mm gerundet, ihr Maßstab daher nicht
+    genau 300 dpi; gerechnet wird mit dem des Renderers (``Area.scale``)."""
+    kind = LabelKind(kind)
+    modules = QR_MODULES[kind] + 2 * LABEL_QR_QUIET_MODULES
+    size = math.ceil(qr_field_px(kind, module_px) / area.scale * 100 - 1e-6) / 100
+    # Wie der Renderer: ganze Punkte je Modul, abgerundet. Rundet die Gleitkommarechnung knapp darunter,
+    # hilft der nächste Hundertstel-Millimeter.
+    while math.floor(size * area.scale / modules + 1e-6) < module_px:
+        size = round(size + 0.01, 2)
+    return size
+
+
+def _qr_of(kind: LabelKind, qr: LabelQr, area: Area) -> _Qr:
+    if qr.module_px is None:
+        stage = QR_SIZES[kind][qr.size]
+        return _Qr(stage.size_mm, stage.quiet, ("qr", "size"))
+    return _Qr(qr_field_mm(kind, qr.module_px, area), LABEL_QR_QUIET_MODULES, ("qr", "module_px"))
+
+
+def _smallest_qr(kind: LabelKind, qr: LabelQr, area: Area) -> float:
+    """Das kleinste QR-Feld, das die Gestaltung wählen kann: die kleinste Stufe bzw. 6 Punkte je Modul."""
+    if qr.module_px is None:
+        return QR_SIZES[kind][LabelSize.SMALL].size_mm
+    return qr_field_mm(kind, QR_MIN_MODULE_PX, area)
+
+
+def _qr_fits(size_mm: float, area: Area, stacked: bool) -> bool:
+    """Passt das Feld des QR-Codes? Daneben steht er senkrecht in der Mitte und 0,5 mm vom Rand der Seite,
+    übereinander waagerecht in der Mitte und oben oder unten 0,5 mm vom Rand."""
+    centered, anchored = (area.width_mm, area.height_mm) if stacked else (area.height_mm, area.width_mm)
+    return size_mm <= centered + 1e-9 and size_mm + 2 * SIDE_MM <= anchored + 1e-9
 
 
 # --- Prüfen der Gestaltung -----------------------------------------------------------------------
@@ -441,19 +548,6 @@ def _printable(text: str) -> bool:
     return True
 
 
-def _tight(area: Area) -> str:
-    """Wie man zu mehr Höhe kommt: Endlosrollen ohne Drehung werden länger, sonst hilft nur Weglassen."""
-    if area.paper.kind == catalog.ENDLESS and area.rotate == 0:
-        return "Für so viele Felder ist das Etikett zu kurz: ein Feld weglassen, kleiner wählen oder länger machen."
-    return "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen oder kleiner wählen."
-
-
-def _qr_too_large(area: Area) -> str:
-    if area.paper.kind == catalog.ENDLESS and area.rotate == 0:
-        return "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder das Etikett länger machen."
-    return "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder ein größeres Papier nehmen."
-
-
 # --- Zeilen ----------------------------------------------------------------------------------------
 
 
@@ -472,6 +566,29 @@ def _floor2(value: float) -> float:
 def _mm(value: float) -> float:
     """Ein Maß für die Vorlage: auf 0,01 mm gerundet, ohne Rauschen aus der Gleitkommarechnung."""
     return round(value + 0.0, 2) + 0.0
+
+
+def font_of(style: Style, entry: LabelField) -> FontSize:
+    """Schrift und Untergrenze eines Felds: die Stufe, oder (seit 0.8.0) ``size_mm`` mit einer Untergrenze aus
+    den Stufen. Zwischen zwei Stufen linear, unter der kleinsten und über der größten im Verhältnis dieser
+    Stufe; auf 0,1 mm gerundet, nie unter ``LABEL_FONT_MM_MIN`` und nie über der Schrift. So ergeben die mm
+    einer Stufe genau ihre Untergrenze, und eine große Schrift wird höchstens etwa im Verhältnis der großen
+    Stufe kleiner, bevor der Renderer kürzt (Name einer Packung in 12 mm: bis 6,9 mm)."""
+    if entry.size_mm is None:
+        return style.sizes[entry.size]
+    size = _mm(entry.size_mm)
+    small, medium, large = (
+        style.sizes[stage] for stage in (LabelSize.SMALL, LabelSize.MEDIUM, LabelSize.LARGE)
+    )
+    if size <= small.size:
+        floor = size * small.min_size / small.size
+    elif size >= large.size:
+        floor = size * large.min_size / large.size
+    else:
+        lower, upper = (small, medium) if size <= medium.size else (medium, large)
+        share = (size - lower.size) / (upper.size - lower.size)
+        floor = lower.min_size + (upper.min_size - lower.min_size) * share
+    return FontSize(size, min(size, max(LABEL_FONT_MM_MIN, _round1(floor))))
 
 
 @dataclass(frozen=True)
@@ -540,23 +657,36 @@ def _part(kind: LabelKind, layout: LabelLayout, index: int, entry: LabelField) -
     else:
         value, when = f"{{{entry.field.value}}}", entry.field.value
     lines = (entry.lines or 1) if entry.field == LabelFieldName.TITLE else 1
-    return _Part(entry.field, index, style, style.sizes[entry.size], lines, value, when)
+    return _Part(entry.field, index, style, font_of(style, entry), lines, value, when)
 
 
-def _rows(kind: LabelKind, layout: LabelLayout) -> list[_Row]:
-    """Die Zeilen von oben nach unten. Packungs-ID und Einlagerdatum direkt nacheinander teilen sich eine."""
-    parts = [
-        part
-        for index, entry in enumerate(layout.fields)
-        if (part := _part(kind, layout, index, entry)) is not None
-    ]
+def _id_width(ident: _Part, width: float) -> float:
+    """Breite der Packungs-ID in einer geteilten Zeile: ihre fünf Zeichen, höchstens die ganze Zeile."""
+    return min(width, _round1(ident.font.size * ID_WIDTH_EM))
+
+
+def _pair_fits(first: _Part, second: _Part, width: float, date: LabelDateStyle) -> bool:
+    """Passt das Einlagerdatum in seiner kleinsten Schrift neben die Packungs-ID?"""
+    ident, stored = (first, second) if first.field == LabelFieldName.ID else (second, first)
+    return width - _id_width(ident, width) >= DATE_WIDTH_EM[date] * stored.font.min_size + PAIR_SPARE_MM
+
+
+def _pair(
+    parts: list[_Part], width: float | None = None, date: LabelDateStyle = LabelDateStyle.LONG
+) -> list[_Row]:
+    """Die Zeilen von oben nach unten. Packungs-ID und Einlagerdatum direkt nacheinander teilen sich eine;
+    mit ``width`` (übereinander) nur, wenn beide nebeneinander passen."""
     rows: list[_Row] = []
     pair = {LabelFieldName.ID, LabelFieldName.STORED}
     position = 0
     while position < len(parts):
         current = parts[position]
         following = parts[position + 1] if position + 1 < len(parts) else None
-        if following is not None and {current.field, following.field} == pair:
+        if (
+            following is not None
+            and {current.field, following.field} == pair
+            and (width is None or _pair_fits(current, following, width, date))
+        ):
             rows.append(_Row((current, following)))
             position += 2
         else:
@@ -565,14 +695,68 @@ def _rows(kind: LabelKind, layout: LabelLayout) -> list[_Row]:
     return rows
 
 
-def _fit(rows: list[_Row], available: float, area: Area) -> list[float]:
+def _split(layout: LabelLayout) -> int:
+    """Übereinander: so viele Einträge von ``fields`` stehen über dem QR-Code (``null`` wie 0, begrenzt auf
+    die Zahl der Felder). Ein leerer eigener Text zählt mit, ergibt aber keine Zeile."""
+    return min(layout.qr.split or 0, len(layout.fields))
+
+
+def _rows(kind: LabelKind, layout: LabelLayout, area: Area) -> tuple[list[_Row], list[_Row]]:
+    """Die Zeilen über und unter dem QR-Code; daneben stehen alle „unter" ihm. Übereinander teilen sich
+    Packungs-ID und Einlagerdatum eine Zeile nur auf derselben Seite des QR-Codes."""
+    parts = [
+        part
+        for index, entry in enumerate(layout.fields)
+        if (part := _part(kind, layout, index, entry)) is not None
+    ]
+    if layout.qr.side != LabelQrSide.STACKED:
+        return [], _pair(parts)
+    split = _split(layout)
+    width = area.width_mm - 2 * SIDE_MM
+    above = [part for part in parts if part.index < split]
+    below = [part for part in parts if part.index >= split]
+    return _pair(above, width, layout.date), _pair(below, width, layout.date)
+
+
+# --- Senkrecht -------------------------------------------------------------------------------------
+
+
+class _Misfit(Exception):
+    """Die Gestaltung passt so nicht aufs Papier. Den Satz, was hilft, sagt ``build_template``."""
+
+    def __init__(self, loc: tuple[str | int, ...] = ("fields",)) -> None:
+        super().__init__(loc)
+        self.loc = loc
+
+
+class _NoQr(_Misfit):
+    """Nicht einmal der kleinste QR-Code hat Platz."""
+
+
+class _QrTooLarge(_Misfit):
+    """Der gewählte QR-Code hat keinen Platz."""
+
+
+class _NoRoom(_Misfit):
+    """Neben dem QR-Code bleibt keine Spalte für die Felder."""
+
+
+class _Tight(_Misfit):
+    """Auch in ihrer Mindesthöhe passen die Zeilen nicht."""
+
+
+class _NoPair(_Misfit):
+    """Neben der Packungs-ID bleibt in ihrer Zeile kein Platz für das Einlagerdatum (daneben)."""
+
+
+def _fit(rows: list[_Row], available: float) -> list[float]:
     """Die Höhen der Zeilen: wie gewünscht, oder alle gleichmäßig niedriger bis zur Mindesthöhe."""
     natural = sum(row.natural for row in rows)
     if natural <= available + 1e-9:
         return [row.natural for row in rows]
     minimum = sum(row.minimum for row in rows)
     if minimum > available + 1e-9:
-        raise LabelDesignError(_tight(area), ("fields",))
+        raise _Tight
     share = (available - minimum) / (natural - minimum)
     return [_floor2(row.minimum + (row.natural - row.minimum) * share) for row in rows]
 
@@ -586,17 +770,17 @@ class _Placed:
 
 
 def _vertical(rows: list[_Row], area: Area, divider: bool) -> tuple[list[_Placed], float | None]:
-    """Senkrechte Lage der Zeilen und der Trennlinie (``None`` = keine)."""
+    """Daneben: senkrechte Lage der Zeilen und der Trennlinie (``None`` = keine)."""
     height = area.height_mm
     if not rows:
         return [], None
     if len(rows) == 1:
         available = height - TOP_MM - BOTTOM_MM
-        (single,) = _fit(rows, available, area)
+        (single,) = _fit(rows, available)
         return [_Placed(rows[0], TOP_MM + (available - single) / 2, single, False)], None
     above_footer = 2 * DIVIDER_GAP_MM if divider else ROW_GAP_MM
     available = height - TOP_MM - BOTTOM_MM - ROW_GAP_MM * (len(rows) - 2) - above_footer
-    heights = _fit(rows, available, area)
+    heights = _fit(rows, available)
     slack = max(0.0, available - sum(heights))
     grow = min(slack, max(0.0, FOOTER_MIN_MM - heights[-1]))
     heights[-1] += grow
@@ -609,6 +793,86 @@ def _vertical(rows: list[_Row], area: Area, divider: bool) -> tuple[list[_Placed
         y += row_height + ROW_GAP_MM
     placed.append(_Placed(rows[-1], footer_y, heights[-1], True))
     return placed, (footer_y - DIVIDER_GAP_MM if divider else None)
+
+
+def _gaps(count: int, lined: bool) -> float:
+    """Die Abstände zwischen ``count`` Zeilen eines Bands; mit Trennlinie über der letzten."""
+    if count < 2:
+        return 0.0
+    return ROW_GAP_MM * (count - 2) + (2 * DIVIDER_GAP_MM if lined else ROW_GAP_MM)
+
+
+def _band(
+    rows: list[_Row], heights: list[float], top: float, bottom: float, *, footer: bool, lined: bool
+) -> tuple[list[_Placed], float | None]:
+    """Die Zeilen eines Bands zwischen ``top`` und ``bottom``. Mit ``footer`` steht die letzte unten und die
+    übrigen in der Mitte darüber, wie daneben; sonst alle zusammen in der Mitte."""
+    placed: list[_Placed] = []
+    if footer:
+        footer_y = bottom - heights[-1]
+        block = sum(heights[:-1]) + ROW_GAP_MM * (len(rows) - 2)
+        above_footer = 2 * DIVIDER_GAP_MM if lined else ROW_GAP_MM
+        y = top + (footer_y - above_footer - top - block) / 2
+        for row, row_height in zip(rows[:-1], heights[:-1], strict=True):
+            placed.append(_Placed(row, y, row_height, False))
+            y += row_height + ROW_GAP_MM
+        placed.append(_Placed(rows[-1], footer_y, heights[-1], True))
+        return placed, (footer_y - DIVIDER_GAP_MM if lined else None)
+    y = top + (bottom - top - sum(heights) - ROW_GAP_MM * (len(rows) - 1)) / 2
+    for row, row_height in zip(rows, heights, strict=True):
+        placed.append(_Placed(row, y, row_height, False))
+        y += row_height + ROW_GAP_MM
+    return placed, None
+
+
+def _stacked(
+    above: list[_Row], below: list[_Row], qr_mm: float, area: Area, divider: bool
+) -> tuple[list[_Placed], float, float | None]:
+    """Übereinander: senkrechte Lage der Zeilen, des QR-Codes (``y``) und der Trennlinie (``None`` = keine).
+
+    Die unterste Textzeile steht in ihrem Band unten und wächst wie daneben auf ``FOOTER_MIN_MM``, wenn in
+    ihrem Band eine Textzeile über ihr steht; nur dann gibt es die Trennlinie. Wird es eng, werden die Zeilen
+    beider Bänder gemeinsam niedriger."""
+    height = area.height_mm
+    if not above and not below:
+        return [], (height - qr_mm) / 2, None
+    footer = len(below if below else above) >= 2
+    lined = footer and divider
+    inner_above = _gaps(len(above), lined and not below)
+    inner_below = _gaps(len(below), lined)
+    top = TOP_MM if above else SIDE_MM
+    bottom = BOTTOM_MM if below else SIDE_MM
+    gaps = QR_GAP_MM * ((1 if above else 0) + (1 if below else 0))
+    available = height - top - bottom - qr_mm - gaps - inner_above - inner_below
+    heights = _fit(above + below, available)
+    upper, lower = heights[: len(above)], heights[len(above) :]
+    slack = max(0.0, available - sum(heights))
+    if footer:
+        last = lower if below else upper
+        grow = min(slack, max(0.0, FOOTER_MIN_MM - last[-1]))
+        last[-1] += grow
+        slack -= grow
+    if not above:
+        qr_y = SIDE_MM
+    elif not below:
+        qr_y = height - SIDE_MM - qr_mm
+    else:
+        # So mittig wie möglich, ohne die Zeilen eines Bands enger zu stellen, als sie ohnehin stehen.
+        lowest = TOP_MM + sum(upper) + inner_above + QR_GAP_MM
+        qr_y = min(max((height - qr_mm) / 2, lowest), lowest + slack)
+    placed: list[_Placed] = []
+    line_y: float | None = None
+    if above:
+        placed, line_y = _band(
+            above, upper, TOP_MM, qr_y - QR_GAP_MM, footer=footer and not below, lined=lined and not below
+        )
+    if below:
+        band, band_line = _band(
+            below, lower, qr_y + qr_mm + QR_GAP_MM, height - BOTTOM_MM, footer=footer, lined=lined
+        )
+        placed.extend(band)
+        line_y = band_line if band_line is not None else line_y
+    return placed, qr_y, line_y
 
 
 # --- Die Vorlage ---------------------------------------------------------------------------------
@@ -639,7 +903,7 @@ def _text_element(
     return element
 
 
-def _row_elements(placed: _Placed, left: float, right: float, layout: LabelLayout) -> list[dict[str, Any]]:
+def _row_elements(placed: _Placed, left: float, right: float) -> list[dict[str, Any]]:
     width = right - left
     parts = placed.row.parts
     if len(parts) == 1:
@@ -650,9 +914,9 @@ def _row_elements(placed: _Placed, left: float, right: float, layout: LabelLayou
     # Packungs-ID und Einlagerdatum: die ID so breit wie ihre fünf Zeichen, das Datum im Rest.
     first, second = parts
     ident = first if first.field == LabelFieldName.ID else second
-    id_width = min(width, _round1(ident.font.size * ID_WIDTH_EM))
+    id_width = _id_width(ident, width)
     if width - id_width < 1.0:
-        raise LabelDesignError(_fixed_problem(LabelFieldName.ID, layout), ("fields", second.index))
+        raise _NoPair(("fields", second.index))
     first_width = id_width if first is ident else width - id_width
     return [
         _text_element(first, left, placed.y, first_width, placed.height, align="left", valign="middle"),
@@ -680,79 +944,302 @@ def _media(area: Area) -> dict[str, Any]:
     }
 
 
-def build_template(kind: LabelKind | str, paper: str, layout: LabelLayout) -> dict[str, Any]:
-    """Die Vorlage einer Etikettenart aus Papier und Gestaltung (docs/etiketten.md, 3.4).
+def _qr_element(qr: _Qr, x: float, y: float) -> dict[str, Any]:
+    return {
+        "type": "qr",
+        "x": _mm(x),
+        "y": _mm(y),
+        "size": _mm(qr.size_mm),
+        "value": "{qr}",
+        "ec": "Q",
+        "quiet": qr.quiet,
+        "min_module_px": QR_MIN_MODULE_PX,
+    }
 
-    Deterministisch und ohne Rendern. ``LabelDesignError`` mit einem Satz, wenn die Gestaltung nicht
-    zum Papier passt: unbekanntes Papier, Länge bei gestanzten bzw. fehlend bei Endlosrollen, ein Feld,
-    das es auf Zonen-Etiketten nicht gibt, ein doppeltes Feld, Zeilen außerhalb des Namens, ein zu
-    großer QR-Code, zu wenig Platz daneben oder zu viele Felder für die Höhe.
-    """
-    kind = LabelKind(kind)
-    spec = paper_of(paper)
-    _check_layout(kind, spec, layout)
-    area = area_of(spec, layout.length_mm)
 
-    qr = QR_SIZES[kind][layout.qr.size]
-    smallest = QR_SIZES[kind][LabelSize.SMALL]
-    if smallest.size_mm > area.height_mm + 1e-9 or smallest.size_mm + 2 * SIDE_MM > area.width_mm + 1e-9:
-        raise LabelDesignError(NO_QR_FITS, ("paper",))
-    if qr.size_mm > area.height_mm + 1e-9 or qr.size_mm + 2 * SIDE_MM > area.width_mm + 1e-9:
-        raise LabelDesignError(_qr_too_large(area), ("qr", "size"))
-    modules = QR_MODULES[kind] + 2 * qr.quiet
-    if math.floor(qr.size_mm * area.scale / modules + 1e-6) < QR_MIN_MODULE_PX:
-        raise LabelDesignError(QR_TOO_SMALL, ("qr", "size"))
-    if layout.qr.side == LabelQrSide.LEFT:
-        qr_x = SIDE_MM
-        left, right = SIDE_MM + qr.size_mm + QR_GAP_MM, area.width_mm - SIDE_MM
+def _line(left: float, right: float, y: float) -> dict[str, Any]:
+    return {
+        "type": "line",
+        "x1": _mm(left),
+        "y1": _mm(y),
+        "x2": _mm(right),
+        "y2": _mm(y),
+        "width": DIVIDER_WIDTH_MM,
+    }
+
+
+def _generate(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> dict[str, Any]:
+    """Die Vorlage ohne Sätze: ``_Misfit``, wenn sie so nicht aufs Papier passt (was hilft, sagt
+    ``build_template``), ``LabelDesignError`` für das, was keine andere Lage ändert."""
+    area = area_of(spec, layout.length_mm, layout.turned)
+    stacked = layout.qr.side == LabelQrSide.STACKED
+    qr = _qr_of(kind, layout.qr, area)
+    if not _qr_fits(_smallest_qr(kind, layout.qr, area), area, stacked):
+        raise _NoQr(qr.loc)
+    if not _qr_fits(qr.size_mm, area, stacked):
+        raise _QrTooLarge(qr.loc)
+    if layout.qr.module_px is None:
+        modules = QR_MODULES[kind] + 2 * qr.quiet
+        if math.floor(qr.size_mm * area.scale / modules + 1e-6) < QR_MIN_MODULE_PX:
+            raise LabelDesignError(QR_TOO_SMALL, ("qr", "size"))
+
+    above, below = _rows(kind, layout, area)
+    if stacked:
+        left, right = SIDE_MM, area.width_mm - SIDE_MM
+        placed, qr_y, line_y = _stacked(above, below, qr.size_mm, area, layout.divider)
+        elements = [_qr_element(qr, (area.width_mm - qr.size_mm) / 2, qr_y)]
     else:
-        qr_x = area.width_mm - SIDE_MM - qr.size_mm
-        left, right = SIDE_MM, area.width_mm - SIDE_MM - qr.size_mm - QR_GAP_MM
-    elements: list[dict[str, Any]] = [
-        {
-            "type": "qr",
-            "x": _mm(qr_x),
-            "y": _mm((area.height_mm - qr.size_mm) / 2),
-            "size": qr.size_mm,
-            "value": "{qr}",
-            "ec": "Q",
-            "quiet": qr.quiet,
-            "min_module_px": QR_MIN_MODULE_PX,
-        }
-    ]
-
-    rows = _rows(kind, layout)
-    if rows and right - left < COLUMN_MIN_MM - 1e-9:
-        raise LabelDesignError(
-            "Neben dem QR-Code bleibt zu wenig Platz für die Felder: QR-Code kleiner wählen, alle Felder "
-            "ausschalten oder ein größeres Etikett nehmen.",
-            ("qr", "size"),
-        )
-    placed, line_y = _vertical(rows, area, layout.divider)
+        if layout.qr.side == LabelQrSide.LEFT:
+            qr_x = SIDE_MM
+            left, right = SIDE_MM + qr.size_mm + QR_GAP_MM, area.width_mm - SIDE_MM
+        else:
+            qr_x = area.width_mm - SIDE_MM - qr.size_mm
+            left, right = SIDE_MM, area.width_mm - SIDE_MM - qr.size_mm - QR_GAP_MM
+        elements = [_qr_element(qr, qr_x, (area.height_mm - qr.size_mm) / 2)]
+        if below and right - left < COLUMN_MIN_MM - 1e-9:
+            raise _NoRoom(qr.loc)
+        placed, line_y = _vertical(below, area, layout.divider)
     for entry in placed:
         if entry.footer and line_y is not None:
-            elements.append(
-                {
-                    "type": "line",
-                    "x1": _mm(left),
-                    "y1": _mm(line_y),
-                    "x2": _mm(right),
-                    "y2": _mm(line_y),
-                    "width": DIVIDER_WIDTH_MM,
-                }
-            )
-        elements.extend(_row_elements(entry, left, right, layout))
+            elements.append(_line(left, right, line_y))
+        elements.extend(_row_elements(entry, left, right))
 
     template: dict[str, Any] = {"schema": area.format, "name": kind.value, "media": _media(area)}
-    if area.format == 2:
+    if area.format != 1:
         template["rotate"] = area.rotate
     template["design"] = {"width_mm": area.width_mm, "height_mm": area.height_mm}
     template["elements"] = elements
     return template
 
 
+def build_template(kind: LabelKind | str, paper: str, layout: LabelLayout) -> dict[str, Any]:
+    """Die Vorlage einer Etikettenart aus Papier und Gestaltung (docs/etiketten.md, 3.4).
+
+    Deterministisch; gerendert wird nur, um einem Satz zu sagen, was hilft. ``LabelDesignError`` mit einem
+    Satz, wenn die Gestaltung nicht zum Papier passt: unbekanntes Papier, Länge bei gestanzten bzw. fehlend
+    bei Endlosrollen, ein Feld, das es auf Zonen-Etiketten nicht gibt, ein doppeltes Feld, Zeilen außerhalb
+    des Namens, ein zu großer QR-Code, zu wenig Platz daneben oder zu viele Felder für die Höhe.
+    """
+    kind = LabelKind(kind)
+    spec = paper_of(paper)
+    _check_layout(kind, spec, layout)
+    try:
+        return _generate(kind, spec, layout)
+    except _Misfit as misfit:
+        message, loc = _explain(misfit, kind, spec, layout)
+        raise LabelDesignError(message, loc) from None
+
+
+# --- Sätze: was hilft ------------------------------------------------------------------------------
+
+
+_LONGER = "das Etikett länger machen"
+
+
+def _join(advice: list[str]) -> str:
+    return advice[0] if len(advice) == 1 else f"{', '.join(advice[:-1])} oder {advice[-1]}"
+
+
+def _turn_word(layout: LabelLayout) -> str:
+    return "nicht drehen" if layout.turned else "drehen"
+
+
+def _mode_word(layout: LabelLayout) -> str:
+    """Die andere Anordnung des QR-Codes."""
+    return "neben die Felder stellen" if layout.qr.side == LabelQrSide.STACKED else "übereinander stellen"
+
+
+def _toggled(layout: LabelLayout) -> LabelLayout:
+    return layout.model_copy(update={"turned": not layout.turned})
+
+
+def _rearranged(layout: LabelLayout) -> LabelLayout:
+    """Die andere Anordnung: übereinander mit dem QR-Code oben, sonst links daneben."""
+    side = LabelQrSide.LEFT if layout.qr.side == LabelQrSide.STACKED else LabelQrSide.STACKED
+    return layout.model_copy(update={"qr": layout.qr.model_copy(update={"side": side, "split": None})})
+
+
+def _smaller(layout: LabelLayout) -> LabelLayout | None:
+    """Dieselbe Gestaltung mit dem kleinsten QR-Code; ``None``, wenn er schon der kleinste ist."""
+    qr = layout.qr
+    if qr.module_px is not None:
+        update: dict[str, Any] = {"module_px": QR_MIN_MODULE_PX}
+        smallest = qr.module_px <= QR_MIN_MODULE_PX
+    else:
+        update = {"size": LabelSize.SMALL}
+        smallest = qr.size == LabelSize.SMALL
+    return None if smallest else layout.model_copy(update={"qr": qr.model_copy(update=update)})
+
+
+def _longer(spec: catalog.PaperSpec, layout: LabelLayout) -> list[LabelLayout]:
+    """Längere Etiketten derselben Endlosrolle: so lang, wie die Lage gleich bleibt, und so lang wie
+    möglich (dann liegt das Etikett womöglich quer)."""
+    if spec.kind != catalog.ENDLESS or layout.length_mm is None:
+        return []
+    lengths = sorted({min(LABEL_LENGTH_MAX_MM, math.floor(spec.width_mm)), LABEL_LENGTH_MAX_MM})
+    return [
+        layout.model_copy(update={"length_mm": length}) for length in lengths if length > layout.length_mm
+    ]
+
+
+def _works(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> bool:
+    """Ergibt die Gestaltung eine Vorlage, die ``check`` besteht? Ohne Sätze, für die Sätze."""
+    try:
+        template = _generate(kind, spec, layout)
+        _image, report = _render(template, LIMIT_DATA[kind])
+    except (_Misfit, LabelDesignError):
+        return False
+    return _truncated_fixed(template, report) is None
+
+
+def _elsewhere(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> list[str]:
+    """Was in der anderen Lage oder Anordnung passt: drehen, übereinander bzw. daneben, oder beides."""
+    advice = []
+    if _works(kind, spec, _toggled(layout)):
+        advice.append(_turn_word(layout))
+    if _works(kind, spec, _rearranged(layout)):
+        advice.append(_mode_word(layout))
+    if not advice and _works(kind, spec, _rearranged(_toggled(layout))):
+        advice.append(f"{_turn_word(layout)} und {_mode_word(layout)}")
+    return advice
+
+
+def _longer_works(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> bool:
+    return any(_works(kind, spec, candidate) for candidate in _longer(spec, layout))
+
+
+def _turned_longer(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout, longer: str) -> list[str]:
+    """Gedreht und länger zugleich, wenn weder das eine noch das andere allein hilft: etwa die 29-mm-Rolle bei
+    29 mm Länge, die alle Felder erst hochkant und länger über- und untereinander trägt."""
+    if _longer_works(kind, spec, _toggled(layout)):
+        return [f"{_turn_word(layout)} und {longer}"]
+    return []
+
+
+def _tight_message(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> str:
+    """Zu viele Felder für die Höhe: weglassen und verkleinern hilft immer, dazu länger, drehen oder die
+    andere Anordnung, wo das wirklich passt, und erst wenn nichts davon allein hilft, gedreht und länger.
+    „Zu kurz" heißt es, wo länger allein hilft."""
+    advice = ["ein Feld weglassen", "kleiner wählen"]
+    longer = _longer_works(kind, spec, layout)
+    if longer:
+        advice.append("länger machen")
+    elsewhere = _elsewhere(kind, spec, layout)
+    advice.extend(elsewhere)
+    if not longer and not elsewhere:
+        advice.extend(_turned_longer(kind, spec, layout, "länger machen"))
+    return f"Für so viele Felder ist das Etikett zu {'kurz' if longer else 'klein'}: {_join(advice)}."
+
+
+def _no_room_message(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> str:
+    """Neben dem QR-Code bleibt keine Spalte: ein kleinerer QR-Code, die andere Lage oder Anordnung, länger,
+    sonst gedreht und länger; passt nichts davon, bleibt nur, alle Felder auszuschalten. Ein größeres Etikett
+    hilft immer."""
+    advice = []
+    smaller = _smaller(layout)
+    if smaller is not None and _works(kind, spec, smaller):
+        advice.append("QR-Code kleiner wählen")
+    elsewhere = _elsewhere(kind, spec, layout)
+    advice.extend(elsewhere)
+    longer = _longer_works(kind, spec, layout)
+    if longer:
+        advice.append(_LONGER)
+    if not longer and not elsewhere:
+        advice.extend(_turned_longer(kind, spec, layout, _LONGER))
+    if not advice:
+        advice.append("alle Felder ausschalten")
+    advice.append("ein größeres Etikett nehmen")
+    return f"Neben dem QR-Code bleibt zu wenig Platz für die Felder: {_join(advice)}."
+
+
+def _fixed_message(
+    kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout, field: LabelFieldName, *, together: bool
+) -> str:
+    """Eine Packungs-ID oder ein Datum passte nur gekürzt: kleiner wählen hilft immer, dazu das kurze Datum,
+    ein kleinerer QR-Code daneben, die andere Lage oder Anordnung, ein längeres Etikett (seit 0.8.0), sonst
+    gedreht und länger, wo das wirklich passt, und zwischen ID und Einlagerdatum ein anderes Feld."""
+    if together:
+        subject = "Packungs-ID und Einlagerdatum passen nicht nebeneinander"
+    elif field == LabelFieldName.ID:
+        subject = "Die Packungs-ID passt nicht in ihre Zeile"
+    elif field == LabelFieldName.BEST_BEFORE:
+        subject = "Das MHD passt nicht in seine Zeile"
+    else:
+        subject = "Das Einlagerdatum passt nicht in seine Zeile"
+    advice = ["kleiner wählen"]
+    if (
+        field != LabelFieldName.ID
+        and layout.date == LabelDateStyle.LONG
+        and _works(kind, spec, layout.model_copy(update={"date": LabelDateStyle.SHORT}))
+    ):
+        advice.append("das kurze Datum nehmen")
+    smaller = _smaller(layout)
+    if layout.qr.side != LabelQrSide.STACKED and smaller is not None and _works(kind, spec, smaller):
+        advice.append("den QR-Code verkleinern")
+    elsewhere = _elsewhere(kind, spec, layout)
+    advice.extend(elsewhere)
+    longer = _longer_works(kind, spec, layout)
+    if longer:
+        advice.append(_LONGER)
+    if not longer and not elsewhere:
+        advice.extend(_turned_longer(kind, spec, layout, _LONGER))
+    if together:
+        advice.append("ein Feld dazwischen stellen")
+    return f"{subject}: {_join(advice)}."
+
+
+def _qr_advice(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> list[str]:
+    """Wo der QR-Code Platz hätte: kleiner, in der anderen Lage oder Anordnung (wenn nötig auch kleiner),
+    auf einem längeren Etikett. Hier genügt, dass er selbst passt; für die Felder sagt es der nächste Satz."""
+    stacked = layout.qr.side == LabelQrSide.STACKED
+    area = area_of(spec, layout.length_mm, layout.turned)
+
+    def fits(where: Area, mode: bool, smallest: bool = False) -> bool:
+        size = _smallest_qr(kind, layout.qr, where) if smallest else _qr_of(kind, layout.qr, where).size_mm
+        return _qr_fits(size, where, mode)
+
+    advice = []
+    smaller = _smaller(layout) is not None and fits(area, stacked, smallest=True)
+    if smaller:
+        advice.append("kleiner wählen")
+    other = area_of(spec, layout.length_mm, not layout.turned)
+    for where, mode, word in ((other, stacked, _turn_word(layout)), (area, not stacked, _mode_word(layout))):
+        if fits(where, mode):
+            advice.append(word)
+        elif not smaller and fits(where, mode, smallest=True):
+            advice.append(f"{word} und kleiner wählen")
+    if any(
+        fits(area_of(spec, candidate.length_mm, layout.turned), stacked)
+        for candidate in _longer(spec, layout)
+    ):
+        advice.append(_LONGER)
+    return advice
+
+
+def _explain(
+    misfit: _Misfit, kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout
+) -> tuple[str, tuple[str | int, ...]]:
+    """Der Satz zu einem ``_Misfit`` und die Stelle, an der man etwas ändern muss."""
+    if isinstance(misfit, _Tight):
+        return _tight_message(kind, spec, layout), ("fields",)
+    if isinstance(misfit, _NoRoom):
+        return _no_room_message(kind, spec, layout), misfit.loc
+    if isinstance(misfit, _NoPair):
+        return _fixed_message(kind, spec, layout, LabelFieldName.ID, together=True), misfit.loc
+    advice = _qr_advice(kind, spec, layout)
+    if isinstance(misfit, _NoQr):
+        # Daneben und ungedreht wie bis 0.7.1: Es liegt am Papier. Sonst nur, wenn auch keine andere Lage
+        # oder Anordnung Platz hätte.
+        if (not layout.turned and layout.qr.side != LabelQrSide.STACKED) or not advice:
+            return NO_QR_FITS, ("paper",)
+    if _LONGER not in advice:
+        advice.append("ein größeres Papier nehmen")
+    return f"Der QR-Code ist für dieses Etikett zu groß: {_join(advice)}.", misfit.loc
+
+
 def is_default(kind: LabelKind | str, paper: str, layout: LabelLayout) -> bool:
-    """Entspricht die Gestaltung einer Etikettenart der mitgelieferten Vorlage?"""
+    """Entspricht die Gestaltung einer Etikettenart der mitgelieferten Vorlage? Die Angaben seit 0.8.0 nur in
+    ihrer Vorgabe (``turned`` false, ``module_px``, ``split`` und ``size_mm`` null)."""
     return paper == DEFAULT_PAPER_ID and layout == DEFAULT_LAYOUTS[LabelKind(kind)]
 
 
@@ -792,47 +1279,44 @@ def field_of(element: dict[str, Any]) -> LabelFieldName:
     return LabelFieldName.TEXT
 
 
-def _render(template: dict[str, Any], data: dict[str, str]) -> tuple[Any, list[Any]]:
-    """Rendern ohne Drucker: Format 2 in der Fläche des Papiers der Vorlage, so wie man es liest."""
+def _render(
+    template: dict[str, Any], data: dict[str, str], qr_loc: tuple[str, ...] = ("qr", "size")
+) -> tuple[Any, list[Any]]:
+    """Rendern ohne Drucker: Format 2 und 3 in der Fläche des Papiers der Vorlage, so wie man es liest."""
     try:
         return render_with_report(template, data)
     except RenderError as exc:
         message = str(exc)
         if "QR-Code" in message and "Modul" in message:
-            raise LabelDesignError(QR_TOO_SMALL, ("qr", "size")) from exc
+            raise LabelDesignError(QR_TOO_SMALL, qr_loc) from exc
+        if message.startswith("Das Etikett ist zu aufwendig"):
+            raise LabelDesignError(TOO_ELABORATE, ("fields",)) from exc
         raise LabelDesignError(f"Das Etikett lässt sich so nicht drucken: {message}") from exc
 
 
-def _fixed_problem(field: LabelFieldName, layout: LabelLayout) -> str:
-    """Der Satz, wenn eine Packungs-ID oder ein Datum nur gekürzt passte, mit dem, was hilft."""
-    together = field in (LabelFieldName.ID, LabelFieldName.STORED) and _shares_row(layout)
-    if together:
-        subject = "Packungs-ID und Einlagerdatum passen nicht nebeneinander"
-    elif field == LabelFieldName.ID:
-        subject = "Die Packungs-ID passt nicht in ihre Zeile"
-    elif field == LabelFieldName.BEST_BEFORE:
-        subject = "Das MHD passt nicht in seine Zeile"
-    else:
-        subject = "Das Einlagerdatum passt nicht in seine Zeile"
-    advice = ["kleiner wählen"]
-    if field != LabelFieldName.ID and layout.date == LabelDateStyle.LONG:
-        advice.append("das kurze Datum nehmen")
-    advice.append("den QR-Code verkleinern")
-    if together:
-        advice.append("ein Feld dazwischen stellen")
-    return f"{subject}: {', '.join(advice[:-1])} oder {advice[-1]}."
+def _truncated_fixed(template: dict[str, Any], report: list[Any]) -> LabelFieldName | None:
+    """Das erste Feld, das nie gekürzt werden darf und doch gekürzt wurde."""
+    elements = template["elements"]
+    for placed in report:
+        if placed.type == "text" and placed.drawn and placed.truncated:
+            field = field_of(elements[placed.index])
+            if field in FIXED_FIELDS:
+                return field
+    return None
 
 
-def _shares_row(layout: LabelLayout) -> bool:
-    names = [
-        entry.field for entry in layout.fields if entry.field != LabelFieldName.TEXT or layout.text.strip()
-    ]
-    pair = {LabelFieldName.ID, LabelFieldName.STORED}
-    return any({a, b} == pair for a, b in zip(names, names[1:], strict=False))
+def _shares_row(kind: LabelKind, layout: LabelLayout, area: Area) -> bool:
+    """Teilen sich Packungs-ID und Einlagerdatum eine Zeile?"""
+    above, below = _rows(kind, layout, area)
+    return any(len(row.parts) == 2 for row in above + below)
 
 
 def _index_of(layout: LabelLayout, field: LabelFieldName) -> int | None:
     return next((index for index, entry in enumerate(layout.fields) if entry.field == field), None)
+
+
+def _qr_loc(layout: LabelLayout) -> tuple[str, ...]:
+    return ("qr", "size") if layout.qr.module_px is None else ("qr", "module_px")
 
 
 def check(kind: LabelKind | str, paper: str, layout: LabelLayout) -> dict[str, Any]:
@@ -843,18 +1327,19 @@ def check(kind: LabelKind | str, paper: str, layout: LabelLayout) -> dict[str, A
     """
     kind = LabelKind(kind)
     template = template_for(kind, paper, layout)
-    _image, report = _render(template, LIMIT_DATA[kind])
-    elements = template["elements"]
-    for placed in report:
-        if placed.type != "text" or not placed.drawn or not placed.truncated:
-            continue
-        field = field_of(elements[placed.index])
-        if field in FIXED_FIELDS:
-            index = _index_of(layout, field)
-            raise LabelDesignError(
-                _fixed_problem(field, layout), ("fields",) if index is None else ("fields", index)
-            )
-    return template
+    _image, report = _render(template, LIMIT_DATA[kind], _qr_loc(layout))
+    field = _truncated_fixed(template, report)
+    if field is None:
+        return template
+    # Die mitgelieferten Vorlagen bestehen die Prüfung: Hier ist es eine erzeugte, Papier und Felder passen.
+    spec = paper_of(paper)
+    area = area_of(spec, layout.length_mm, layout.turned)
+    together = field in (LabelFieldName.ID, LabelFieldName.STORED) and _shares_row(kind, layout, area)
+    index = _index_of(layout, field)
+    raise LabelDesignError(
+        _fixed_message(kind, spec, layout, field, together=together),
+        ("fields",) if index is None else ("fields", index),
+    )
 
 
 def check_design(design: LabelDesign) -> dict[LabelKind, dict[str, Any]]:
@@ -927,8 +1412,9 @@ def preview_data(kind: LabelKind | str, data: dict[str, str]) -> dict[str, str]:
 
 def preview(kind: LabelKind | str, paper: str, layout: LabelLayout, data: dict[str, str] | None) -> Preview:
     """Rendert ein Etikett zur Ansicht, ohne etwas zu speichern: die Vorlage wie beim Speichern geprüft
-    (``check``), dann mit ``data`` (``None`` = ``SAMPLE_DATA``) gerendert, so wie man es liest. Die Daten
-    dürfen nicht länger sein, als die App sie schickt (``preview_data``).
+    (``check``), dann mit ``data`` (``None`` = ``SAMPLE_DATA``) gerendert, so wie man es liest; auch Format 3
+    ungedreht (``for_print`` dreht erst für den Druck). Die Daten dürfen nicht länger sein, als die App sie
+    schickt (``preview_data``).
 
     Ist der Inhalt des QR-Codes in ``data`` kein Stowly-Code dieser Etikettenart (oder fehlt er), steht der
     des Beispiels dort: Ein Etikett hat immer einen, und ein fremder Inhalt sagte über die Gestaltung nichts.
@@ -941,5 +1427,5 @@ def preview(kind: LabelKind | str, paper: str, layout: LabelLayout, data: dict[s
         content["qr"] = SAMPLE_DATA[kind]["qr"]
     else:  # in der Form, die die App druckt (große Buchstaben: der kleinste QR-Code)
         content["qr"] = ids.package_qr(parsed[1]) if kind == LabelKind.PACKAGE else ids.zone_qr(parsed[1])
-    image, report = _render(template, content)
+    image, report = _render(template, content, _qr_loc(layout))
     return Preview(to_png(image), image.width, image.height, notes_of(kind, template, report))

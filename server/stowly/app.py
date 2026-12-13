@@ -37,6 +37,7 @@ from stowly import (
     label_templates,
     off,
     push,
+    readtokens,
     restore,
     scheduler,
     secretstore,
@@ -118,7 +119,8 @@ class BodyLimit:
 
 
 class NoStore:
-    """Setzt ``Cache-Control: no-store`` auf jede Antwort unter ``errors.NO_STORE_PATHS`` (KI-Vorschläge), auch
+    """Setzt ``Cache-Control: no-store`` auf jede Antwort unter ``errors.NO_STORE_PATHS`` (KI-Vorschläge, seit
+    0.8.0 auch Lese-Zugänge und Lese-Schnittstelle), auch
     auf Fehler der Anmeldung, des Vertrags und der Größe (401, 405, 413, 422); ein anderer Wert weicht. Liegt
     außen um ``BodyLimit``. Den 500 schickt Starlette außerhalb jeder Middleware; dort setzt ihn der Handler in
     ``errors.py``. Andere Pfade bleiben, wie sie sind (``/api/images`` etwa mit ``immutable``)."""
@@ -184,7 +186,10 @@ def report_configuration(settings: Settings) -> None:
         log.info(
             "Push ist aus: Es gibt keinen Kontakt für die Push-Dienste (Einstellungen, Einrichtung und Zugang)."
         )
-    if ai.configured:
+    if ai.off is not None:
+        # Seit 0.8.0: in den Einstellungen ausgeschaltet; kein Fehler, also keine Warnung.
+        log.info("KI-Vorschläge: %s", ai.off)
+    elif ai.configured:
         log.info("KI-Vorschläge mit %s, Schlüssel aus der App.", ai.model.value)
     elif ai.problem is not None:
         log.warning("KI-Vorschläge: %s", ai.problem)
@@ -359,6 +364,9 @@ def build_app(
     app.state.settings = settings
     # Bremse gegen das Durchprobieren des Passworts, gemeinsam für alle Aufrufer.
     app.state.login_guard = LoginGuard()
+    # Seit 0.8.0: Bremse der Lese-Schnittstelle, je Lese-Zugang (READ_RATE_PER_MIN in einer gleitenden Minute).
+    # Sie zählt nur gültige Zugänge und berührt die Bremse der Anmeldung nie.
+    app.state.read_guard = readtokens.ReadGuard()
     # CA und Zertifikat des HTTPS-Listeners (stowly/tls.py); Dateien fasst erst create_app an (prepare).
     app.state.tls = tls.TlsManager(settings)
     # Hintergrund-Ablauf für Open Food Facts; läuft nur, solange die App bedient wird.

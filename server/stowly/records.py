@@ -16,6 +16,11 @@ SETTINGS_KEYS = (
     "trash_retention_days",
     "default_printer_id",
     "notify_time",
+    # Seit 0.8.0: Schalter für Funktionen (stowly/features.py).
+    "cook_enabled",
+    "ai_enabled",
+    "shopping_enabled",
+    "stats_enabled",
 )
 
 # SQLite erlaubt nur eine begrenzte Zahl von Platzhaltern je Anweisung.

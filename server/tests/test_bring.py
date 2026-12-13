@@ -827,6 +827,44 @@ def test_the_next_entry_is_due_two_minutes_after_its_last_opening(bench):
     assert bench.worker.seconds_until_ready() == pytest.approx(120)
 
 
+# --- Liste aus (seit 0.8.0) ---------------------------------------------------------------------
+
+
+def test_while_the_list_rests_bring_gets_nothing_and_back_on_it_catches_up(bench):
+    """Ruht die Einkaufsliste (``shopping_enabled`` aus), fragt kein Lauf HA, und nichts wird geschrieben, auch
+    nicht aus Bring! zurück. Der Server führt die Einträge zum Mindestbestand weiter. Wieder an, gleicht der
+    nächste Lauf mit dem Stand der Liste ab."""
+    milk = bench.entry("Milch")
+    bench.entry("Senf")
+    bench.run(after=TWO_MINUTES)
+    bench.run(after=TWO_MINUTES)  # gesehen
+    assert bench.ha.names() == ["Milch", "Senf"] and bench.state() == "ok"
+    bench.sync(bench.device.cmd("settings.update", changes={"shopping_enabled": False}))
+    asked = len(bench.ha.requests)
+
+    bread = bench.entry("Brot")
+    quark = bench.product("Quark", min_stock=2)
+    auto = bench.auto(quark)  # weitergeführt, während die Liste ruht
+    bench.tick(milk)
+    bench.ha.user_tick("Senf")
+    for _ in range(3):
+        assert bench.run(after=TWO_MINUTES) is False
+    assert len(bench.ha.requests) == asked
+    assert sorted(call["item"] for call in bench.ha.calls("add_item")) == ["Milch", "Senf"]
+    assert bench.item(bread)["bring_key"] is None
+    assert bench.closed_by_bring() == set()
+    assert bench.state() == "ok"  # der letzte Stand bleibt stehen
+
+    bench.sync(bench.device.cmd("settings.update", changes={"shopping_enabled": True}))
+    assert bench.run() is True
+    assert sorted(call["item"] for call in bench.ha.calls("add_item")[2:]) == ["Brot", "Quark"]
+    assert [(call["item"], call["status"]) for call in bench.ha.calls("update_item")] == [
+        (bench.ha.find("Milch").uid, COMPLETED)
+    ]
+    assert bench.closed_by_bring() == {"senf"}
+    assert bench.item(auto)["bring_key"] == "quark"
+
+
 def test_the_loop_runs_at_start_and_after_a_change(settings, monkeypatch):
     """Im Betrieb: ein Lauf beim Start, dann frühestens SETTLE_S nach einer Änderung der Einkaufsliste."""
     monkeypatch.setattr(bring, "SETTLE_S", 0.2)

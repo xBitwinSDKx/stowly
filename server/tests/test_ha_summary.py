@@ -285,6 +285,30 @@ def test_the_shopping_list_in_the_order_of_the_app(client, device, clock):
     assert milk
 
 
+def test_a_resting_shopping_list_is_reported_empty(client, device):
+    """Seit 0.8.0: Ist die Einkaufsliste in den Einstellungen aus, meldet der Sensor sie leer; der Vorrat und
+    die Einträge selbst bleiben (der Server führt die zum Mindestbestand weiter)."""
+    stock(device, "Milch", TODAY, min_stock=3, age=100)
+    device.sync([device.cmd("shopping_item.create", item_id=ids.new_uuid(), age=50, text="Kaffee")])
+    before = read(client)
+    assert (before["shopping"], before["shopping_list"]) == (2, ["Milch (fehlt 2)", "Kaffee"])
+    device.sync([device.cmd("settings.update", changes={"shopping_enabled": False})])
+    stock(device, "Butter", min_stock=1, age=40)  # ein neuer automatischer Eintrag, während die Liste ruht
+    resting = read(client)
+    assert (resting["shopping"], resting["shopping_list"]) == (0, [])
+    assert resting["message"] == "Heute läuft 1 Packung ab: Milch."
+    assert {key: resting[key] for key in ("state", "today", "expired", "total", "next")} == {
+        key: before[key] for key in ("state", "today", "expired", "total", "next")
+    }
+    assert sum(not item["done_at"] and not item["deleted_at"] for item in device.shopping_items.values()) == 3
+    device.sync([device.cmd("settings.update", changes={"shopping_enabled": True})])
+    again = read(client)
+    assert (again["shopping"], again["shopping_list"]) == (
+        3,
+        ["Milch (fehlt 2)", "Kaffee", "Butter (fehlt 1)"],
+    )
+
+
 def test_a_message_of_exactly_255_characters_stays_whole(client, device):
     """Drei Namen, die den Satz auf genau 255 Zeichen bringen; ein Zeichen mehr kürzt am letzten Wort."""
     prefix_len = len("Heute laufen 3 Packungen ab: ") + len(", ") + len(" und ") + len(".")

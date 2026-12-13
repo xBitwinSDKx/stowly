@@ -1,12 +1,26 @@
-import { formatTimestamp, type PairedPrinter, type Printer, type PrinterProbe, type PrinterStatus, type Zone } from "@/contract";
-import { Notice, timeAgo, ZoneLabel } from "@/ui";
-import { Badge, Button, cx, type BadgeTone } from "@/ui/base";
-import { CircleCheckIcon, CpuIcon, ExternalLinkIcon, ImageIcon, PlugIcon, RefreshIcon, ServerIcon, WarningIcon } from "@/ui/icons";
+import { useState } from "react";
 
-import { handoffHelps, problemText, type DeliveryProblem, type Fact, type HealthLevel, type PrinterHealth } from "./model";
+import { detectPlatform, ENDPOINTS, formatTimestamp, type PairedPrinter, type Printer, type PrinterProbe, type PrinterStatus, type ServiceCertificate, type ServiceHealth, type Zone } from "@/contract";
+import { Notice, timeAgo, ZoneLabel } from "@/ui";
+import { Badge, Button, ButtonLink, cx, type BadgeTone } from "@/ui/base";
+import { CircleCheckIcon, CpuIcon, DownloadIcon, ExternalLinkIcon, ImageIcon, PlugIcon, RefreshIcon, ServerIcon, WarningIcon } from "@/ui/icons";
+
+import {
+  certificateText,
+  handoffHelps,
+  NETWORK_NEEDS_UPDATE,
+  networkFacts,
+  piCertificateWarning,
+  problemText,
+  type DeliveryProblem,
+  type Fact,
+  type HealthLevel,
+  type PrinterHealth,
+} from "./model";
 import { rememberedPapers, type HouseholdPaper } from "./paper";
 import styles from "./PrintersPage.module.css";
-import { outdatedService, probeVerdict, seenAdvice, type PrinterAdvice } from "./verdict";
+import { reportedCertificate } from "./reported";
+import { outdatedService, probeVerdict, seenAdvice, switchesNetwork, type PrinterAdvice } from "./verdict";
 
 const LEVEL_TONES: Record<HealthLevel, BadgeTone> = { never: "neutral", ok: "success", attention: "warn", trouble: "danger" };
 
@@ -37,11 +51,46 @@ export interface ProblemNoticeProps {
   /** Weg zur Zuordnung, wenn dem Etikett kein Drucker zugeordnet ist. */
   onAssign?: () => void;
   busy?: boolean;
+  /** Seit 0.8.0: das höchste Format der Vorlagen des Haushalts, für „zu alt". */
+  schema?: number;
+}
+
+/**
+ * Seit 0.8.0, beim Grund `certificate`: die CA zum Laden (nur die von Stowly; die eines eigenen
+ * Zertifikats hat Stowly nicht) und eine Probe im Browser. Den TLS-Fehler nennt der Browser nur
+ * dort, wo der Anwender ihn sieht: in einem eigenen Tab.
+ */
+function CertificateHelp({ printer, certificate }: { printer: Printer; certificate: ServiceCertificate | null | undefined }) {
+  const [{ platform }] = useState(() => detectPlatform(typeof navigator === "undefined" ? undefined : navigator));
+  const https = printer.direct?.urls.find((url) => url.trim().toLowerCase().startsWith("https://"));
+  const check = https ? `${https.trim().replace(/\/+$/, "")}/v1/health` : null;
+  return (
+    <>
+      {certificate?.origin === "own" ? null : (
+        <div className={styles.inlineActions}>
+          <ButtonLink reloadDocument to={`${ENDPOINTS.download_ca.path}${platform === "ios" ? "" : "?download=true"}`} size="sm" icon={<DownloadIcon />}>
+            CA von Stowly laden
+          </ButtonLink>
+        </div>
+      )}
+      {check ? (
+        <p className={styles.small}>
+          Zur Probe{" "}
+          <a href={check} target="_blank" rel="noreferrer">
+            {check}
+          </a>{" "}
+          in einem neuen Tab öffnen. Warnt der Browser dort vor dem Zertifikat, vertraut dieses Gerät der CA noch nicht. Lädt die Seite gar nicht, ist HTTPS am Pi aus oder der Pi nicht
+          erreichbar.
+        </p>
+      ) : null}
+    </>
+  );
 }
 
 /** Warum ein Druckdienst gerade nicht benutzbar ist, mit dem nächsten Schritt und, wo er hilft, dem Notweg. */
-export function ProblemNotice({ problem, printer, name, fallback, pendingOwn, onHandoff, onAssign, busy = false }: ProblemNoticeProps) {
-  const text = problemText(problem, printer, window.location.origin, fallback);
+export function ProblemNotice({ problem, printer, name, fallback, pendingOwn, onHandoff, onAssign, busy = false, schema }: ProblemNoticeProps) {
+  const certificate = printer?.connection === "direct" ? reportedCertificate(printer.id) : undefined;
+  const text = problemText(problem, printer, window.location.origin, fallback, { certificate, schema });
   const handoff = printer?.connection === "direct" && handoffHelps(problem) && pendingOwn > 0 && onHandoff !== undefined;
   const label = printer?.name ?? name;
   return (
@@ -63,6 +112,7 @@ export function ProblemNotice({ problem, printer, name, fallback, pendingOwn, on
       }
     >
       <p>{text.advice}</p>
+      {problem === "certificate" && printer?.connection === "direct" ? <CertificateHelp printer={printer} certificate={certificate} /> : null}
       {handoff ? (
         <p className={styles.small}>
           Der Notweg öffnet eine Seite des Pi in einem neuen Tab; sie druckt {pendingOwn === 1 ? "das ausstehende Etikett" : "die ausstehenden Etiketten"} selbst. Stowly erfährt das Ergebnis
@@ -84,14 +134,18 @@ function AdviceList({ advice }: { advice: readonly string[] }) {
   );
 }
 
-/** Der Druckdienst ist zu alt für das Papier des Haushalts; neu koppeln spielt den neuen ein. */
-export function OutdatedNotice({ version, onRepair }: { version: string | null; onRepair?: () => void }) {
+/**
+ * Der Druckdienst ist zu alt für das Papier des Haushalts; neu koppeln spielt den neuen ein.
+ * `schema`: das Format, das ihm fehlt. Ab Format 3 (seit 0.8.0) nennt die Überschrift, was fehlt.
+ */
+export function OutdatedNotice({ version, schema = 2, onRepair }: { version: string | null; schema?: number; onRepair?: () => void }) {
+  const service = `Druckdienst ${version ?? "auf dem Pi"}`;
   return (
     <Notice
       tone="warn"
       role="status"
       icon={<WarningIcon />}
-      title={`Druckdienst ${version ?? "auf dem Pi"} kann dieses Papier nicht.`}
+      title={schema >= 3 ? `${service} kann noch keine gedrehten Etiketten.` : `${service} kann dieses Papier nicht.`}
       action={
         onRepair ? (
           <Button size="sm" icon={<RefreshIcon />} onClick={onRepair}>
@@ -137,9 +191,9 @@ export function ProbeResult({ probe, printer, paper, pendingOwn, onHandoff, hand
   const verdict = probeVerdict(probe, printer, paper?.name ?? null, rememberedPapers());
   switch (verdict.kind) {
     case "service":
-      return <ProblemNotice problem={verdict.problem} printer={printer} fallback={probe.error} pendingOwn={pendingOwn} onHandoff={onHandoff} busy={handoffBusy} />;
+      return <ProblemNotice problem={verdict.problem} printer={printer} fallback={probe.error} pendingOwn={pendingOwn} onHandoff={onHandoff} busy={handoffBusy} schema={paper?.schema} />;
     case "outdated":
-      return <OutdatedNotice version={verdict.version} onRepair={onRepair} />;
+      return <OutdatedNotice version={verdict.version} schema={paper?.schema} onRepair={onRepair} />;
     case "printer":
       return <AdviceNotice advice={verdict.advice} roll={verdict.roll} />;
     case "ready":
@@ -157,6 +211,25 @@ export function ProbeResult({ probe, printer, paper, pendingOwn, onHandoff, hand
 
 /** Stand einer Abfrage: läuft noch, oder das Ergebnis. */
 export type ProbeState = { status: "busy" } | { status: "done"; probe: PrinterProbe } | { status: "failed"; message: string };
+
+/**
+ * Seit 0.8.0: was der Pi eben beim Prüfen über Zertifikat und WLAN gemeldet hat. Nur aus der frischen
+ * Antwort; der Server kennt beides nicht (`printer.report` reicht es nicht weiter).
+ */
+export function piFacts(health: ServiceHealth, now: number): Fact[] {
+  const facts: Fact[] = [];
+  const certificate = health.certificate;
+  if (certificate) {
+    const days = piCertificateWarning(certificate.not_after, now);
+    facts.push({ key: "certificate", label: "HTTPS", value: certificateText(certificate), tone: days === null ? "neutral" : days < 0 ? "danger" : "warn" });
+  } else if (certificate === null) {
+    facts.push({ key: "certificate", label: "HTTPS", value: "aus", tone: "neutral" });
+  }
+  if (health.network) {
+    facts.push(...networkFacts(health.network));
+  }
+  return facts;
+}
 
 export interface PrinterCardProps {
   printer: Printer;
@@ -186,6 +259,8 @@ export interface PrinterCardProps {
   onHandoff: (printer: Printer) => void;
   /** Neu koppeln (nur ein Pi): spielt einen neuen Druckdienst ein. */
   onRepair?: () => void;
+  /** Seit 0.8.0: „WLAN des Pi …" öffnen; nur ein Pi, der eben geantwortet hat und ein eigenes WLAN eingerichtet hat. */
+  onNetwork?: () => void;
 }
 
 /** Ein Drucker mit dem, wofür er zuständig ist, und dem, was zuletzt von ihm gesehen wurde. */
@@ -208,6 +283,7 @@ export function PrinterCard({
   onDelete,
   onHandoff,
   onRepair,
+  onNetwork,
 }: PrinterCardProps) {
   const direct = printer.connection === "direct";
   const image = printer.server?.driver === "image";
@@ -217,8 +293,14 @@ export function PrinterCard({
   const done = probe?.status === "done" ? probe.probe : undefined;
   // Ohne neues Prüfen: der Rat zum zuletzt gesehenen Zustand. Nach dem Prüfen gilt dessen Urteil.
   const seenHint = done ? null : seenAdvice(seen, printer, paper?.name ?? null);
-  // Ein Druckdienst vor 0.5.0 kann kein Papier im Format 2; der Server ist immer aktuell.
+  // Ein Druckdienst vor 0.5.0 kann kein Papier im Format 2, einer vor 0.8.0 keines im Format 3; der Server ist immer aktuell.
   const outdated = direct && paper && done?.problem !== "outdated" ? outdatedService(paper.schema, done, paired) : null;
+  // Seit 0.8.0: Zertifikat und WLAN des Pi, nur aus der frischen Antwort.
+  const answered = direct && done?.reachable === true && done.health ? done.health : null;
+  const pi = answered ? piFacts(answered, now) : [];
+  const network = answered?.network ?? null;
+  // Ein älterer Druckdienst meldet kein WLAN; ab 0.8.0 fehlt es nur, wo es nichts umzuschalten gibt.
+  const needsUpdate = answered !== null && !answered.network && !switchesNetwork(answered.version);
 
   return (
     <li className={styles.printer} aria-label={printer.name} data-printer={printer.id}>
@@ -275,8 +357,10 @@ export function PrinterCard({
           Als Nächstes die Verbindung prüfen: So zeigt sich gleich, ob die Angaben stimmen.
         </Notice>
       ) : null}
-      {outdated ? <OutdatedNotice version={outdated.version} onRepair={onRepair} /> : null}
+      {outdated ? <OutdatedNotice version={outdated.version} schema={outdated.schema} onRepair={onRepair} /> : null}
       {done ? <ProbeResult probe={done} printer={printer} paper={paper} pendingOwn={pendingOwn} onHandoff={onHandoff} handoffBusy={handoffBusy} onRepair={onRepair} /> : null}
+      {pi.length > 0 ? <Facts facts={pi} label="Pi beim Prüfen" /> : null}
+      {needsUpdate ? <p className={styles.small}>WLAN des Pi: {NETWORK_NEEDS_UPDATE}</p> : null}
       {probe?.status === "failed" ? (
         <Notice tone="danger" role="alert">
           {probe.message}
@@ -295,6 +379,11 @@ export function PrinterCard({
         >
           Verbindung prüfen
         </Button>
+        {network && network.own_ssid !== null && onNetwork ? (
+          <Button size="sm" aria-label={`WLAN des Pi: ${printer.name}`} onClick={onNetwork}>
+            WLAN des Pi …
+          </Button>
+        ) : null}
         <Button size="sm" aria-label={`Bearbeiten: ${printer.name}`} onClick={onEdit}>
           Bearbeiten
         </Button>

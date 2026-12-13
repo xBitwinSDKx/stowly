@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router";
 
-import { ROUTES, useCore, type PiPairing, type Printer } from "@/contract";
+import { ROUTES, useCore, type PiPairing, type Printer, type ServiceNetwork } from "@/contract";
 import { Page, PageLoading } from "@/app/Page";
 import { ConfirmDialog, EmptyState, errorText, List, ListLink, ListRow, Notice, Section, Select, useNow, ZoneLabel } from "@/ui";
 import { Button, Dialog, useToast } from "@/ui/base";
@@ -9,9 +9,11 @@ import { CpuIcon, LabelsIcon, PlusIcon, PrinterIcon, WarningIcon } from "@/ui/ic
 
 import { useLabelActions } from "./labelActions";
 import { Labels, pendingFor } from "./Labels";
-import { certificateWarningTitle, describeHealth, describeRemoval, piCertificateWarning, printerDuties, printerForZone } from "./model";
+import { certificateExpiry, certificateWarningTitle, describeHealth, describeRemoval, OWN_CERTIFICATE_RENEWAL, piCertificateWarning, printerDuties, printerForZone } from "./model";
 import { PairPi } from "./PairPi";
 import { useHouseholdPaper } from "./paper";
+import { PiNetworkDialog } from "./PiNetwork";
+import { rememberCertificate, reportedCertificate } from "./reported";
 import { usePairedPrinters } from "./usePairedPrinters";
 import { PrinterCard, type ProbeState } from "./PrinterCard";
 import { PrinterDialog } from "./PrinterDialog";
@@ -34,6 +36,8 @@ type DialogState =
   | { kind: "delete"; printer_id: string }
   /** Einen Raspberry Pi koppeln; mit `printer_id` einen vorhandenen direkten Drucker übernehmen. */
   | { kind: "pair"; printer_id: string | null }
+  /** Seit 0.8.0: das WLAN eines Pi umschalten. */
+  | { kind: "network"; printer_id: string }
   | null;
 
 /**
@@ -166,16 +170,25 @@ export function PrintersPage() {
   }
 
   const { printers, zones, settings, data } = printing;
-  // Zertifikate gekoppelter Pi, die bald ablaufen: wie der Server sie kennt (`SetupStatus.paired_printers`).
-  const expiring = paired.paired.flatMap((entry) => {
-    const printer = printers.find((candidate) => candidate.id === entry.printer_id);
-    const days = piCertificateWarning(entry.not_after, now);
-    return printer && days !== null ? [{ printer, days, entry }] : [];
+  // Zertifikate der Pi, die bald ablaufen: wie der Pi es beim Prüfen gemeldet hat (seit 0.8.0, auch
+  // ein eigenes), sonst wie der Server die Kopplung kennt (`SetupStatus.paired_printers`).
+  const expiring = printers.flatMap((printer) => {
+    if (printer.connection !== "direct") {
+      return [];
+    }
+    const entry = paired.paired.find((candidate) => candidate.printer_id === printer.id);
+    const reported = reportedCertificate(printer.id);
+    const notAfter = certificateExpiry(reported, entry?.not_after);
+    const days = piCertificateWarning(notAfter, now);
+    return days !== null && notAfter !== null ? [{ printer, days, notAfter, own: reported?.origin === "own", hostname: entry?.hostname ?? null }] : [];
   });
   const multiZone = zones.length > 1;
   const byId = (id: string) => printers.find((printer) => printer.id === id);
   const editing = dialog?.kind === "edit" ? byId(dialog.printer_id) : undefined;
   const deleting = dialog?.kind === "delete" ? byId(dialog.printer_id) : undefined;
+  const switching = dialog?.kind === "network" ? byId(dialog.printer_id) : undefined;
+  const switchingProbe = switching ? probeOf(switching) : undefined;
+  const switchingNetwork = switchingProbe?.status === "done" ? (switchingProbe.probe.health?.network ?? null) : null;
   const defaultPrinter = settings?.default_printer_id ? byId(settings.default_printer_id) : undefined;
 
   function open(next: DialogState) {
@@ -198,6 +211,18 @@ export function PrintersPage() {
     return entry && (entry.version === printer.updated_at || entry.state.status === "busy") ? entry.state : undefined;
   }
 
+  /** Seit 0.8.0: Der Pi hat auf „WLAN des Pi" geantwortet. Die Karte zeigt seinen Stand danach. */
+  function networkChanged(printer: Printer, network: ServiceNetwork) {
+    setProbes((current) => {
+      const entry = current.get(printer.id);
+      if (entry?.state.status !== "done" || !entry.state.probe.health) {
+        return current;
+      }
+      const probe = { ...entry.state.probe, health: { ...entry.state.probe.health, network } };
+      return new Map(current).set(printer.id, { ...entry, state: { status: "done", probe } });
+    });
+  }
+
   /**
    * Fragt den Druckdienst jetzt ab. Nur auf eine Handlung des Anwenders hin: Der Browser darf dabei nach dem lokalen Netzwerk fragen.
    * „Verbindung prüfen" behält dabei den Fokus (`busy` sperrt nur über aria-disabled).
@@ -205,7 +230,9 @@ export function PrintersPage() {
   async function probe(printer: Printer) {
     setProbe(printer, { status: "busy" });
     try {
-      setProbe(printer, { status: "done", probe: await core.printers.probe(printer.id) });
+      const result = await core.printers.probe(printer.id);
+      rememberCertificate(printer.id, result.health);
+      setProbe(printer, { status: "done", probe: result });
     } catch (error) {
       setProbe(printer, { status: "failed", message: errorText(error, { not_found: "Diesen Drucker gibt es nicht mehr." }) });
     }
@@ -238,19 +265,23 @@ export function PrintersPage() {
         ) : undefined
       }
     >
-      {expiring.map(({ printer, days, entry }) => (
+      {expiring.map(({ printer, days, notAfter, own, hostname }) => (
         <Notice
           key={printer.id}
           tone="warn"
           icon={<WarningIcon />}
-          title={certificateWarningTitle(printer.name, days, entry.not_after)}
+          title={certificateWarningTitle(printer.name, days, notAfter)}
           action={
-            <Button size="sm" onClick={() => open({ kind: "pair", printer_id: printer.id })}>
-              Neu koppeln
-            </Button>
+            own ? undefined : (
+              <Button size="sm" onClick={() => open({ kind: "pair", printer_id: printer.id })}>
+                Neu koppeln
+              </Button>
+            )
           }
         >
-          Danach erreicht die App den Pi {entry.hostname} nicht mehr über HTTPS. Neu koppeln stellt ein neues Zertifikat aus; der Drucker bleibt, wie er ist.
+          {/* Neu koppeln stellt nur ein Zertifikat von Stowly aus; ein eigenes lässt es stehen (seit 0.8.0). */}
+          Danach erreicht die App {hostname ? `den Pi ${hostname}` : "den Pi"} nicht mehr über HTTPS.{" "}
+          {own ? OWN_CERTIFICATE_RENEWAL : "Neu koppeln stellt ein neues Zertifikat aus; der Drucker bleibt, wie er ist."}
         </Notice>
       ))}
       {printers.length === 0 ? (
@@ -297,6 +328,7 @@ export function PrintersPage() {
                   onDelete={() => open({ kind: "delete", printer_id: printer.id })}
                   onHandoff={(target) => void actions.handoff(target)}
                   onRepair={printer.connection === "direct" ? () => open({ kind: "pair", printer_id: printer.id }) : undefined}
+                  onNetwork={printer.connection === "direct" ? () => open({ kind: "network", printer_id: printer.id }) : undefined}
                 />
               );
             })}
@@ -366,6 +398,7 @@ export function PrintersPage() {
           printing={printing}
           actions={actions}
           now={now}
+          schema={paper?.schema}
           onAssign={() => scrollTo("zuordnung")}
           design={
             <List>
@@ -384,6 +417,9 @@ export function PrintersPage() {
       {dialog?.kind === "create" ? <PrinterDialog key={serial} onClose={close} onCreated={(created) => setFresh(created.id)} /> : null}
       {editing ? <PrinterDialog key={serial} printer={editing} onClose={close} /> : null}
       {dialog?.kind === "pair" ? <PairPiDialog key={serial} printers={printers} initialPrinterId={dialog.printer_id} onClose={close} onPaired={paired.reload} /> : null}
+      {switching && switchingNetwork ? (
+        <PiNetworkDialog key={serial} printer={switching} network={switchingNetwork} onClose={close} onDone={(network) => networkChanged(switching, network)} />
+      ) : null}
       <ConfirmDialog
         open={deleting !== undefined}
         onClose={close}
