@@ -117,6 +117,9 @@ export const LIMITS = {
   cook_focus: 5,
   read_token_name: 60,
   read_tokens: 20,
+  read_rate_per_min: 60,
+  read_expiring_max: 500,
+  read_calendar_max: 1000,
 } as const;
 /** Fehlercodes der HTTP-Antworten des Druckdienstes (docs/etiketten.md, 5.3). */
 export const SERVICE_ERROR_CODES = [

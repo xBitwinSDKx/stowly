@@ -1711,10 +1711,11 @@ class CookJob(Model):
 
 # Abrufe je Minute und Zugang, für beide Arten; darüber 429 rate_limited mit Retry-After (Sekunden). Es zählen
 # nur Abrufe mit gültigem Zugang: 401 und 404 zählen nicht und sperren nichts, auch nicht die Anmeldung.
-READ_RATE_PER_MIN = 60
+# Die Zahlen stehen in LIMITS, damit Tests und App sie aus api.gen.ts lesen statt sie abzuschreiben.
+READ_RATE_PER_MIN = LIMITS["read_rate_per_min"]
 # Höchstens so viele Einträge nennt GET /api/read/v1/expiring (sonst truncated), so viele Termine der Kalender.
-READ_EXPIRING_MAX = 500
-READ_CALENDAR_MAX = 1000
+READ_EXPIRING_MAX = LIMITS["read_expiring_max"]
+READ_CALENDAR_MAX = LIMITS["read_calendar_max"]
 
 ReadTokenName = Annotated[str, Field(min_length=1, max_length=LIMITS["read_token_name"])]
 

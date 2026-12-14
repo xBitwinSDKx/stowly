@@ -6,8 +6,9 @@ der Kern der Web-App und die Attrappe ihre Eingaben mit denselben Zahlen
 (``web/src/contract/input.ts``), bevor ein Befehl entsteht: Was die App annimmt, lehnt
 der Server nicht als ``invalid`` ab.
 
-Alle Werte sind Obergrenzen: Zeichen bei Texten, Anzahl bei Listen, Tage bei Fristen. Einzige
-Ausnahme ist ``password_min``, die Mindestlänge eines neuen Haushalts-Passworts.
+Alle Werte sind Obergrenzen: Zeichen bei Texten, Anzahl bei Listen, Tage bei Fristen, Abrufe je
+Minute bei der Bremse der Lese-Schnittstelle. Einzige Ausnahme ist ``password_min``, die Mindestlänge
+eines neuen Haushalts-Passworts.
 """
 
 from types import MappingProxyType
@@ -60,5 +61,8 @@ LIMITS: Final = MappingProxyType(
         # Seit 0.8.0 (docs/plan-0.8.md):
         "read_token_name": 60,  # Name eines Lese-Zugangs für andere Programme („Homepage“)
         "read_tokens": 20,  # Lese-Zugänge des Haushalts, beide Arten zusammen, 1 bis …
+        "read_rate_per_min": 60,  # Abrufe der Lese-Schnittstelle je Minute und Zugang, darüber 429
+        "read_expiring_max": 500,  # Einträge in GET /api/read/v1/expiring, darüber truncated
+        "read_calendar_max": 1000,  # Termine im Kalender-Abo, die spätesten fallen weg
     }
 )
