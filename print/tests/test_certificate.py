@@ -5,6 +5,9 @@ der Standardbibliothek daraus liest.
 """
 
 import hashlib
+import ntpath
+import os
+import posixpath
 import shutil
 import subprocess
 from datetime import UTC, datetime, timedelta
@@ -31,6 +34,7 @@ from stowly_print.certificate import (
     parse_openssl_text,
     parse_purpose,
     parse_time,
+    path_text,
     read_facts,
     read_purpose,
     secure_urls,
@@ -38,7 +42,7 @@ from stowly_print.certificate import (
 from stowly_print.model import CertificateInfo, CertificateOrigin, to_dict
 
 pytest.importorskip("cryptography")
-from cert_support import HomeCa, key_pem, new_key, write_pair  # noqa: E402
+from cert_support import PASSWORD_TEXT, HomeCa, key_pem, new_key, write_pair  # noqa: E402
 from cryptography.hazmat.primitives import serialization  # noqa: E402
 from cryptography.x509.oid import ExtendedKeyUsageOID  # noqa: E402
 
@@ -64,8 +68,8 @@ def test_a_key_with_a_password_is_named_and_never_asks(tmp_path, ca, traditional
     key.write_bytes(key_pem(new_key(), b"geheim", traditional=traditional))
     with pytest.raises(TlsProblem) as caught:
         check_pair(crt, key)
-    assert str(caught.value) == PASSWORD
-    assert "Schlüssel ist mit Kennwort geschützt" in PASSWORD
+    # Der ganze Wortlaut: Auch der Befehl am Ende schließt mit einem Punkt.
+    assert str(caught.value) == PASSWORD == PASSWORD_TEXT
 
 
 def test_the_password_callback_aborts_instead_of_asking(tmp_path, ca, monkeypatch):
@@ -74,8 +78,9 @@ def test_the_password_callback_aborts_instead_of_asking(tmp_path, ca, monkeypatc
     monkeypatch.setattr(certificate, "ENCRYPTED_KEY", certificate.re.compile(rb"(?!)"))
     crt, key = write_pair(tmp_path, *ca.issue())
     key.write_bytes(key_pem(new_key(), b"geheim"))
-    with pytest.raises(TlsProblem, match="Schlüssel ist mit Kennwort geschützt"):
+    with pytest.raises(TlsProblem) as caught:
         check_pair(crt, key)
+    assert str(caught.value) == PASSWORD_TEXT
     with pytest.raises(certificate._PasswordAsked):
         certificate.refuse_password()
 
@@ -127,6 +132,9 @@ def test_files_under_home_or_tmp_are_hidden_from_the_service():
         "/var/tmp/pi.crt",
         "/run/user/1000/a",
         "/home",
+        # Linux liest zwei führende Schrägstriche wie einen (path_text).
+        "//home/pi/pi.crt",
+        "//tmp",
     ):
         assert hidden_from_service(path), path
     for path in ("/etc/stowly-print/eigen/pi.crt", "/homes/pi.crt", "/opt/tmp/pi.crt", "/etc/../etc/pi.crt"):
@@ -139,6 +147,26 @@ def _problem(action: Any) -> str:
     with pytest.raises(TlsProblem) as caught:
         action()
     return str(caught.value)
+
+
+def test_two_leading_slashes_count_as_one_in_the_path_text():
+    # POSIX: normpath lässt genau zwei führende Schrägstriche stehen, Linux liest sie wie einen. Drei und mehr
+    # fasst normpath schon selbst zusammen.
+    for text in (
+        "//etc/stowly-print/tls/pi.crt",
+        "///etc/stowly-print//tls/./pi.crt",
+        "//etc/stowly-print/eigen/../tls/pi.crt",
+        "/etc/stowly-print/tls/pi.crt",
+    ):
+        assert path_text(text, posixpath.normpath) == "/etc/stowly-print/tls/pi.crt", text
+    assert path_text("//", posixpath.normpath) == "/"
+    assert path_text("//tls/", posixpath.normpath) == "/tls"
+    assert path_text("tls//pi.crt", posixpath.normpath) == "tls/pi.crt"
+    # Windows: Mit „//" beginnt ein Pfad im Netz; er bleibt, wie normpath ihn schreibt.
+    assert path_text("//server/freigabe/pi.crt", ntpath.normpath) == "\\\\server\\freigabe\\pi.crt"
+    assert path_text("/stowly//tls/pi.crt", ntpath.normpath) == "\\stowly\\tls\\pi.crt"
+    # Ohne Angabe gilt die Regel des Systems, auch für Path.
+    assert path_text(Path("tls") / "pi.crt") == os.path.normpath(Path("tls") / "pi.crt")
 
 
 # --- Was ein Zertifikat sagt ---------------------------------------------------------------------

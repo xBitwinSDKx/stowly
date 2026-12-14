@@ -322,6 +322,60 @@ def test_a_foreign_hostapd_conf_is_not_taken_over():
         ap.setup_from_07(HOSTAPD_07.replace("channel=11", "channel=99"), None)
 
 
+def test_taken_over_beside_a_cable_in_the_network_of_the_certificate_is_a_conflict():
+    taken = ap.setup_from_07(HOSTAPD_07, address_unit_07())
+    # Das alte eigene WLAN läuft noch unter 10.71.83.1; eth0 hängt im Heimnetz.
+    cable = ap.parse_interfaces(ip_json(wlan0=f"{OLD_AP}/24", eth0=f"{PI}/24"))
+    found = ap.migration_conflict(taken, certificate=[address(PI), address(OLD_AP)], interfaces=cable)
+    assert found == f"eth0 liegt im selben Netz wie {PI} aus dem Zertifikat"
+    # Ohne zweite Schnittstelle gilt die Adresse aus dem Zertifikat; eine feste Adresse bleibt, wie sie ist.
+    alone = ap.parse_interfaces(ip_json(wlan0=f"{OLD_AP}/24"))
+    for interfaces in (alone, {}):
+        assert ap.migration_conflict(taken, certificate=[address(PI)], interfaces=interfaces) is None
+    fixed = ap.setup_from_07(HOSTAPD_07, address_unit_07("192.168.50.1/24"))
+    assert ap.migration_conflict(fixed, certificate=[address(PI)], interfaces=cable) is None
+    # Stößt das Zertifikat schon jetzt an, nennt der Grund diese Schnittstelle (hier ein WLAN-Stick im Heim-WLAN).
+    stick = ap.parse_interfaces(
+        ip_json(wlan0=f"{OLD_AP}/24", eth0="192.168.7.30/24", wlan1="192.168.1.25/24")
+    )
+    found = ap.migration_conflict(taken, certificate=[address(PI)], interfaces=stick)
+    assert found == f"wlan1 liegt im selben Netz wie {PI} aus dem Zertifikat"
+
+
+@pytest.mark.parametrize(
+    "certificate",
+    [[], [OLD_AP], ["192.168.7.20", OLD_AP]],
+    ids=["ohne", "nur-10.71.83.1", "frueheres-heimnetz"],
+)
+def test_taken_over_beside_a_cable_in_the_home_network_keeps_10_71_83_1(certificate):
+    """install.sh übernimmt vor dem Koppeln. Das läuft dann über das Kabel und setzt dessen Adresse an die
+    erste Stelle des Zertifikats; das Netz um sie läge in dem von eth0. Was das Zertifikat jetzt nennt, zählt
+    dafür nicht."""
+    taken = ap.setup_from_07(HOSTAPD_07, address_unit_07())
+    cable = ap.parse_interfaces(ip_json(wlan0=f"{OLD_AP}/24", eth0="192.168.1.30/24"))
+    found = ap.migration_conflict(
+        taken, certificate=[address(entry) for entry in certificate], interfaces=cable
+    )
+    assert found == "eth0 hängt mit 192.168.1.30/24 im Heimnetz"
+    # Nach dem Koppeln über das Kabel stieße die Adresse aus dem Zertifikat mit eth0 zusammen.
+    paired = ap.make_plan(
+        interface="wlan0", override=None, certificate=[address("192.168.1.30"), address(OLD_AP)]
+    )
+    assert ap.conflicts(paired, cable) == [("eth0", IPv4Interface("192.168.1.30/24"))]
+
+
+@pytest.mark.parametrize("other", ["169.254.10.20/16", "100.64.0.5/10", None])
+def test_a_second_interface_outside_the_home_network_is_no_conflict(other):
+    """Nur eine Adresse, die fürs eigene WLAN taugte, käme beim Koppeln vorn ins Zertifikat: Link-local (ohne
+    DHCP), ein VPN im Adressraum der Anbieter oder eine Schnittstelle ohne Adresse zählen nicht."""
+    taken = ap.setup_from_07(HOSTAPD_07, address_unit_07())
+    interfaces = ap.parse_interfaces(ip_json(wlan0=f"{OLD_AP}/24", eth0=other))
+    assert (
+        ap.migration_conflict(taken, certificate=[address(PI), address(OLD_AP)], interfaces=interfaces)
+        is None
+    )
+
+
 # --- Modus und Reichweite ---------------------------------------------------------------------------------------
 
 
@@ -533,6 +587,12 @@ def test_the_state_says_whether_the_mode_survives_power_off():
         clock=lambda: 123.5,
     )
     assert switching.since == 123.5 and not switching.persistent
+    # Das eigene WLAN aus 0.7.x, nicht übernommen: Es startet bei jedem Start von selbst wieder.
+    old = {"switching": False, "error": None, "power": RadioPower.NORMAL, "interface": "wlan0"}
+    old.update(address=None, txpower=None, setup=None, saved=ap.Saved(), from_07=True)
+    running = ap.build_state(mode=NetworkMode.OWN, **old)
+    assert running.persistent and running.own_ssid is None
+    assert not ap.build_state(mode=NetworkMode.HOME, **old).persistent
     with pytest.raises(ValueError):
         ap.build_state(
             mode=NetworkMode.HOME,
@@ -563,6 +623,16 @@ def test_status_in_sentences():
     assert f"Letzter Fehler: {network.ERRORS['power_failed']}" in lines
     assert ap.describe(state, ap.Saved(), short=True) == [lines[0]]
     assert ap.describe(None, ap.Saved())[0].startswith("WLAN: unbekannt")
+    # Das eigene WLAN läuft, ist aber nicht eingerichtet (aus 0.7.x, nicht übernommen): ohne Namen.
+    old = network.HelperState(mode=NetworkMode.OWN, address=OLD_AP)
+    lines = ap.describe(old, ap.Saved())
+    assert lines[0] == "WLAN: eigenes WLAN, gilt auch nach Strom aus und an"
+    assert lines[3] == (
+        "Eigenes WLAN: läuft, aber nicht mit access-point.sh eingerichtet (etwa aus 0.7.x); "
+        "umschalten geht erst danach"
+    )
+    home = ap.describe(network.HelperState(mode=NetworkMode.HOME), ap.Saved())
+    assert home[3] == "Eigenes WLAN: nicht eingerichtet (access-point.sh)"
 
 
 # --- Aufruf aus den Skripten -------------------------------------------------------------------------------------
@@ -715,6 +785,16 @@ def test_the_state_is_written_for_the_service(monkeypatch, capsys, files):
     assert lines[0] == "WLAN: Heim-WLAN, gilt auch nach Strom aus und an (Wechsel läuft)"
 
 
+def test_the_state_of_an_own_network_of_0_7_not_taken_over(monkeypatch, capsys, tmp_path):
+    state = tmp_path / "state.json"
+    arguments = ("state", str(state), "--mode", "own", "--switching", "0", "--setup", str(tmp_path / "fehlt"))
+    assert run(monkeypatch, capsys, *arguments)[0] == 0
+    assert not network.parse_state(json.loads(state.read_text(encoding="ascii"))).persistent
+    assert run(monkeypatch, capsys, *arguments, "--from-07")[0] == 0
+    written = network.parse_state(json.loads(state.read_text(encoding="ascii")))
+    assert (written.mode, written.own_ssid, written.persistent) == (NetworkMode.OWN, None, True)
+
+
 def test_migrate_takes_over_a_setup_of_0_7(monkeypatch, capsys, tmp_path):
     hostapd = tmp_path / "hostapd.conf"
     hostapd.write_text(HOSTAPD_07, encoding="utf-8")
@@ -738,3 +818,48 @@ def test_migrate_takes_over_a_setup_of_0_7(monkeypatch, capsys, tmp_path):
     assert PASSWORD not in text
     missing = run(monkeypatch, capsys, "migrate", "--hostapd", str(tmp_path / "fehlt"), "--out", str(out))
     assert missing[0] == 1
+
+
+def test_migrate_keeps_10_71_83_1_beside_a_cable_in_the_same_network(monkeypatch, capsys, files, tmp_path):
+    etc, _ = files  # Zertifikat für 192.168.1.20 und 10.71.83.1
+    hostapd = tmp_path / "hostapd.conf"
+    hostapd.write_text(HOSTAPD_07, encoding="utf-8")
+    unit = tmp_path / "stowly-ap-address.service"
+    unit.write_text(address_unit_07(), encoding="utf-8")
+    out = tmp_path / "uebernommen.conf"
+    arguments = ("migrate", "--config", str(etc / "stowly-print.toml"), "--hostapd", str(hostapd),
+                 "--address-unit", str(unit), "--out", str(out))  # fmt: skip
+    code, text, err = run(
+        monkeypatch, capsys, *arguments, stdin=ip_json(wlan0=f"{OLD_AP}/24", eth0=f"{PI}/24")
+    )
+    assert (code, err) == (0, "")
+    assert text == (
+        "„Stowly-Keller“, Kanal 11, Land DE, feste Adresse 10.71.83.1/24 wie bisher "
+        f"(eth0 liegt im selben Netz wie {PI} aus dem Zertifikat)\n"
+    )
+    assert ap.read_setup(out) == setup(channel=11, address=ap.FALLBACK)
+    # Ohne Kabel nimmt das eigene WLAN ab dem nächsten Start die Adresse aus dem Zertifikat.
+    code, text, err = run(monkeypatch, capsys, *arguments, stdin=ip_json(wlan0=f"{OLD_AP}/24"))
+    assert (code, text, err) == (0, "„Stowly-Keller“, Kanal 11, Land DE\n", "")
+    assert ap.read_setup(out) == setup(channel=11)
+
+
+def test_migrate_keeps_10_71_83_1_beside_a_cable_before_the_first_pairing(monkeypatch, capsys, tmp_path):
+    """Ohne Zertifikat (oder mit einem aus einem früheren Heimnetz): Das Koppeln danach über das Kabel brächte
+    dessen Adresse vorn ins Zertifikat."""
+    hostapd = tmp_path / "hostapd.conf"
+    hostapd.write_text(HOSTAPD_07, encoding="utf-8")
+    out = tmp_path / "uebernommen.conf"
+    code, text, err = run(
+        monkeypatch,
+        capsys,
+        "migrate", "--config", str(tmp_path / "fehlt.toml"), "--hostapd", str(hostapd), "--out", str(out),
+        stdin=ip_json(wlan0=f"{OLD_AP}/24", eth0="192.168.1.30/24"),
+    )  # fmt: skip
+    assert (code, err) == (0, "")
+    assert text == (
+        "„Stowly-Keller“, Kanal 11, Land DE, feste Adresse 10.71.83.1/24 wie bisher "
+        "(eth0 hängt mit 192.168.1.30/24 im Heimnetz)\n"
+    )
+    assert ap.read_setup(out) == setup(channel=11, address=ap.FALLBACK)
+    assert PASSWORD not in text

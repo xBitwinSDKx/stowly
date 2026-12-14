@@ -10,9 +10,12 @@
  * - iPhone: Die Mehrfachkamera („Triple", „Dual Wide") wechselt selbstständig die Linse
  *   (WebKit 262416). Gemieden wird sie, weil sie nicht die Hauptkamera ist; die Wahl merkt sich
  *   die App (`prefs.scan_camera_id`) und prüft beim Start nur noch den Namen.
- * - Android: Die Namen („camera2 0, facing back") verraten keine Hauptkamera. Dort wird weiter nach
- *   Fähigkeiten (`getCapabilities()`) gewählt, denn `facingMode: "environment"` kann eine
- *   Weitwinkel-Linse ohne Autofokus liefern: bevorzugt eine Kamera mit Dauerfokus.
+ * - Android: Die Namen („camera2 0, facing back") verraten keine Hauptkamera. Dort bleibt die
+ *   gemerkte Kamera, wenn sie nicht nach vorn blickt. Sonst wählt der Browser (`facingMode:
+ *   "environment"`), und nur wenn seine Kamera erkennbar nicht taugt (`shouldLookForBetterCamera`,
+ *   etwa eine Weitwinkel-Linse ohne Autofokus), wird nach Fähigkeiten (`getCapabilities()`)
+ *   gesucht: bevorzugt eine Kamera mit Dauerfokus. Die Reihenfolge steht in scanner.ts
+ *   (`openPreferred`).
  * - Taschenlampe und Zoom gibt es nur, wenn die Kamera sie meldet.
  */
 

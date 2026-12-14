@@ -45,7 +45,7 @@ from stowly_print.config import (
 from stowly_print.drivers import PrinterConfig
 
 cryptography = pytest.importorskip("cryptography")
-from cert_support import HomeCa, write_pair  # noqa: E402
+from cert_support import PASSWORD_TEXT, HomeCa, key_pem, write_pair  # noqa: E402
 from cryptography import x509  # noqa: E402
 from cryptography.hazmat.primitives import hashes, serialization  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
@@ -742,9 +742,25 @@ def test_when_stowly_refuses_nothing_is_written(paths, status):
 def test_a_certificate_for_another_key_is_not_written(paths):
     stowly = FakeStowly()
     stowly.wrong_key = True
-    with pytest.raises(pairing.PairingError, match="passt nicht zum Schlüssel"):
+    with pytest.raises(pairing.PairingError) as caught:
         run_pair(stowly, paths)
+    assert str(caught.value) == (
+        "Das Zertifikat von Stowly taugt nicht für HTTPS. Der Schlüssel passt nicht zum Zertifikat."
+    )
     assert not paths.tls.exists()
+
+
+def test_the_check_of_the_key_names_the_reason_as_a_sentence_of_its_own(tmp_path):
+    # Den Schlüssel erzeugt das Koppeln selbst, ohne Kennwort. Hätte er doch eins, stünde der Grund ganz da.
+    key = ec.generate_private_key(ec.SECP256R1())
+    issued = FakeStowly().issue(key.public_key(), ["192.168.1.20"], [])
+    with pytest.raises(pairing.PairingError) as caught:
+        pairing.check_key_pair(
+            tmp_path,
+            key_pem(key, b"geheim"),
+            issued.public_bytes(serialization.Encoding.PEM).decode("ascii"),
+        )
+    assert str(caught.value) == f"Das Zertifikat von Stowly taugt nicht für HTTPS. {PASSWORD_TEXT}"
 
 
 def test_without_an_address_in_the_home_network_there_is_no_pairing(paths):
@@ -2134,6 +2150,34 @@ def test_the_selftest_checks_http_https_and_prints_a_label(services):
     assert job["data"]["subtitle"] == "stowly-drucker · Stowly"
 
 
+# Erst OpenSSL 3 verlangt im strengen Modus den Authority Key Identifier; vorher gibt es hier nichts zu prüfen.
+@pytest.mark.skipif(ssl.OPENSSL_VERSION_INFO < (3,), reason="Erst OpenSSL 3 prüft so streng.")
+def test_the_selftest_trusts_the_certificate_of_stowly_with_the_flags_of_python_3_13(services, monkeypatch):
+    """Python 3.13 (Raspberry Pi OS Trixie) setzt in ``create_default_context`` VERIFY_X509_STRICT und
+    VERIFY_X509_PARTIAL_CHAIN. Streng geprüft scheitert ein Zertifikat ohne Authority Key Identifier, wie es
+    ``FakeStowly`` ausstellt. Hier gelten dieselben Flags auch unter 3.12: Der Selbsttest schaltet STRICT ab."""
+    paths, _stowly, _handler = services
+    original = ssl.create_default_context
+
+    def like_python_3_13(*args: Any, **kwargs: Any) -> ssl.SSLContext:
+        context = original(*args, **kwargs)
+        context.verify_flags |= ssl.VERIFY_X509_STRICT | ssl.VERIFY_X509_PARTIAL_CHAIN
+        return context
+
+    monkeypatch.setattr(ssl, "create_default_context", like_python_3_13)
+    # Mit diesen Flags allein lehnte die Prüfung das Zertifikat ab.
+    https = load_config(paths.config).https
+    assert https is not None
+    strict = ssl.create_default_context(cafile=str(paths.tls / "ca.crt"))
+    with pytest.raises(ssl.SSLCertVerificationError):
+        pairing._get("127.0.0.1", https.port, "/v1/health", context=strict, server_name=pairing.AP_ADDRESS)
+    checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
+    assert checks["HTTPS"].ok, checks["HTTPS"].message
+    assert checks["HTTPS"].message.startswith(
+        f"Zertifikat von Stowly gilt (geprüft gegen {paths.tls / 'ca.crt'})"
+    )
+
+
 def test_without_a_ready_printer_or_with_no_test_print_nothing_is_printed(services):
     paths, _stowly, handler = services
     handler.ready = False
@@ -2472,6 +2516,41 @@ def test_a_foreign_certificate_in_tls_stops_pairing_before_the_code_is_used(path
     assert pairing.CERT_COMMAND == "sudo /opt/stowly-print/venv/bin/python -P -m stowly_print cert"
 
 
+@pytest.mark.skipif(os.name != "posix", reason='Unter Windows beginnt mit „//" ein Pfad im Netz.')
+def test_two_leading_slashes_point_into_tls_like_one(paths, tmp_path):
+    """Linux liest „//etc/stowly-print/tls/pi.crt" wie „/etc/stowly-print/tls/pi.crt"; normpath und pathlib
+    lassen genau zwei führende Schrägstriche aber stehen. Sicherheitsnetz, Pfadregel und die Ausgabe nach dem
+    Koppeln gehen trotzdem von tls/ aus, wie bei einem Schrägstrich."""
+    crt, key = own_config(paths, tmp_path, paths.tls)
+    doubled = Path("/" + str(crt)), Path("/" + str(key))
+    assert str(doubled[0]).startswith("//") and doubled[0] != crt
+
+    def seen(certificate: Path, secret: Path) -> tuple[Any, ...]:
+        """Was foreign_certificate, https_listener und _own_certificate aus diesem [https] machen."""
+        https = Listener("0.0.0.0", 8443, certificate, secret)
+        config = dataclasses.replace(full_config(tmp_path), https=https)
+        paths.config.write_text(dump_config(config), encoding="utf-8")
+        assert load_config(paths.config).https == https
+        found = pairing.foreign_certificate(paths)
+        notes: list[str] = []
+        listener = pairing.https_listener(config, paths.tls, notes)
+        facts = found.facts if found is not None else None
+        return facts, listener, notes, pairing._own_certificate(config, paths.tls)
+
+    in_tls = Listener("0.0.0.0", 8443, paths.tls / "pi.crt", paths.tls / "pi.key")
+    expected = (pairing.read_facts(crt), in_tls, [], None)
+    assert seen(crt, key) == expected
+    assert seen(*doubled) == expected
+    # pair hält an, bevor es den Code einlöst, und nennt die Dateien, wie [https] sie nennt.
+    before = {path: path.read_bytes() for path in (crt, key, paths.config)}
+    stowly = FakeStowly()
+    with pytest.raises(pairing.PairingStopped) as caught:
+        run_pair(stowly, paths)
+    assert f"{pairing.CERT_COMMAND} --own {doubled[0]} {doubled[1]}" in str(caught.value)
+    assert stowly.requests == []
+    assert {path: path.read_bytes() for path in (crt, key, paths.config)} == before
+
+
 def test_an_unreadable_file_in_tls_counts_as_foreign_too(paths, tmp_path):
     crt, _key = own_config(paths, tmp_path, paths.tls)
     crt.write_text("kein Zertifikat\n")
@@ -2802,7 +2881,7 @@ def test_a_key_with_a_password_is_named_in_the_selftest(services):
         )
     )
     checks = by_name(pairing.selftest(paths.config, tls=paths.tls, test_print=False))
-    assert not checks["HTTPS"].ok and "mit Kennwort geschützt" in checks["HTTPS"].message
+    assert not checks["HTTPS"].ok and checks["HTTPS"].message == f"HTTPS geht nicht: {PASSWORD_TEXT}"
 
 
 def test_the_role_names_loaded_and_configured_paper(services):

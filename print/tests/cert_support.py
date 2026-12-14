@@ -19,6 +19,13 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 PI_ADDRESS = "192.168.1.20"
 PI_NAME = "stowly-drucker.local"
 
+# Der ganze Wortlaut zu einem Schlüssel mit Kennwort (``certificate.PASSWORD``), wie ihn jede Meldung einsetzt:
+# ein ganzer Satz mit Punkt, auch wenn dahinter noch etwas kommt.
+PASSWORD_TEXT = (
+    "Der Schlüssel ist mit Kennwort geschützt; der Dienst startet ohne Eingabe und kann ihn nicht öffnen. "
+    "Ohne Kennwort ablegen: openssl pkey -in ALT.key -out NEU.key."
+)
+
 
 def new_key() -> ec.EllipticCurvePrivateKey:
     return ec.generate_private_key(ec.SECP256R1())

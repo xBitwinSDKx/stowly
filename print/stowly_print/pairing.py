@@ -77,6 +77,7 @@ from stowly_print.certificate import (
     first_certificate_der,
     from_last_pairing,
     hidden_from_service,
+    path_text,
     read_facts,
     read_purpose,
     secure_urls,
@@ -517,7 +518,8 @@ def check_key_pair(folder: Path, key_pem: bytes, certificate_pem: str) -> None:
     try:
         check_pair(certificate, key)
     except TlsProblem as exc:
-        raise PairingError(f"Das Zertifikat von Stowly passt nicht zum Schlüssel des Pi ({exc}).") from None
+        # Der Grund ist ein ganzer Satz (seit 0.8.0), etwa „Der Schlüssel passt nicht zum Zertifikat."
+        raise PairingError(f"Das Zertifikat von Stowly taugt nicht für HTTPS. {exc}") from None
 
 
 # --- Anfragen an Stowly --------------------------------------------------------------------------
@@ -904,8 +906,11 @@ def app_urls(state: Mapping[str, Any] | None) -> list[str] | None:
 
 
 def inside(path: Path, folder: Path) -> bool:
-    """Liegt ``path`` in ``folder``? Verglichen wird der Pfadtext, ohne Verweisen zu folgen."""
-    return Path(os.path.normpath(path)).is_relative_to(Path(os.path.normpath(folder)))
+    """Liegt ``path`` in ``folder``? Verglichen wird der Pfadtext (``path_text``), ohne Verweisen zu folgen.
+
+    Unter Linux liegt auch „//etc/stowly-print/tls/pi.crt" in ``/etc/stowly-print/tls``.
+    """
+    return Path(path_text(path)).is_relative_to(Path(path_text(folder)))
 
 
 @dataclass(frozen=True)

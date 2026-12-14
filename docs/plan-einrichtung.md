@@ -252,7 +252,7 @@ Das Vorgabe-Repository kommt aus dem Image (`STOWLY_UPDATE_REPO_DEFAULT`).
 **Kern** (`web/src/contract/core.ts`, `core/index.ts`, `core/http.ts`)
 - `SyncStatus.server_configured` kommt aus `GET /api/health`; heute wird der Wert verworfen.
 - `session.createPassword(password, deviceName)` meldet danach an, wie die Anmeldung. Dazu `session.changePassword(current, next)`.
-- `setup.load()` und `setup.update(changes)`; `setup.reachesSecurely(origin)` prüft per no-cors und wirft nie.
+- `setup.load()` und `setup.update(changes)`; `setup.reachesSecurely(origin)` prüft per no-cors und wirft nie. Seit 0.8.0 sagt `setup.secureCheckMayPrompt(origin)` ohne Anfrage ins Netz, ob diese Prüfung die Nachfrage des Browsers nach dem lokalen Netzwerk auslösen kann.
 - `serverConfig.load()` und `update()`. Ein neuer Push-Kontakt setzt den Push-Zustand zurück (`push.serverChanged()`).
 - `printers.pair(…)`, `pairing(id)`, `cancelPairing(id)`. Ist ein Drucker gekoppelt, aber lokal noch nicht da, stößt der Kern einen Abgleich an.
 

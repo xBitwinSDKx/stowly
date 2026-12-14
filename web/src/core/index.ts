@@ -39,6 +39,7 @@ import {
   isValidBarcode,
   PRODUCT_LOOKUP_WAIT_S,
   PROTOCOL_VERSION,
+  SECURE_CHECK_TIMEOUT_MS,
   type AppState,
   type Core,
   type CoreErrorCode,
@@ -63,8 +64,17 @@ import { DEFAULT_DB_NAME, type StoredSession } from "./db";
 import { ApiClient, type FetchLike } from "./http";
 import { clearImages, preloadImages } from "./images";
 import { derived, Signal } from "./live";
-import { readPermission, watchPermissions, type PermissionReader, type PermissionWatcher } from "./print/address";
+import {
+  addressSpaceOf,
+  readPermission,
+  watchPermissions,
+  type AddressSpace,
+  type PermissionReader,
+  type PermissionReading,
+  type PermissionWatcher,
+} from "./print/address";
 import { PrintServiceClient } from "./print/client";
+import { PERMISSION_PROMPT_TIMEOUT_MS } from "./print/connect";
 import { DeliveryEngine, PRINT_LOCK_NAME } from "./print/engine";
 import { DeliveryScheduler } from "./print/scheduler";
 import { PushController, type PushEnvironment } from "./push/device";
@@ -428,6 +438,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
   // ---------------------------------------------------------------- Etiketten zustellen
 
   const printClient = new PrintServiceClient(fetchFn);
+  const readNetwork: PermissionReader = options.permissions ?? readPermission;
   const delivery = new DeliveryEngine({
     store,
     client: printClient,
@@ -435,7 +446,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
     lockName: dbName === DEFAULT_DB_NAME ? PRINT_LOCK_NAME : `${PRINT_LOCK_NAME}:${dbName}`,
     isSecureContext: () => app.get()?.secure_context !== false,
     isHttpsPage: () => options.httpsPage ?? (typeof location !== "undefined" && location.protocol === "https:"),
-    readPermission: options.permissions ?? readPermission,
+    readPermission: readNetwork,
     onChange: () => scheduler.notifyChange(),
     onUnauthorized: (token) => store.markRevoked(token).catch(() => undefined),
     requestSync: () => {
@@ -865,6 +876,62 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
   /** Etiketten gestalten und Produktdaten neu abfragen (seit 0.5.0): nachgeladen, siehe `later`. */
   const labels = () => import("./labels").then((module) => module.createLabels(runtime, fetchFn, { syncFirst: printRuntime.syncFirst, synced: () => void scheduler.request(true) }));
 
+  // ---------------------------------------------------------------- Einrichtung: Vertraut dieses Gerät HTTPS?
+
+  /** Die Erlaubnis für das lokale Netzwerk; "unknown", wenn sie sich nicht lesen lässt. */
+  async function networkPermission(space: AddressSpace): Promise<PermissionReading> {
+    try {
+      return await readNetwork(space);
+    } catch {
+      return "unknown";
+    }
+  }
+
+  /**
+   * Seit 0.8.0: Kann eine Anfrage in diesen Adressraum die Nachfrage des Browsers auslösen?
+   * `permission`: die Erlaubnis, eben gelesen. Dieselbe Regel wie beim Direktdruck (print/connect.ts
+   * und engine.ts): Die Erlaubnis ist noch offen, und das Gerät hat nicht gelernt, dass der Browser
+   * dort gar nicht fragt. Ohne sicheren Kontext nie: Dort bietet der Browser die Erlaubnis gar nicht
+   * an (docs/recherche.md, 2), und der Direktdruck schickt dann nichts.
+   */
+  async function mayPrompt(space: AddressSpace, permission: PermissionReading): Promise<boolean> {
+    if (permission !== "prompt" || app.get()?.secure_context === false) {
+      return false;
+    }
+    await ready;
+    return !store.snapshot.openNetworks.includes(space);
+  }
+
+  /** `setup.secureCheckMayPrompt`: ohne Anfrage ins Netz. */
+  async function secureCheckMayPrompt(origin: string): Promise<boolean> {
+    const space = addressSpaceOf(origin);
+    return mayPrompt(space, await networkPermission(space));
+  }
+
+  /**
+   * `setup.reachesSecurely`, seit 0.8.0 nach den Regeln des Direktdrucks (docs/etiketten.md, 4.1 und
+   * 5.6). Kann die Anfrage die Nachfrage des Browsers auslösen, hält er sie an, bis der Anwender
+   * geantwortet hat; dafür bekommt sie wie dort bis zu `PERMISSION_PROMPT_TIMEOUT_MS` (15 s) statt
+   * `SECURE_CHECK_TIMEOUT_MS`. Sonst stünde nach 4 s „nicht bestätigt“, auch wenn der Anwender gleich
+   * darauf erlaubt. Und sie lernt: Kam eine Antwort, und stand die Erlaubnis davor und danach auf
+   * „noch offen“, hat der Browser nicht gefragt; er fragt in diesem Adressraum auch künftig nicht.
+   * Von da an prüft die Einrichtung von selbst, und der Direktdruck stellt dort von selbst zu.
+   */
+  async function reachesSecurely(origin: string): Promise<boolean> {
+    const space = addressSpaceOf(origin);
+    const before = await networkPermission(space);
+    const timeoutMs = (await mayPrompt(space, before)) ? PERMISSION_PROMPT_TIMEOUT_MS : SECURE_CHECK_TIMEOUT_MS;
+    const reached = await api.reachesSecurely(origin, timeoutMs);
+    if (reached && before === "prompt" && (await networkPermission(space)) === "prompt") {
+      await ready;
+      // Ohne lokale Datenbank (oder solange ein älterer Tab sie festhält) gibt es nichts zu merken.
+      if (storageAvailable) {
+        await store.markNetworkOpen(space).catch(() => undefined);
+      }
+    }
+    return reached;
+  }
+
   // ---------------------------------------------------------------- Die Schnittstelle
 
   const core: StowlyCore = {
@@ -1126,9 +1193,8 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       update(changes) {
         return runtime.server((token) => api.updateSetup(token, changes));
       },
-      reachesSecurely(origin) {
-        return api.reachesSecurely(origin);
-      },
+      reachesSecurely,
+      secureCheckMayPrompt,
     },
 
     // Einstellungen des Servers (Protokoll 11.7).

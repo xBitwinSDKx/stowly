@@ -237,6 +237,8 @@ function fieldsHeight(kind: LabelKind, fields: readonly LabelField[]): number {
 
 /** Die Sätze, mit denen die Attrappe ablehnt, wie in server/stowly/labels.py. */
 export const MOCK_TOO_SHORT = "Für so viele Felder ist das Etikett zu kurz: ein Feld weglassen, kleiner wählen oder länger machen.";
+// Übereinander nennt der Server seit 0.8.0 nur, was wirklich hilft (kleinste Schrift, kleinerer QR-Code,
+// drehen, andere Anordnung); die Attrappe bleibt beim groben Satz.
 const TOO_SMALL = "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen oder kleiner wählen.";
 const NO_QR_FITS = "Auf dieses Papier passt kein QR-Code, der sich sicher scannen lässt: ein breiteres Papier nehmen.";
 const QR_TOO_LARGE_LONGER = "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder das Etikett länger machen.";

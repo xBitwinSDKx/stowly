@@ -23,7 +23,7 @@ import {
   imageSize,
   isFakeDefault,
 } from "./testing/fake-labels";
-import type { FakeNetwork } from "./testing/fake-api";
+import type { FakeCall, FakeNetwork } from "./testing/fake-api";
 import { commandsOf, disposeAll, expectCoreError, firstZoneId, signedIn, value } from "./testing/harness";
 
 afterEach(() => {
@@ -220,6 +220,36 @@ describe("Etiketten gestalten seit 0.8.0: was hinausgeht", () => {
     expect((await expectCoreError(core.labels.save(state.design), "invalid")).message).toBe("Die Anfrage entspricht nicht dem Vertrag.");
     network.respondWith = (call) => (call.method === "PUT" ? refusedByOldServer(["body", "package", "qr", "module_px"], "less_than_equal", "Input should be less than or equal to 24") : null);
     expect((await expectCoreError(core.labels.save(state.design), "invalid")).message).toBe("Die Anfrage entspricht nicht dem Vertrag.");
+  });
+
+  it("hält eine unbekannte Lage des QR-Codes nur dann für einen Server vor 0.8.0, wenn dort „übereinander“ hinausging (seit 0.8.0)", async () => {
+    const { core, network } = await signedIn();
+    const state = await core.labels.design();
+    const enumAt = (loc: string[]) => (call: FakeCall) => (call.path === ENDPOINTS.preview_label.path || call.method === "PUT" ? refusedByOldServer(loc, "enum", "Input should be 'left', 'right' or 'stacked'") : null);
+    // Eine Lage, die es nie gab: Auch ein Server 0.8.0 lehnt sie so ab. Kein Satz über 0.8.0.
+    network.respondWith = enumAt(["body", "layout", "qr", "side"]);
+    const bogus = { ...state.design.package, qr: { side: "oben", size: "m" } } as unknown as LabelLayout;
+    const preview = await expectCoreError(core.labels.preview({ kind: "package", paper: "62", layout: bogus, data: null }), "invalid");
+    expect(preview.message).toBe("Die Anfrage entspricht nicht dem Vertrag.");
+    expect(preview.details).toMatchObject({ errors: [{ loc: ["body", "layout", "qr", "side"], type: "enum" }] });
+    // Beim Speichern zählt die Gestaltung an der Stelle: „übereinander“ beim Etikett der Packung,
+    // aber der Fehler steht an der Zone mit ihrer erfundenen Lage.
+    network.respondWith = enumAt(["body", "zone", "qr", "side"]);
+    const mixed = {
+      ...state.design,
+      package: { ...state.design.package, qr: { side: "stacked" as const, size: "m" as const } },
+      zone: { ...state.design.zone, qr: { side: "oben", size: "m" } },
+    } as unknown as LabelDesign;
+    expect((await expectCoreError(core.labels.save(mixed), "invalid")).message).toBe("Die Anfrage entspricht nicht dem Vertrag.");
+    // Steht „übereinander“ an der Stelle, ist es der alte Server.
+    network.respondWith = enumAt(["body", "package", "qr", "side"]);
+    expect((await expectCoreError(core.labels.save(mixed), "invalid")).message).toBe(NEEDS_SERVER_080);
+    network.respondWith = null;
+
+    // Ebenso mit der Nachbildung, die eine erfundene Lage jetzt mit ihrer Stelle meldet wie der Server.
+    const refused = await expectCoreError(core.labels.save({ ...state.design, package: bogus }), "invalid");
+    expect(refused.message).toBe(FAKE_NOT_CONTRACT);
+    expect(refused.details).toMatchObject({ errors: [{ loc: ["body", "package", "qr", "side"], type: "enum" }] });
   });
 });
 

@@ -111,12 +111,29 @@ export function withoutDefaults(design: LabelDesign): LabelDesign {
   return { ...design, package: layoutWithoutDefaults(design.package), zone: layoutWithoutDefaults(design.zone) };
 }
 
+/** Der Wert im gesendeten Rumpf an der Stelle eines Fehlers (`loc`, ohne das führende "body"); undefined, wo es sie nicht gibt. */
+function sentAt(body: unknown, loc: readonly string[]): unknown {
+  let value = body;
+  for (const key of loc[0] === "body" ? loc.slice(1) : loc) {
+    if (Array.isArray(value)) {
+      value = value[Number(key)];
+    } else if (isRecord(value)) {
+      value = value[key];
+    } else {
+      return undefined;
+    }
+  }
+  return value;
+}
+
 /**
  * Lehnt hier ein Server vor 0.8.0 die Angaben seit 0.8.0 ab? Er antwortet 422 mit den Fehlern von
  * pydantic: ein unbekannter Schlüssel (`extra_forbidden`) oder „übereinander“ als unbekannte Lage
- * (`enum` an `qr.side`; links und rechts kennt er).
+ * (`enum` an `qr.side`; links und rechts kennt er). Ein `enum` an `qr.side` zählt nur, wenn an dieser
+ * Stelle „übereinander“ hinausging: Eine Lage, die es nie gab, lehnt auch ein Server 0.8.0 so ab.
+ * `body` ist der Rumpf, wie er hinausging.
  */
-function rejectsSince080(error: unknown): error is CoreError {
+function rejectsSince080(error: unknown, body: unknown): error is CoreError {
   if (!isCoreError(error, "invalid") || !Array.isArray(error.details.errors)) {
     return false;
   }
@@ -126,16 +143,24 @@ function rejectsSince080(error: unknown): error is CoreError {
     }
     const loc = entry.loc.map(String);
     const last = loc.at(-1) ?? "";
-    return (entry.type === "extra_forbidden" && SINCE_080.has(last)) || (entry.type === "enum" && last === "side" && loc.at(-2) === "qr");
+    if (entry.type === "extra_forbidden") {
+      return SINCE_080.has(last);
+    }
+    return entry.type === "enum" && last === "side" && loc.at(-2) === "qr" && sentAt(body, loc) === "stacked";
   });
 }
 
-/** Ein Fehler, wie die Seite ihn zeigt: Bei einem Server vor 0.8.0 sagt der Satz, was fehlt; die Stelle (`errors`) bleibt. */
-function olderServer(error: unknown): never {
-  if (rejectsSince080(error)) {
-    throw new CoreError("invalid", NEEDS_SERVER_080, { ...error.details });
-  }
-  throw error;
+/**
+ * Wie die Seite einen Fehler zeigt: Bei einem Server vor 0.8.0 sagt der Satz, was fehlt; die Stelle
+ * (`errors`) bleibt. `body` ist der Rumpf, wie er hinausging.
+ */
+function olderServer(body: unknown): (error: unknown) => never {
+  return (error) => {
+    if (rejectsSince080(error, body)) {
+      throw new CoreError("invalid", NEEDS_SERVER_080, { ...error.details });
+    }
+    throw error;
+  };
 }
 
 /** Die Aufrufe dieses Teils, gebaut auf `ApiClient`. */
@@ -192,8 +217,14 @@ export function createLabels(runtime: CoreRuntime, fetchFn: FetchLike, deps: Lab
   return {
     labels: {
       design: () => server((token) => client.design(token, ENDPOINTS.get_label_design)),
-      preview: (input) => server((token) => client.preview(token, { ...input, layout: layoutWithoutDefaults(input.layout) })).catch(olderServer),
-      save: (design) => changed((token) => client.design(token, ENDPOINTS.put_label_design, withoutDefaults(design))).catch(olderServer),
+      preview: (input) => {
+        const body: LabelPreviewInput = { ...input, layout: layoutWithoutDefaults(input.layout) };
+        return server((token) => client.preview(token, body)).catch(olderServer(body));
+      },
+      save: (design) => {
+        const body = withoutDefaults(design);
+        return changed((token) => client.design(token, ENDPOINTS.put_label_design, body)).catch(olderServer(body));
+      },
       reset: () => changed((token) => client.design(token, ENDPOINTS.reset_label_design)),
       async templates(): Promise<LabelTemplatesInfo> {
         await runtime.ready;

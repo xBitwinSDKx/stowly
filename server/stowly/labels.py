@@ -21,7 +21,8 @@ Anordnung, alles in Millimetern der Zeichenfläche und in Leserichtung:
   ohne Zeilen in der Mitte.
 * **Packungs-ID und Einlagerdatum** direkt nacheinander teilen sich eine Zeile: das erste links, das
   zweite rechtsbündig daneben. Übereinander nur auf derselben Seite des QR-Codes und nur, wenn das Datum
-  in seiner kleinsten Schrift neben die ID passt; sonst stehen sie untereinander.
+  in seiner kleinsten Schrift mit etwas Luft neben die ID passt, gemessen wie beim Rendern; sonst stehen sie
+  untereinander.
 * **Senkrecht:** Die letzte Zeile steht unten (0,8 mm Rand) und bekommt, wenn Platz ist, mindestens
   6,8 mm Höhe (die einer Packungs-ID in mittlerer Größe). Die Trennlinie steht mit je 0,6 mm Abstand
   darüber. Die übrigen Zeilen folgen ab 1,5 mm vom oberen Rand mit 0,2 mm Abstand; was an Höhe übrig
@@ -57,15 +58,19 @@ allen Feldern voll. Eine Packungs-ID oder ein Datum, das nur gekürzt passt, ist
 oder gekürzte Namen sind Hinweise für die Vorschau (``preview``).
 
 Sätze: Passt eine Gestaltung nicht, sagt der Satz, was hilft, und nennt seit 0.8.0 nur, was an dieser
-Stelle wirklich hilft. Ein Feld weglassen und kleiner wählen nennt er immer, ein größeres Papier zuletzt.
-Alles andere (länger, drehen, die andere Anordnung des QR-Codes, das kurze Datum, ein kleinerer QR-Code;
-zwei Änderungen zusammen nur, wenn keine allein hilft) rechnet der Generator durch und prüft es wie
-``check``; ist der QR-Code selbst zu groß, genügt, dass er dort Platz hat.
+Stelle wirklich hilft. Ein Feld weglassen und kleiner wählen nennt er immer, ein größeres Papier zuletzt;
+nur bei zu vielen Feldern übereinander nennt er kleiner wählen bloß, wenn alle Felder in der kleinsten
+Schrift passen. Alles andere (länger, drehen, die andere Anordnung des QR-Codes, das kurze Datum, ein
+kleinerer QR-Code; zwei Änderungen zusammen nur, wenn keine allein hilft) rechnet der Generator durch und
+prüft es wie ``check``; ist der QR-Code selbst zu groß, genügt, dass er dort Platz hat. Hilft übereinander
+nur ein kleinerer QR-Code, zeigt die Stelle (``loc``) auf ihn, nicht auf die Felder.
 """
 
 import base64
+import functools
 import math
 import re
+import threading
 from dataclasses import dataclass
 from typing import Any
 
@@ -89,7 +94,7 @@ from stowly.contract.api import (
 )
 from stowly.contract.limits import LIMITS
 from stowly_print import media as catalog
-from stowly_print.render import RenderError, render_with_report, to_png
+from stowly_print.render import Fonts, RenderError, render_with_report, to_png
 from stowly_print.templates import load_builtin
 
 PX_PER_MM = catalog.DPI / catalog.MM_PER_INCH
@@ -118,7 +123,9 @@ MIN_FIXED_EM = 0.9
 ID_WIDTH_EM = 3.07
 # Breite des Einlagerdatums in DejaVu Sans (Ziffern 0,636 Geviert, Punkt 0,318): 13.11.2026 bzw. 13.11.26.
 # Seit 0.8.0 für übereinander: Neben der ID braucht es so viel Platz in seiner kleinsten Schrift und etwas
-# Luft, sonst stehen beide untereinander. Die schmale Spalte im Hochformat hat ihn oft nicht.
+# Luft, sonst stehen beide untereinander. Die schmale Spalte im Hochformat hat ihn oft nicht. Die Schätzung
+# allein genügt nicht: Der Renderer setzt in ganzen Pixeln, und knapp am Rand braucht das Datum bis zu 0,23 mm
+# mehr. Was sie durchlässt, wird deshalb noch gemessen (``_pair_fits``).
 DATE_WIDTH_EM = {LabelDateStyle.LONG: 5.73, LabelDateStyle.SHORT: 4.46}
 PAIR_SPARE_MM = 0.3
 
@@ -665,17 +672,55 @@ def _id_width(ident: _Part, width: float) -> float:
     return min(width, _round1(ident.font.size * ID_WIDTH_EM))
 
 
-def _pair_fits(first: _Part, second: _Part, width: float, date: LabelDateStyle) -> bool:
-    """Passt das Einlagerdatum in seiner kleinsten Schrift neben die Packungs-ID?"""
+# Seit 0.8.0 misst der Generator das Einlagerdatum neben der Packungs-ID so, wie der Renderer es setzt: mit
+# denselben Schriftdateien, aber eigenen Schriften und eigener Sperre. FreeType verträgt keinen gleichzeitigen
+# Zugriff, und die Schriften des Renderers (``default_fonts``) gehören seiner Rendersperre. Jede Messung (Schrift,
+# Größe, Text) geschieht nur einmal; danach kostet sie die Vorschau nichts mehr.
+_MEASURE_FONTS = Fonts()
+_MEASURE_LOCK = threading.Lock()
+
+
+@functools.lru_cache(maxsize=256)
+def _extent_px(font: str, size_px: int, text: str) -> int:
+    """So viele Pixel braucht ``text`` in einer Zeile, wie beim Rendern."""
+    with _MEASURE_LOCK:
+        return _MEASURE_FONTS.face(font, size_px).extent(text)
+
+
+def _box_px(area: Area, x: float, w: float) -> int:
+    """Breite eines Textkastens in Pixeln, so wie der Renderer sie aus der Vorlage rechnet: ``x`` und ``w`` auf
+    0,01 mm wie in der Vorlage, die Zeichenfläche waagerecht in der Mitte des Etiketts, die Kanten auf ganze
+    Pixel gerundet und auf das Etikett beschnitten."""
+    scale = area.scale
+    frame_left = (area.width_px - area.width_mm * scale) / 2
+    x_mm, w_mm = _mm(x), _mm(w)
+    left = round(frame_left + x_mm * scale)
+    right = max(round(frame_left + (x_mm + w_mm) * scale), left + 1)
+    return min(right, area.width_px) - max(left, 0)
+
+
+def _pair_fits(first: _Part, second: _Part, area: Area, date: LabelDateStyle) -> bool:
+    """Übereinander: Passt das Einlagerdatum in seiner kleinsten Schrift neben die Packungs-ID? Erst geschätzt,
+    mit etwas Luft; dann, seit 0.8.0, gemessen wie beim Rendern, mit dem Datum der Grenzdaten: die Schrift in
+    ganzen Pixeln, der Kasten so, wie ``_row_elements`` ihn setzt und der Renderer ihn rundet. So steht nie ein
+    Datum neben der ID, das dort nur gekürzt passte; untereinander passt es dann vielleicht."""
     ident, stored = (first, second) if first.field == LabelFieldName.ID else (second, first)
-    return width - _id_width(ident, width) >= DATE_WIDTH_EM[date] * stored.font.min_size + PAIR_SPARE_MM
+    width = area.width_mm - 2 * SIDE_MM
+    id_width = _id_width(ident, width)
+    if width - id_width < DATE_WIDTH_EM[date] * stored.font.min_size + PAIR_SPARE_MM:
+        return False
+    # Wie in _row_elements: Das Datum steht im Rest der Zeile, rechts neben der ID oder links vor ihr.
+    x = SIDE_MM + id_width if first is ident else SIDE_MM
+    size_px = max(1, round(stored.font.min_size * area.scale))
+    text = LIMIT_DATA[LabelKind.PACKAGE]["stored_short" if date == LabelDateStyle.SHORT else "stored"]
+    return _extent_px(stored.style.font, size_px, text) <= _box_px(area, x, width - id_width)
 
 
 def _pair(
-    parts: list[_Part], width: float | None = None, date: LabelDateStyle = LabelDateStyle.LONG
+    parts: list[_Part], area: Area | None = None, date: LabelDateStyle = LabelDateStyle.LONG
 ) -> list[_Row]:
     """Die Zeilen von oben nach unten. Packungs-ID und Einlagerdatum direkt nacheinander teilen sich eine;
-    mit ``width`` (übereinander) nur, wenn beide nebeneinander passen."""
+    mit ``area`` (übereinander) nur, wenn das Datum daneben passt (``_pair_fits``)."""
     rows: list[_Row] = []
     pair = {LabelFieldName.ID, LabelFieldName.STORED}
     position = 0
@@ -685,7 +730,7 @@ def _pair(
         if (
             following is not None
             and {current.field, following.field} == pair
-            and (width is None or _pair_fits(current, following, width, date))
+            and (area is None or _pair_fits(current, following, area, date))
         ):
             rows.append(_Row((current, following)))
             position += 2
@@ -712,10 +757,9 @@ def _rows(kind: LabelKind, layout: LabelLayout, area: Area) -> tuple[list[_Row],
     if layout.qr.side != LabelQrSide.STACKED:
         return [], _pair(parts)
     split = _split(layout)
-    width = area.width_mm - 2 * SIDE_MM
     above = [part for part in parts if part.index < split]
     below = [part for part in parts if part.index >= split]
-    return _pair(above, width, layout.date), _pair(below, width, layout.date)
+    return _pair(above, area, layout.date), _pair(below, area, layout.date)
 
 
 # --- Senkrecht -------------------------------------------------------------------------------------
@@ -1116,11 +1160,31 @@ def _turned_longer(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout
     return []
 
 
-def _tight_message(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> str:
-    """Zu viele Felder für die Höhe: weglassen und verkleinern hilft immer, dazu länger, drehen oder die
-    andere Anordnung, wo das wirklich passt, und erst wenn nichts davon allein hilft, gedreht und länger.
-    „Zu kurz" heißt es, wo länger allein hilft."""
-    advice = ["ein Feld weglassen", "kleiner wählen"]
+def _tiny(layout: LabelLayout) -> LabelLayout:
+    """Dieselbe Gestaltung mit allen Feldern in der kleinsten Schrift."""
+    fields = [entry.model_copy(update={"size_mm": LABEL_FONT_MM_MIN}) for entry in layout.fields]
+    return layout.model_copy(update={"fields": fields})
+
+
+def _shrinking(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> tuple[bool, bool]:
+    """Übereinander, wenn die Felder nicht in die Höhe passen: Helfen alle Felder in der kleinsten Schrift, und
+    hilft der kleinste QR-Code? Jedes für sich (seit 0.8.0)."""
+    smaller = _smaller(layout)
+    return _works(kind, spec, _tiny(layout)), smaller is not None and _works(kind, spec, smaller)
+
+
+def _tight_message(
+    kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout, *, fonts: bool = True, qr: bool = False
+) -> str:
+    """Zu viele Felder für die Höhe: weglassen hilft immer, dazu länger, drehen oder die andere Anordnung, wo
+    das wirklich passt, und erst wenn nichts davon allein hilft, gedreht und länger. „Zu kurz" heißt es, wo
+    länger allein hilft. Kleiner wählen nennt der Satz mit ``fonts``, daneben wie bis 0.7.1 immer;
+    „QR-Code kleiner wählen" mit ``qr``, nur übereinander (``_shrinking``)."""
+    advice = ["ein Feld weglassen"]
+    if fonts:
+        advice.append("kleiner wählen")
+    if qr:
+        advice.append("QR-Code kleiner wählen")
     longer = _longer_works(kind, spec, layout)
     if longer:
         advice.append("länger machen")
@@ -1221,7 +1285,13 @@ def _explain(
 ) -> tuple[str, tuple[str | int, ...]]:
     """Der Satz zu einem ``_Misfit`` und die Stelle, an der man etwas ändern muss."""
     if isinstance(misfit, _Tight):
-        return _tight_message(kind, spec, layout), ("fields",)
+        if layout.qr.side != LabelQrSide.STACKED:
+            return _tight_message(kind, spec, layout), ("fields",)
+        # Übereinander nimmt der QR-Code den Feldern Höhe, und oft hilft nur ein kleinerer. Dann zeigt die
+        # Stelle auf ihn, nicht auf die Felder (seit 0.8.0).
+        fonts, qr = _shrinking(kind, spec, layout)
+        loc = _qr_loc(layout) if qr and not fonts else ("fields",)
+        return _tight_message(kind, spec, layout, fonts=fonts, qr=qr), loc
     if isinstance(misfit, _NoRoom):
         return _no_room_message(kind, spec, layout), misfit.loc
     if isinstance(misfit, _NoPair):

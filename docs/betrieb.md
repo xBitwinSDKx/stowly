@@ -398,7 +398,7 @@ Stowly startet dann neu und tauscht die Datenbank, bevor etwas sie öffnet. Das 
 - **Kennungen:** Packungen, die erst nach der Sicherung entstanden, behalten ihre Kennungen als reserviert. So bekommt kein schon gedrucktes Etikett eine Kennung ein zweites Mal.
 - **Bring!:** Zu welcher Liste in Home Assistant die gespiegelten Artikel gehören, kommt mit der Sicherung (17.5). Eine Sicherung aus 0.3.x weiß das nicht: Dann vergisst Stowly diese Artikel, ohne etwas abzuhaken, und spiegelt die offenen Einträge neu.
 - **Was wegfällt:** Produktbilder, die kein JPEG, PNG oder WebP sind oder deren Inhalt nicht dazu passt (das Produkt hat dann kein Bild; das Log nennt ihre Zahl), und Kopplungen eines Pi, die in der Sicherung noch offen waren: Sie gelten als abgebrochen, für den Pi einen neuen Kopplungscode erzeugen.
-- **Rückgängig:** Sieben Tage lang hebt Stowly die Datenbank von vor dem Zurückspielen auf (`/data/restore/previous.sqlite3`). Unter „Zurückspielen" stehen so lange **Rückgängig** (holt sie auf demselben Weg zurück, mit Neustart; auch das lässt sich wieder umkehren) und **Alte Datenbank löschen** (danach geht Rückgängig nicht mehr). Nach sieben Tagen löscht Stowly sie selbst.
+- **Rückgängig:** Sieben Tage lang hebt Stowly die Datenbank von vor dem Zurückspielen auf (`/data/restore/previous.sqlite3`). Unter „Zurückspielen" stehen so lange **Rückgängig** (holt sie auf demselben Weg zurück, mit Neustart; auch das lässt sich wieder umkehren) und **Alte Datenbank löschen** (danach geht Rückgängig nicht mehr). Nach sieben Tagen löscht Stowly sie selbst. Stammt sie noch aus 0.7.x (zurückgespielt vor dem Update), bringt Rückgängig zuerst eine Kopie davon auf den eigenen Stand. Auch dann bleibt aus dem laufenden Stowly alles, was der erste Punkt nennt, samt den Zugängen für andere Programme. Die vier Schalter unter „Funktionen“ (Abschnitt 22) sind danach alle an; eine Datenbank aus 0.7.x kennt sie nicht.
 
 **Erster Start auf einem neuen Rechner** (Umzug, Plattenausfall): „Willkommen bei Stowly" bietet neben dem ersten Passwort **Aus einer Sicherung wiederherstellen**:
 
@@ -729,7 +729,7 @@ Danach den Drucker neu einstecken. In der App: Treiber „Brother QL", Modell `Q
 
 Seit 0.3.0 koppelt man den Pi mit einem Befehl, den die App zeigt: im Einrichtungsassistenten (Abschnitt 19.2) oder unter Drucker → „Raspberry Pi koppeln". Der Pi lädt alles von Stowly, bekommt ein Zertifikat der CA von Stowly (Abschnitt 20), und der Drucker erscheint von selbst in der App. Für den Befehl muss Port 8010 im Heimnetz erreichbar sein. Eigene Anleitung samt Prüfliste und dem Weg von Hand: [`../pi/README.md`](../pi/README.md).
 
-**WLAN des Pi umschalten** (seit 0.8.0): Hat der Pi ein eigenes WLAN für den Keller (eingerichtet mit `access-point.sh`), schaltet ihn die App um: auf der Karte des Druckers „WLAN des Pi …“, dann „Heim-WLAN“ oder „Eigenes WLAN“, im eigenen WLAN dazu die „Reichweite“. Danach erreicht ihn nur ein Gerät im gewählten WLAN; bei fester Adresse im Heim-WLAN hat er im eigenen dieselbe. Kommt das eigene WLAN nicht hoch, kehrt der Pi von selbst ins Heim-WLAN zurück. Einrichten, Umschalten von Hand, Reichweite und Fehlersuche: [`../pi/README.md`](../pi/README.md), Abschnitt 6 und „Reichweite“. Eigenes WLAN und Reichweite sind am Gerät noch nicht geprüft.
+**WLAN des Pi umschalten** (seit 0.8.0): Hat der Pi ein eigenes WLAN für den Keller (eingerichtet mit `access-point.sh`), schaltet ihn die App um: auf der Karte des Druckers „WLAN des Pi …“, dann „Heim-WLAN“ oder „Eigenes WLAN“, im eigenen WLAN dazu die „Reichweite“. Danach erreicht ihn nur ein Gerät im gewählten WLAN; bei fester Adresse im Heim-WLAN hat er im eigenen dieselbe. Kommt das eigene WLAN nicht hoch, kehrt der Pi von selbst ins Heim-WLAN zurück. Ein eigenes WLAN aus 0.7.x übernimmt `install.sh` beim Aktualisieren; hängt der Pi dabei über eine andere Schnittstelle im Heimnetz (meist ein Netzwerkkabel), bleibt es bei `10.71.83.1`; scheitert die Übernahme, läuft das alte eigene WLAN weiter, nur ohne Umschalten aus der App, bis `access-point.sh` es einrichtet ([`../pi/README.md`](../pi/README.md), Abschnitt 6, „Aus 0.7.x“). Einrichten, Umschalten von Hand, Reichweite und Fehlersuche: [`../pi/README.md`](../pi/README.md), Abschnitt 6 und „Reichweite“. Eigenes WLAN und Reichweite sind am Gerät noch nicht geprüft.
 
 ### 14.5 Schriften und Brother-Bibliothek
 
@@ -1184,6 +1184,7 @@ Beim Direktdruck spricht das Gerät den Pi selbst an, an Stowly vorbei (Abschnit
 
 - **Nur Geräte, die direkt drucken,** brauchen das Vertrauen in die CA hinter dem Zertifikat des Pi: nach dem Koppeln die CA von Stowly (20.3), bei einem eigenen Zertifikat am Pi (seit 0.8.0) die CA, die es ausgestellt hat.
 - **Ein Reverse Proxy vor Stowly ändert daran nichts.** Sein Zertifikat gilt für die App, nicht für den Pi.
+- **Hinter einem Reverse Proxy prüft die Einrichtung** unter „Sichere Verbindung“, ob dieses Gerät der CA von Stowly vertraut (seit 0.8.0). Kann der Browser dabei nach der Erlaubnis fürs lokale Netz fragen (Chrome ab Version 142), steht dort „Nicht geprüft …“, und geprüft wird erst auf „Prüfen“. Dann wartet die Prüfung bis zu 15 Sekunden statt 4, damit Zeit bleibt, die Nachfrage zu beantworten.
 - **Die http-Adresse des Pi hilft einer App über HTTPS kaum:** Der Browser blockt sie als „Mixed Content“. Ausnahme ist Chrome ab Version 142 mit der Erlaubnis fürs lokale Netz. Sonst bleibt „Über die Seite des Druckers drucken“.
 - **Seit 0.8.0 nennt die Karte des Druckers den Grund** (Abschnitt 11) und nach „Verbindung prüfen“, welches Zertifikat der Pi nutzt und bis wann.
 
@@ -1247,11 +1248,11 @@ Seit 0.8.0 lassen sich vier Teile von Stowly für den ganzen Haushalt ausblenden
 - Auf dem Gerät, an dem der Schalter umgelegt wird, sofort, auch ohne Verbindung.
 - Auf den anderen Geräten beim nächsten Abgleich, meist beim Öffnen der App.
 - Eine ältere App, die noch im Speicher eines Handys liegt, kennt die Schalter nicht und zeigt alles, bis sie sich aktualisiert hat (Abschnitt 9).
-- Ein Server vor 0.8.0 lehnt die Änderung ab. Die App sagt es („Die Schalter braucht Stowly 0.8.0 am Server. …“), und der Schalter springt zurück.
+- Ein Server vor 0.8.0 lehnt die Änderung ab, und der Schalter springt zurück. Die App sagt es unter „Funktionen“ („Die Schalter braucht Stowly 0.8.0 am Server. …“) und im Sync-Status („Das Umlegen der Schalter unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt sie nicht.“).
 
 **Was der Server dazu tut:**
 
-- **Vorschläge von Claude aus** (auch mit „Was koche ich?“ aus): Der Server lehnt jede Anfrage nach Vorschlägen und jedes „Prüfen“ des Schlüssels ab, auch von einer älteren App; an Anthropic geht nichts. Ist „Was koche ich?“ an, steht unter „KI-Vorschläge“ dann „Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet; der API-Schlüssel bleibt gespeichert.“ Der Schlüssel bleibt in `/data/secrets` und gilt nach dem Einschalten wieder.
+- **Vorschläge von Claude aus** (auch mit „Was koche ich?“ aus): Der Server lehnt jede Anfrage nach Vorschlägen und jedes „Prüfen“ des Schlüssels ab, auch von einer älteren App; an Anthropic geht nichts. Ein Auftrag, der beim Ausschalten schon läuft, schickt danach nichts mehr dorthin; nur eine schon gesendete Anfrage läuft zu Ende. Endet er deshalb, zählt die Anfrage nicht. Wo die App die Vorschläge noch zeigt, meldet sie dann „Etwas ging schief“ mit dem Satz zum Ausschalten. Ist „Was koche ich?“ an, steht unter „KI-Vorschläge“ dann „Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet; der API-Schlüssel bleibt gespeichert.“ Der Schlüssel bleibt in `/data/secrets` und gilt nach dem Einschalten wieder.
 - **Einkaufsliste aus:** Sie ruht. Einträge zum Mindestbestand führt der Server still weiter. Bring! bekommt nichts, auch kein Abhaken; was in Bring! abgehakt wird, übernimmt Stowly erst nach dem Einschalten (Abschnitt 17). Die Zusammenfassung für Home Assistant meldet die Liste leer (Abschnitt 18). Unter „Home Assistant und Bring!“ sagt die App, dass die Einkaufsliste aus ist.
 - **Statistik aus:** nur in der App.
 
@@ -1274,7 +1275,7 @@ Die App dafür über ihre HTTPS-Adresse öffnen: Dann stimmt die angezeigte Adre
 - **Je Programm ein eigener Zugang,** bei Homepage je Widget: Dann lässt sich jeder einzeln löschen, und „zuletzt benutzt“ zeigt, welches Programm noch fragt.
 - **Höchstens 60 Abrufe je Minute** und Zugang; darüber antwortet Stowly mit 429 und nennt die Wartezeit. Für eine Übersicht reicht ein Abruf alle fünf Minuten.
 - **Ein abgemeldetes Gerät beendet seine Zugänge nicht.** Beim Abmelden unter „Geräte“ nennt die App die Zugänge, die auf dem Gerät angelegt wurden, und bietet an, sie mitzulöschen. Kalender-Adressen sind dabei vorgewählt, denn sie stecken meist im Kalender des Geräts selbst.
-- **Zurückspielen** lässt die Zugänge, wie sie sind (Abschnitt 8.3).
+- **Zurückspielen** und **Rückgängig** lassen die Zugänge, wie sie sind (Abschnitt 8.3).
 - **Kein Browser:** Die Programme holen die Daten von ihrem eigenen Rechner aus. Aus einer Webseite heraus geht es nicht (kein CORS).
 
 ### 23.2 Was die Programme bekommen

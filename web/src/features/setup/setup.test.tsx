@@ -23,7 +23,7 @@ import { ToastProvider } from "@/ui/base";
 import { setTestViewport } from "@/ui/testing";
 
 import { navigateAway, securePage, SETUP_MOVED_KEY } from "./navigateAway";
-import { certificateUrl, phoneHost, SecureStep, stowlyHttpsOrigin } from "./SecureStep";
+import { certificateUrl, phoneHost, SECURE_CHECK_MAY_PROMPT, SecureStep, stowlyHttpsOrigin } from "./SecureStep";
 import { doneCount, firstOpenStep, isOlderVersion, nextStep, previousStep, progressOf, stepNumber, stepOf } from "./steps";
 import { guideFor, TrustGuide } from "./TrustGuide";
 import { COMPOSE_UPDATE } from "./UpdatesStep";
@@ -618,6 +618,83 @@ describe("Sichere Verbindung", () => {
     core.control.setSecureTrusted(true);
     await userEvent.click(within(notice).getByRole("button", { name: "Erneut prüfen" }));
     expect(await screen.findByText("Dieses Gerät vertraut der CA von Stowly.")).toBeInTheDocument();
+  });
+
+  it("prüft über einen fremden HTTPS-Weg erst auf „Prüfen“, wenn der Browser dabei nach dem lokalen Netzwerk fragen kann", async () => {
+    const status = await statusOf({ scenarios: ["setup-open"] });
+    const core = createMockCore({ latency: 0 });
+    core.control.setLocalNetworkPermission("prompt");
+    const check = vi.spyOn(core.setup, "reachesSecurely");
+    renderSecure(core, status);
+    const notice = (await screen.findByText("Nicht geprüft, ob dieses Gerät der CA von Stowly vertraut.")).closest("[role=status]") as HTMLElement;
+    expect(notice).toHaveTextContent(
+      "Dabei kann der Browser fragen, ob Stowly auf Geräte im lokalen Netzwerk zugreifen darf; für den Direktdruck auf einen Pi braucht es diese Erlaubnis ohnehin.",
+    );
+    expect(notice).toHaveTextContent(SECURE_CHECK_MAY_PROMPT);
+    // Auch die Rückkehr auf die Seite prüft ohne Tipp nicht.
+    await act(async () => {
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(check).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status", { name: "Das Vertrauen in die CA von Stowly wird geprüft" })).not.toBeInTheDocument();
+
+    await userEvent.click(within(notice).getByRole("button", { name: "Prüfen" }));
+    expect(await screen.findByText("Nicht bestätigt, dass dieses Gerät der CA von Stowly vertraut.")).toBeInTheDocument();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(check).toHaveBeenCalledWith("https://192.168.1.10:8443");
+
+    // Hat der Anwender selbst geprüft, prüft auch die Rückkehr auf die Seite, obwohl der Browser
+    // weiter fragen könnte (die Prüfung kam nicht durch, gelernt ist nichts).
+    expect(await core.setup.secureCheckMayPrompt("https://192.168.1.10:8443")).toBe(true);
+    core.control.setSecureTrusted(true);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(await screen.findByText("Dieses Gerät vertraut der CA von Stowly.")).toBeInTheDocument();
+    expect(check).toHaveBeenCalledTimes(2);
+  });
+
+  it("prüft über einen fremden HTTPS-Weg von selbst, wo der Browser nicht nachfragen kann: Erlaubnis erteilt, ohne Auskunft oder abgelehnt", async () => {
+    const status = await statusOf({ scenarios: ["setup-open"] });
+    for (const permission of ["granted", "unknown", "denied"] as const) {
+      const core = createMockCore({ latency: 0 });
+      core.control.setLocalNetworkPermission(permission);
+      const check = vi.spyOn(core.setup, "reachesSecurely");
+      renderSecure(core, status);
+      expect(await screen.findByText("Nicht bestätigt, dass dieses Gerät der CA von Stowly vertraut."), permission).toBeInTheDocument();
+      expect(check, permission).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Nicht geprüft, ob dieses Gerät der CA von Stowly vertraut."), permission).not.toBeInTheDocument();
+      // Bei der Rückkehr auf die Seite noch einmal. Mit abgelehnter Erlaubnis kommt die Prüfung nicht durch.
+      core.control.setSecureTrusted(true);
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await waitFor(() => expect(check, permission).toHaveBeenCalledTimes(2));
+      if (permission === "denied") {
+        expect(await screen.findByText("Nicht bestätigt, dass dieses Gerät der CA von Stowly vertraut.")).toBeInTheDocument();
+      } else {
+        expect(await screen.findByText("Dieses Gerät vertraut der CA von Stowly."), permission).toBeInTheDocument();
+      }
+      cleanup();
+    }
+  });
+
+  it("prüft bei der Rückkehr auf die Seite von selbst, sobald der Browser nicht mehr nachfragen kann", async () => {
+    const status = await statusOf({ scenarios: ["setup-open"] });
+    const core = createMockCore({ latency: 0 });
+    core.control.setLocalNetworkPermission("prompt");
+    const check = vi.spyOn(core.setup, "reachesSecurely");
+    renderSecure(core, status);
+    expect(await screen.findByText("Nicht geprüft, ob dieses Gerät der CA von Stowly vertraut.")).toBeInTheDocument();
+    // In den Einstellungen der Website erlaubt, CA installiert, zurück auf der Seite.
+    core.control.setLocalNetworkPermission("granted");
+    core.control.setSecureTrusted(true);
+    act(() => {
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(await screen.findByText("Dieses Gerät vertraut der CA von Stowly.")).toBeInTheDocument();
+    expect(check).toHaveBeenCalledTimes(1);
   });
 
   it("sagt, wenn sich das Vertrauen nicht prüfen lässt, und schweigt ohne eigene CA", async () => {

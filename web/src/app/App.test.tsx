@@ -661,14 +661,16 @@ describe("Ende der Sitzung", () => {
   it("schließt offene Meldungen samt „Rückgängig“, wenn das Gerät gesperrt wird", async () => {
     const core = renderApp();
     await screen.findByRole("heading", { name: "Bestand" });
-    // Eine Packung entnehmen: Die Meldung bietet „Rückgängig" an. Seit 0.8.0 geht eine einzelne ohne Dialog.
+    // Eine Packung entnehmen: Die Meldung bietet „Rückgängig" an. Seit 0.8.0 geht eine einzelne ohne
+    // Dialog, und die Meldung nennt den Knopf („gelöscht“) statt des Grunds.
     await userEvent.click(screen.getByRole("button", { name: "Löschen: Olivenöl" }));
-    expect(await screen.findByRole("button", { name: "Rückgängig" })).toBeInTheDocument();
+    expect(await screen.findByText("„Olivenöl“ gelöscht")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rückgängig" })).toBeInTheDocument();
 
     act(() => core.control.revoke());
     expect(await screen.findByText("Dieses Gerät wurde abgemeldet")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Rückgängig" })).not.toBeInTheDocument();
-    expect(screen.queryByText(/verbraucht/)).not.toBeInTheDocument();
+    expect(screen.queryByText("„Olivenöl“ gelöscht")).not.toBeInTheDocument();
     // Der Vorschlag für den Namen ist der bisherige.
     expect(screen.getByLabelText("Name dieses Geräts")).toHaveValue("Dieses Gerät");
     expect(core.session.state.get()).toMatchObject({ status: "signed_out", reason: "revoked", last_device_name: "Dieses Gerät" });

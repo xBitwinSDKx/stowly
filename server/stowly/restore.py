@@ -24,10 +24,11 @@ gelungen ist. Abgelaufenes räumt ``RestoreManager.sweep`` regelmäßig weg, auc
 1. Den Kandidaten prüfen (sha256, ``quick_check``, Version).
 2. Die laufende Datenbank checkpointen und auf ``journal_mode = DELETE`` stellen; das gelingt nur ohne
    offene Verbindung. Danach gibt es kein ``-wal`` mehr, das SQLite einer neuen Datei unterschieben könnte.
-3. In einer Kopie (``swap.sqlite3``): die Zugänge des laufenden Stowly übernehmen (Geräte, Passwort-Hash,
-   VAPID-Schlüssel samt Abos, ``server_config``, ``job_runs``, seit 0.8.0 die Lese-Zugänge), Kennungen
-   jüngerer Pakete reservieren, neue
-   ``dataset_id``, Ereignis ``server.restored``.
+3. In einer Kopie (``swap.sqlite3``): seit 0.8.0 zuerst auf den Stand dieses Servers migrieren (für
+   „Rückgängig" mit einer Datenbank aus einem älteren Stowly), dann die Zugänge des laufenden Stowly
+   übernehmen (Geräte, Passwort-Hash, VAPID-Schlüssel samt Abos, ``server_config``, ``job_runs``, seit 0.8.0
+   die Lese-Zugänge), Kennungen jüngerer Pakete reservieren, neue ``dataset_id``, Ereignis
+   ``server.restored``.
 4. Die alte Datenbank als ``previous.next.sqlite3`` festhalten (``os.link``, sonst Kopie), dann die Kopie an
    den Platz der Datenbank (``os.replace``): der Punkt ohne Wiederkehr. Zuletzt ``previous.sqlite3``,
    ``last.json`` und Aufräumen.
@@ -218,6 +219,9 @@ TOO_LATE = "Der Neustart kam zu spät (mehr als 10 Minuten nach dem Anwenden)."
 CHANGED = "Die bereitgelegte Sicherung ist verändert oder unvollständig."
 STILL_OPEN = "Die Datenbank war beim Neustart noch geöffnet."
 NOT_TAKEN_OVER = "Die Zugänge ließen sich nicht stimmig übernehmen."
+NOT_MIGRATED = (
+    "Die Datenbank ließ sich nicht auf den Stand dieses Stowly bringen (Einzelheiten im Log des Servers)."
+)
 UNEXPECTED = "Ein unerwarteter Fehler trat auf (Einzelheiten im Log des Servers)."
 NO_SPACE_ON_SWAP = "Auf der Platte war zu wenig Platz."
 
@@ -1600,12 +1604,14 @@ def _columns(con: sqlite3.Connection, schema: str, table: str) -> list[str]:
 
 def _take_over(con: sqlite3.Connection, now: str) -> None:
     """Schritt 3, laufender Stowly: was aus der laufenden Datenbank (``old``) bleibt. So wird niemand
-    abgemeldet, und gesperrte Geräte bleiben gesperrt; Geräte aus einer gefälschten Datei zählen nicht."""
+    abgemeldet, und gesperrte Geräte bleiben gesperrt; Geräte aus einer gefälschten Datei zählen nicht.
+
+    Die Kopie (``main``) ist schon auf dem Stand dieses Servers (``_migrate_swap``) und hat jede dieser
+    Tabellen. Fehlte trotzdem eine, scheitert der Tausch an ihr (``sqlite3.Error``), statt ihre Zugänge
+    stillschweigend zu verlieren."""
     for table in TAKEN_OVER_TABLES:
         old = set(_columns(con, "old", table))
         main = _columns(con, "main", table)
-        if not main:
-            continue  # ein Kandidat aus einem älteren Server; die Migration legt die Tabelle leer an
         if not old:
             if table in EMPTIED_WITHOUT_OLD:
                 con.execute(f'DELETE FROM main."{table}"')
@@ -1653,6 +1659,23 @@ def _match_ha_links(con: sqlite3.Connection, marker: sqlite3.Row | None) -> None
     con.execute("UPDATE main.shopping_items SET bring_key = NULL WHERE bring_key IS NOT NULL")
 
 
+def _migrate_swap(con: sqlite3.Connection) -> None:
+    """Seit 0.8.0: Die Kopie kommt auf den Stand dieses Servers, bevor sie die Zugänge übernimmt.
+
+    Ein Kandidat aus ``examine`` ist es schon. Die Datenbank für „Rückgängig" (``previous.sqlite3``, ohne
+    Prüfung bereitgelegt) ist es nicht, wenn das Zurückspielen noch unter einem älteren Stowly geschah: Ohne
+    Migration fehlte ihr etwa ``read_tokens``, die Zugänge des laufenden Stowly kämen nicht mit, und der
+    Start legte die Tabelle leer an. Migriert wird nur die Kopie, mit Fremdschlüsseln wie beim Start;
+    ``previous.sqlite3`` bleibt, wie sie ist. Scheitert es, läuft die bisherige Datenbank weiter; nach dem
+    Tausch hätte dieselbe Migration den Start verhindert."""
+    con.execute("PRAGMA foreign_keys = ON")
+    try:
+        db.migrate(con)
+    except (RuntimeError, sqlite3.Error):
+        log.exception("Zurückspielen: Die Datenbank ließ sich nicht auf den Stand dieses Stowly bringen")
+        raise _SwapFailed(NOT_MIGRATED) from None
+
+
 def _build_swap(folder: Path, database: Path, manifest: dict[str, Any], now: str) -> Path:
     """Schritt 3: die Kopie, die an den Platz der Datenbank kommt. Immer neu aus ``pending.sqlite3``."""
     swap = folder / SWAP_DB
@@ -1664,6 +1687,7 @@ def _build_swap(folder: Path, database: Path, manifest: dict[str, Any], now: str
     con.row_factory = sqlite3.Row
     try:
         con.execute("PRAGMA journal_mode = DELETE")
+        _migrate_swap(con)
         con.execute("PRAGMA foreign_keys = OFF")
         if running and database.is_file():
             con.execute("ATTACH DATABASE ? AS old", (str(database),))

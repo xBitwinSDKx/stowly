@@ -64,7 +64,9 @@
  * (`session.createPassword`), mit leerem Bestand; "setup-open" mit offener Einrichtung (kein
  * Kontakt für Push, Updates aus, der Updater meldet sich nicht); "no-https" ohne eigenes HTTPS.
  * Alles davon lässt sich in der App ändern. Ob dieses Gerät der CA vertraut
- * (`setup.reachesSecurely`), sagt `stowlyMock.setSecureTrusted` (Vorgabe nein). Einen Pi koppelt
+ * (`setup.reachesSecurely`), sagt `stowlyMock.setSecureTrusted` (Vorgabe nein). Ob die Prüfung die
+ * Nachfrage des Browsers nach dem lokalen Netzwerk auslösen kann (`setup.secureCheckMayPrompt`, seit
+ * 0.8.0), hängt an `stowlyMock.setLocalNetworkPermission` (Vorgabe "unknown": nein). Einen Pi koppelt
  * `stowlyMock.completePairing`, `expirePairing` lässt den Code ablaufen; mit Wartezeit (im
  * Browser) meldet sich der Pi nach einer Weile von selbst und koppelt. Den Ablauf der Zertifikate
  * gekoppelter Pi meldet `setup.load` in `paired_printers`; mit "pi-cert-expiring" läuft das des Pi
@@ -466,6 +468,12 @@ export type MockPrintOutcome = "printed" | "failed" | "unknown";
 
 /** Was der nachgespielte Browser auf die Frage nach der Erlaubnis für Benachrichtigungen antwortet. */
 export type MockPushPermission = "granted" | "denied" | "default";
+
+/**
+ * Seit 0.8.0: wie der nachgespielte Browser die Erlaubnis für das lokale Netzwerk meldet; "unknown":
+ * Er gibt keine Auskunft (Safari, Firefox, Chrome vor 142).
+ */
+export type MockNetworkPermission = "granted" | "denied" | "prompt" | "unknown";
 
 export const MOCK_PASSWORD = "stowly";
 
@@ -870,6 +878,13 @@ export interface MockControl {
   setHaState(state: HaState): void;
   /** Vertraut dieses Gerät der CA von Stowly? Das meldet dann `setup.reachesSecurely` (Vorgabe: nein). */
   setSecureTrusted(trusted: boolean): void;
+  /**
+   * Seit 0.8.0: die Erlaubnis für das lokale Netzwerk, soweit es die Prüfung der Einrichtung angeht
+   * (Vorgabe "unknown"). Bei "prompt" meldet `setup.secureCheckMayPrompt` true, bis eine Prüfung eine
+   * Antwort bekam: Dann fragt der Browser dort nicht, wie es der Kern lernt. Bei "denied" scheitert
+   * `setup.reachesSecurely`. Auf den Direktdruck wirkt das nicht; dafür gibt es `setPiProblem`.
+   */
+  setLocalNetworkPermission(permission: MockNetworkPermission): void;
   /** Hat der Server ein Haushalts-Passwort (`sync.status.server_configured`)? true etwa, wenn ein anderes Gerät es eben festgelegt hat. */
   setServerConfigured(configured: boolean): void;
   /**
@@ -1105,6 +1120,9 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   let https: HttpsStatus = mockHttps(scenarios.has("no-https"), setupOpen ? null : setupSince, clock().getTime());
   /** Vertraut dieses Gerät der CA von Stowly (`setup.reachesSecurely`)? */
   let secureTrusted = false;
+  /** Die Erlaubnis für das lokale Netzwerk (`setLocalNetworkPermission`), und ob der Browser trotz „noch offen“ nicht fragt. */
+  let networkPermission: MockNetworkPermission = "unknown";
+  let networkPromptFree = false;
   /** Die Kopplungen eines Pi, älteste zuerst; die Codes stehen nur in der Antwort auf `printers.pair`. */
   const pairings = new Map<string, PiPairing>();
   /**
@@ -3952,7 +3970,16 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       },
       async reachesSecurely() {
         await wait();
-        return secureTrusted && https.listening;
+        const reached = secureTrusted && https.listening && networkPermission !== "denied";
+        // Eine Antwort, und die Erlaubnis steht weiter auf „noch offen“: Der Browser hat nicht gefragt.
+        if (reached && networkPermission === "prompt") {
+          networkPromptFree = true;
+        }
+        return reached;
+      },
+      // Ohne Anfrage ins Netz, also ohne Wartezeit.
+      async secureCheckMayPrompt() {
+        return networkPermission === "prompt" && !networkPromptFree;
       },
     },
 
@@ -4304,6 +4331,9 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       },
       setSecureTrusted(trusted: boolean) {
         secureTrusted = trusted;
+      },
+      setLocalNetworkPermission(permission: MockNetworkPermission) {
+        networkPermission = permission;
       },
       setServerConfigured(configured: boolean) {
         syncStatus.update((status) => ({ ...status, server_configured: configured }));

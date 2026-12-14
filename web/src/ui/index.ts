@@ -25,7 +25,6 @@ export {
   plural,
   relativeDays,
   REMOVAL_REASON_LABELS,
-  REMOVAL_REASON_OPTIONS,
   timeAgo,
 } from "./format";
 export {

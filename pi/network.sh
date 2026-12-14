@@ -46,6 +46,8 @@ NM_CONF="$ROOT/run/NetworkManager/conf.d/99-stowly-network.conf"
 MOUNTS="$ROOT/proc/mounts"
 FORWARD="$ROOT/proc/sys/net/ipv4/ip_forward"
 SYS_NET="$ROOT/sys/class/net"
+# Von access-point.sh bis 0.7.x: Solange es sie gibt, startet das alte eigene WLAN beim Start von selbst.
+OLD_DNSMASQ_CONF="$ROOT/etc/dnsmasq.d/stowly-ap.conf"
 SERVICE_USER=stowly-print
 MANUAL_UNIT=stowly-network-manual
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -59,6 +61,7 @@ POLL=$(number "${STOWLY_NETWORK_POLL:-}" 2)
 LOCK_WAIT=$(number "${STOWLY_NETWORK_LOCK_WAIT:-}" 300)
 RELEASE_TIMEOUT=$(number "${STOWLY_NETWORK_RELEASE_TIMEOUT:-}" 15)
 IFACE_WAIT=$(number "${STOWLY_NETWORK_IFACE_WAIT:-}" 30)
+NM_WAIT=$(number "${STOWLY_NETWORK_NM_WAIT:-}" 30)
 
 # Python des Druckdienstes (das venv von install.sh), immer mit -P: Der Arbeitsordner kommt so nicht in
 # sys.path, und keine Datei dort ersetzt ein Modul. Hier läuft es als root.
@@ -148,15 +151,21 @@ own_running() {
   systemctl is-active --quiet hostapd.service
 }
 current_mode() { if own_running; then echo own; else echo home; fi; }
+# 0.7.x: Scheiterte die Übernahme (access-point.sh --migrate), bleibt das alte eigene WLAN eingeschaltet und
+# startet bei jedem Start von selbst wieder, mit hostapd und dnsmasq aus Debian, nach diesem Helfer.
+old_own_enabled() { [ -f "$OLD_DNSMASQ_CONF" ] && systemctl is-enabled --quiet hostapd.service; }
 
 iface_address() { ip -4 -o address show dev "$IFACE" 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }'; }
 effective_txpower() { iw dev "$IFACE" info 2>/dev/null | awk '$1 == "txpower" { print $2; exit }'; }
 
 write_state() { # MODUS WECHSEL [FEHLER]
+  local old=()
+  # Ohne Eingerichtetes gilt nach Strom aus und an sonst das Heim-WLAN; das alte eigene WLAN kommt aber wieder.
+  if [ "$SET_UP" -ne 1 ] && old_own_enabled; then old=(--from-07); fi
   install -d -m 755 "$RUN"
   ap state "$STATE" --mode "$1" --switching "$2" --error "${3:--}" --power "$(current_power)" \
     --interface "$IFACE" --address "$(iface_address)" --txpower "$(effective_txpower)" \
-    --setup "$SETUP" --saved "$(card_file)" || say "Hinweis: Der Zustand ließ sich nicht schreiben."
+    --setup "$SETUP" --saved "$(card_file)" "${old[@]}" || say "Hinweis: Der Zustand ließ sich nicht schreiben."
 }
 
 # Schreibt Modus, Reichweite und Adresse nach network.conf; was nicht genannt ist, bleibt. Mit Schreibschutz
@@ -232,11 +241,22 @@ nm_take_back() {
   nmcli device set "$IFACE" managed yes >/dev/null 2>&1 || true
 }
 
+# Beim Start: bis NetworkManager mit seinem Start fertig ist, samt Träger und DHCP am Netzwerkkabel. Erst dann
+# sieht die Prüfung auf Konflikte (ap plan) eine Adresse von eth0 im selben Netz. Begrenzt; ohne nm-online oder
+# wenn er nicht fertig wird, geht es trotzdem weiter.
+nm_settled() {
+  command -v nm-online >/dev/null 2>&1 || return 0
+  nm-online -s -q -t "${NM_WAIT%.*}" >/dev/null 2>&1 \
+    || say "Hinweis: NetworkManager war nach ${NM_WAIT%.*} s nicht fertig gestartet; es geht trotzdem weiter."
+}
+
 # ---------------------------------------------------------------- Eigenes WLAN
 
 OWN_IP=""
 OWN_PREFIX=""
 FAILURE=own_failed
+# 1, sobald start_own NetworkManager die Schnittstelle abnimmt. Davor hat es nichts angefasst.
+RELEASED=0
 
 own_up() {
   if systemctl is-failed --quiet stowly-hostapd.service; then
@@ -264,6 +284,7 @@ own_up() {
 start_own() {
   local addresses plan rc source power
   FAILURE=own_failed
+  RELEASED=0
   install -d -m 755 "$RUN"
   addresses=$(ip -j -4 address 2>/dev/null || true)
   plan=$(printf '%s' "$addresses" | ap plan --config "$CONFIG" --setup "$SETUP" --saved "$SAVED" --out "$RUN")
@@ -280,6 +301,7 @@ start_own() {
   power=$(current_power)
   printf '%s\n' "$power" >"$POWER_FILE"
   rfkill unblock wlan >/dev/null 2>&1 || true
+  RELEASED=1
   nm_release
   ip address flush dev "$IFACE" >/dev/null 2>&1 || true
   ip address add "$OWN_IP/$OWN_PREFIX" dev "$IFACE" >/dev/null 2>&1 || true
@@ -304,6 +326,15 @@ stop_own() {
   ip address flush dev "$IFACE" >/dev/null 2>&1 || true
 }
 
+# Nach einem gescheiterten start_own. Scheiterte es vor nm_release (etwa am Konflikt mit eth0), hielt
+# NetworkManager die Schnittstelle die ganze Zeit: Dann bleibt sie, wie sie ist, samt ihrer Adresse im Heim-WLAN.
+# stop_own löschte die, und „managed yes" brächte sie nicht wieder.
+undo_own() {
+  [ "$RELEASED" -eq 1 ] || return 0
+  stop_own
+  nm_take_back
+}
+
 # ---------------------------------------------------------------- Wechsel
 
 to_own() {
@@ -316,19 +347,31 @@ to_own() {
     return 0
   fi
   failure=$FAILURE
-  say "Das eigene WLAN kam nicht hoch ($failure). Zurück ins Heim-WLAN."
-  stop_own
-  nm_take_back
+  if [ "$RELEASED" -eq 1 ]; then
+    say "Das eigene WLAN kam nicht hoch ($failure). Zurück ins Heim-WLAN."
+  else
+    say "Das eigene WLAN lässt sich nicht einschalten ($failure). Der Pi bleibt im Heim-WLAN."
+  fi
+  undo_own
   write_state home 0 "$failure"
   return 1
 }
 
+# Höchstens HOME_TIMEOUT ab Beginn, auch wenn nmcli die ganze Zeit wartet, die es darf (hängt die Aktivierung,
+# etwa an DHCP, wartet es so lange). Danach kommt der Rückfall ins eigene WLAN.
 home_back() {
-  local first=$((${HOME_TIMEOUT%.*} / 3))
-  wait_until "$first" home_connected && return 0
-  # Verbindet NetworkManager nicht von selbst, einmal ausdrücklich (höchstens so lange, wie noch bleibt).
-  nmcli --wait "$((${HOME_TIMEOUT%.*} - first))" device connect "$IFACE" >/dev/null 2>&1 || true
-  wait_until "$((${HOME_TIMEOUT%.*} - first))" home_connected
+  local total=${HOME_TIMEOUT%.*} start=$SECONDS rest
+  wait_until "$((total / 3))" home_connected && return 0
+  # Verbindet NetworkManager nicht von selbst, einmal ausdrücklich, höchstens so lange, wie noch bleibt.
+  rest=$((total - (SECONDS - start)))
+  [ "$rest" -ge 1 ] || rest=1
+  nmcli --wait "$rest" device connect "$IFACE" >/dev/null 2>&1 || true
+  rest=$((total - (SECONDS - start)))
+  if [ "$rest" -le 0 ]; then
+    home_connected
+    return
+  fi
+  wait_until "$rest" home_connected
 }
 
 to_home() {
@@ -345,8 +388,7 @@ to_home() {
   if start_own; then
     write_state own 0 home_failed
   else
-    stop_own
-    nm_take_back
+    undo_own
     write_state home 0 both_failed
   fi
   return 1
@@ -396,6 +438,13 @@ cmd_boot() {
   mode=$(saved_field 1)
   power=$(saved_field 2)
   printf '%s\n' "$power" >"$POWER_FILE"
+  if [ "$SET_UP" -ne 1 ] && old_own_enabled; then
+    # Gleich nach diesem Helfer starten hostapd und dnsmasq aus Debian das alte eigene WLAN. Umschalten geht
+    # erst, wenn es eingerichtet ist; ohne own_ssid bietet die App das auch nicht an.
+    write_state own 0
+    say "Beim Start: eigenes WLAN aus 0.7.x (nicht übernommen); umschalten geht erst nach access-point.sh."
+    return 0
+  fi
   if [ "$mode" != own ] || [ "$SET_UP" -ne 1 ]; then
     # Heim-WLAN: NetworkManager hat die Schnittstelle schon; hostapd und dnsmasq starten nie von selbst.
     write_state home 0
@@ -405,13 +454,13 @@ cmd_boot() {
   say "Beim Start: eigenes WLAN."
   wait_until "$IFACE_WAIT" test -e "$SYS_NET/$IFACE" || say "Hinweis: $IFACE ist noch nicht da."
   write_state home 1
+  nm_settled
   if start_own; then
     write_state own 0
     return 0
   fi
   say "Das eigene WLAN kam beim Start nicht hoch ($FAILURE). Der Pi bleibt im Heim-WLAN."
-  stop_own
-  nm_take_back
+  undo_own
   if [ "$FAILURE" = own_conflict ]; then write_state home 0 own_conflict; else write_state home 0 boot_failed; fi
   return 0
 }

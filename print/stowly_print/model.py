@@ -239,8 +239,9 @@ class NetworkRequest:
     Antworten, jeweils mit ``NetworkInfo``: 202, wenn der Helfer den Auftrag in wenigen Sekunden ausführt
     (``switching`` true nur bei einem Wechsel des Modus; dann verschwindet der Pi aus diesem WLAN); 200, wenn
     nichts zu tun ist. 400 ``invalid_request``: kein Objekt, weder ``mode`` noch ``power``, oder ein
-    unbekannter Wert. 401 wie bei Aufträgen. 404: Dieser Druckdienst kann nicht umschalten (älter als 0.8.0,
-    kein Pi, oder der Helfer fehlt; dann fehlt auch ``Health.network``). 409 ``network_conflict``."""
+    unbekannter Wert. 401 wie bei Aufträgen. 404: Dieser Druckdienst kann nicht umschalten: älter als 0.8.0
+    (dann fehlt ``Health.network``), kein Pi, oder der Helfer fehlt (dann ist ``Health.network`` null).
+    409 ``network_conflict``."""
 
     mode: NetworkMode | None = None
     power: RadioPower | None = None

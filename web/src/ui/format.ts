@@ -135,10 +135,3 @@ export const REMOVAL_REASON_LABELS: Record<RemovalReason, string> = {
   discarded: "entsorgt",
   mistake: "falsch erfasst",
 };
-
-/** Dieselben Gründe als Beschriftung einer Auswahl. */
-export const REMOVAL_REASON_OPTIONS: readonly { value: RemovalReason; label: string }[] = [
-  { value: "consumed", label: "Verbraucht" },
-  { value: "discarded", label: "Entsorgt" },
-  { value: "mistake", label: "Falsch erfasst" },
-];

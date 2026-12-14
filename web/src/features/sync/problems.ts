@@ -4,6 +4,7 @@
  * Reine Logik ohne React.
  */
 import {
+  FEATURE_SWITCHES,
   productTitle,
   shoppingItemTitle,
   type Command,
@@ -212,10 +213,38 @@ function reason(command: Command, code: RejectCode | null, message: string | nul
   }
 }
 
+/** Seit 0.8.0: Was hilft, wenn ein Server vor 0.8.0 die Schalter unter „Funktionen“ ablehnt. */
+const SWITCHES_NEED_SERVER_080 = "Erst den Server auf 0.8.0 aktualisieren; bis dahin bleibt alles an.";
+
+/**
+ * Seit 0.8.0: Ein Server vor 0.8.0 kennt die Schalter unter „Funktionen“ nicht und lehnt einen
+ * `settings.update` mit einem davon als ungültig ab (`extra_forbidden`), samt allem, was sonst darin
+ * steht. Der allgemeine Satz („für ungültig hält“) ließe einen Fehler des Anwenders vermuten. Dieselbe
+ * Bedingung wie `refusedSwitches` (features/settings/FeaturesSection.tsx). null für alles andere.
+ */
+function refusedByOlderServer(problem: SyncProblem): ProblemText | null {
+  const { command } = problem;
+  if (problem.status !== "rejected" || problem.code !== "invalid" || command.type !== "settings.update") {
+    return null;
+  }
+  const changes = Object.entries(command.changes).filter(([, value]) => value !== undefined);
+  const switches: readonly string[] = FEATURE_SWITCHES;
+  if (!changes.some(([key]) => switches.includes(key))) {
+    return null;
+  }
+  // Die Seite schickt jeden Schalter für sich; stand doch mehr darin, ging auch das nicht durch.
+  const others = changes.some(([key]) => !switches.includes(key));
+  const text = others
+    ? "Die Änderung an den Einstellungen des Haushalts wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt die Schalter unter „Funktionen“ nicht."
+    : "Das Umlegen der Schalter unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt sie nicht.";
+  return { text, advice: SWITCHES_NEED_SERVER_080, inHistory: false };
+}
+
 /**
  * Beschreibt ein Sync-Problem in einem deutschen Satz.
  *
- * - "rejected": Der Server hat die Änderung abgelehnt; sie ist verworfen.
+ * - "rejected": Der Server hat die Änderung abgelehnt; sie ist verworfen. Seit 0.8.0 mit eigenem
+ *   Satz, wenn ein Server vor 0.8.0 die Schalter unter „Funktionen“ nicht kennt.
  * - "displaced": Die Bearbeitung traf eine schon entnommene Packung (Löschen gewinnt).
  *   Sie liegt in der Lösch-Historie und lässt sich beim Wiederherstellen übernehmen.
  */
@@ -231,6 +260,11 @@ export function describeProblem(problem: SyncProblem, lookup: ProblemLookup): Pr
       advice: "Die Bearbeitung liegt in der Lösch-Historie und lässt sich dort beim Wiederherstellen übernehmen.",
       inHistory: true,
     };
+  }
+
+  const older = refusedByOlderServer(problem);
+  if (older) {
+    return older;
   }
 
   const why = reason(command, problem.code, problem.message);

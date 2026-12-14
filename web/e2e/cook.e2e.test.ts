@@ -102,10 +102,16 @@ describe("Vorschläge von Claude", () => {
     expect((await expectCoreError(kitchen.core.ai.start({}), "not_configured")).details).toMatchObject({ status: 503, reason: "missing" });
 
     // Prüfen vor dem Speichern, mit dem eingegebenen Schlüssel; ein falscher ist kein Fehler des Aufrufs.
-    const checked = await kitchen.core.ai.check({ key: fake.key });
-    expect(checked).toMatchObject({ state: "ok", model: "claude-opus-5-5" });
-    answers.push(checked);
-    expect((await expectCoreError(kitchen.core.ai.check({ key: fake.key }), "rate_limited")).details.retry_after_s).toBeGreaterThan(0);
+    // Zwei Prüfungen zugleich: Der Server lässt genau eine durch, die andere bekommt 429 mit Wartezeit,
+    // gleich ob die erste noch läuft oder schon fertig ist. Nacheinander hinge das daran, dass die erste
+    // in weniger als 3 s fertig ist; auf einem ausgelasteten Rechner (das SDK lädt beim ersten Mal) nicht sicher.
+    const both = await Promise.allSettled([kitchen.core.ai.check({ key: fake.key }), kitchen.core.ai.check({ key: fake.key })]);
+    const checked = both.flatMap((outcome) => (outcome.status === "fulfilled" ? [outcome.value] : []));
+    expect(checked).toEqual([expect.objectContaining({ state: "ok", model: "claude-opus-5-5" })]);
+    answers.push(...checked);
+    const refused = both.flatMap((outcome) => (outcome.status === "rejected" ? [outcome.reason as unknown] : []));
+    expect(refused).toHaveLength(1);
+    expect((await expectCoreError(Promise.reject(refused[0]), "rate_limited")).details.retry_after_s).toBeGreaterThan(0);
     await sleep(CHECK_GAP_MS);
     expect(await kitchen.core.ai.check({ key: "sk-ant-api03-gibt-es-nicht-0123456789" })).toMatchObject({ state: "key_rejected" });
     expect((await kitchen.core.ai.load()).configured).toBe(false);

@@ -17,7 +17,9 @@ Before=hostapd.service dnsmasq.service
 Type=oneshot
 RemainAfterExit=yes
 ExecStart=/bin/bash /opt/stowly-print/pi/network.sh boot
-# Kommt das eigene WLAN nicht binnen 60 s hoch, gilt das Heim-WLAN; länger dauert es nie.
+# Fürs eigene WLAN wartet der Helfer bis zu 30 s auf wlan0, bis zu 30 s auf NetworkManager (nm-online)
+# und bis zu 15 s, bis NetworkManager wlan0 freigibt. Kommt das eigene WLAN danach nicht binnen 60 s hoch,
+# gilt das Heim-WLAN. Zusammen sind das höchstens etwa 2,5 Minuten.
 TimeoutStartSec=5min
 
 [Install]

@@ -926,7 +926,7 @@ Alles liegt in `/data/tls` (Rechte 0700), nicht in der Datenbank und damit in ke
 
 ### 11.5 Vertrauen auf den Geräten
 
-Die App führt im Assistenten durch die Schritte je Plattform; die CA kommt über `GET /api/setup/ca.crt` ([`sync-protokoll.md`](sync-protokoll.md), 11.6). Ob ein Gerät vertraut, prüft die App über `http` mit einem Abruf `fetch(https://…/api/health, { mode: "no-cors" })`: Er scheitert genau dann, wenn Vertrauen oder Port fehlen. Wechselt ein Gerät danach auf die HTTPS-Adresse, meldet es sich dort einmal neu an; jede Adresse hat ihren eigenen Speicher im Browser ([`betrieb.md`](betrieb.md), 6).
+Die App führt im Assistenten durch die Schritte je Plattform; die CA kommt über `GET /api/setup/ca.crt` ([`sync-protokoll.md`](sync-protokoll.md), 11.6). Ob ein Gerät vertraut, prüft die App über `http` mit einem Abruf `fetch(https://…/api/health, { mode: "no-cors" })`: Er scheitert genau dann, wenn Vertrauen oder Port fehlen. Auf die Antwort wartet er höchstens 4 Sekunden. Wechselt ein Gerät danach auf die HTTPS-Adresse, meldet es sich dort einmal neu an; jede Adresse hat ihren eigenen Speicher im Browser ([`betrieb.md`](betrieb.md), 6). Seit 0.8.0 prüft die App das auch, wenn die Seite über einen fremden HTTPS-Weg kommt, etwa einen Reverse Proxy. Kann der Abruf dort die Nachfrage des Browsers nach dem lokalen Netzwerk auslösen (Chrome ab 142, Erlaubnis noch offen), geht er erst auf „Prüfen“ hinaus und wartet dann wie der Direktdruck bis zu 15 Sekunden, damit der Anwender die Nachfrage beantworten kann ([`etiketten.md`](etiketten.md), 4.1 und 5.6). Bekommt er eine Antwort und bleibt die Erlaubnis „noch offen“, fragt der Browser dort nicht; das merkt sich das Gerät, auch für den Direktdruck.
 
 ## 12. Einstellungen aus der App
 
@@ -1011,6 +1011,7 @@ Seit 0.8.0 lassen sich die Seite (`cook_enabled`) und die Vorschläge von Claude
 - **Ausgeschaltet** (seit 0.8.0, `ai_enabled` oder `cook_enabled` ist `false`):
   - `GET /api/server-config/ai` meldet `configured: false` und in `problem` den Satz „Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet; der API-Schlüssel bleibt gespeichert.“, bei ausgeschaltetem „Was koche ich?“ „„Was koche ich?“ ist in den Einstellungen unter „Funktionen“ ausgeschaltet; der API-Schlüssel bleibt gespeichert.“ Ohne gespeicherten Schlüssel endet der Satz nach „ausgeschaltet“ mit einem Punkt. `key_set` und `key_set_at` bleiben, wie sie sind.
   - `POST /api/cook/ideas` (nach der Prüfung der Eingabe) und `POST /api/server-config/ai/check` (nach der Prüfung der Form eines mitgeschickten Schlüssels) antworten vor allem anderen mit 503 `not_configured`, `details.reason: "disabled"` und demselben Satz, auch mit einem Schlüssel in der Anfrage und für eine ältere App, die den Schalter nicht kennt. An Anthropic geht nichts, und nichts zählt zum Tageslimit.
+  - Ein Auftrag, der beim Ausschalten schon läuft, liest die Schalter vor jedem Versuch neu, auch nach der Pause vor einem zweiten Versuch (13.4). Ist die KI dann aus, geht keine weitere Anfrage an Anthropic. Der Auftrag endet mit `problem.reason: "error"` und demselben Satz, und die Anfrage zählt nicht zum Tageslimit. Eine Anfrage, die schon unterwegs ist, läuft zu Ende und zählt wie sonst.
   - Der Schlüssel bleibt in `/data/secrets` und gilt nach dem Einschalten wieder. `PATCH /api/server-config/ai` geht weiter. Die App zeigt dann statt des Formulars denselben Satz und bietet nur an, einen gespeicherten Schlüssel zu entfernen.
   - Beim Start nennt das Log denselben Satz („KI-Vorschläge: …“).
 
@@ -1096,6 +1097,7 @@ Was Anthropic ablehnt oder nicht beantwortet, ist kein HTTP-Fehler von Stowly. E
 | keine Verbindung, nichts gesendet, auch im zweiten Versuch | `unreachable` | nein |
 | Verbindung abgebrochen, nachdem die Anfrage gesendet war | `unreachable`, mit eigenem Satz („… während der Anfrage abgebrochen“) | ja |
 | keine Antwort binnen 80 Sekunden, oder der Auftrag erreicht 90 Sekunden | `timeout` | ja |
+| KI ausgeschaltet, während der Auftrag lief (seit 0.8.0; vor dem ersten oder einem zweiten Versuch) | `error`, mit dem Satz aus 13.2 | nein |
 
 „Nein“ heißt: Die Anfrage wird gutgeschrieben, weil Anthropic nichts berechnet hat. Was nach dem Senden abbricht oder zu lange dauert, zählt, denn Anthropic kann es trotzdem abgerechnet haben.
 
@@ -1137,7 +1139,7 @@ Andere Programme lesen über eigene Zugänge, was bald abläuft und wo es liegt:
   - `DELETE /api/read-tokens/{id}`: 204, und der Zugang gilt sofort nicht mehr. Gelöscht wird nie physisch. 404 „Diesen Lese-Zugang gibt es nicht (mehr).“, auch für einen schon gelöschten.
 - **Zuletzt benutzt** schreibt ein zugelassener Abruf, höchstens etwa einmal je Minute und Zugang.
 - **Ein gesperrtes Gerät beendet seine Zugänge nicht.** Die App nennt beim Abmelden eines Geräts die Zugänge, die es angelegt hat (`created_by_id`), und bietet an, sie mitzulöschen.
-- **Zurückspielen:** Die Zugänge gehören zur laufenden Datenbank wie die Geräte; die einer Sicherung gelten nie. Ausnahme ist der erste Start mit dem Passwort der Sicherung; mit einem neuen Passwort enden auch sie.
+- **Zurückspielen:** Die Zugänge gehören zur laufenden Datenbank wie die Geräte; die einer Sicherung gelten nie. Das gilt auch für „Rückgängig“, selbst wenn die alte Datenbank noch aus 0.7.x stammt. Ausnahme ist der erste Start mit dem Passwort der Sicherung; mit einem neuen Passwort enden auch sie.
 - **Ereignisse** `read_token.created` und `read_token.deleted` mit `name` und `kind`, nie mit dem Schlüssel ([`sync-protokoll.md`](sync-protokoll.md), 12).
 
 ### 14.2 `GET /api/read/v1/expiring`

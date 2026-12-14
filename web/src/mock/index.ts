@@ -17,6 +17,7 @@ export {
   MOCK_UPDATER_COMMAND,
   type MockControl,
   type MockCore,
+  type MockNetworkPermission,
   type MockOptions,
   type MockPushPermission,
   type MockScenario,

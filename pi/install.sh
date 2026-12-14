@@ -512,7 +512,7 @@ done
 systemctl daemon-reload
 # Ein eigenes WLAN aus 0.7.x kommt ins neue Schema; sein Modus bleibt (ab dem nächsten Neustart).
 bash "$PREFIX/pi/access-point.sh" --migrate --yes \
-  || note "Hinweis: Das eigene WLAN aus 0.7.x bleibt, wie es ist (Meldung oben); umschalten geht dann nicht."
+  || note "Hinweis: Das eigene WLAN aus 0.7.x bleibt, wie es ist (Meldung oben); umschalten geht erst nach access-point.sh mit denselben Angaben."
 # Den gespeicherten Modus stellt stowly-network beim Start ein. Jetzt startet es nicht: Das WLAN bleibt, wie
 # es ist, auch eines aus 0.7.x bis zum Neustart.
 systemctl enable stowly-network.service

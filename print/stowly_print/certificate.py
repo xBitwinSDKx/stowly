@@ -39,9 +39,11 @@ PEM_CERTIFICATE = re.compile(rb"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICA
 PEM_KEY = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----")
 ENCRYPTED_KEY = re.compile(rb"-----BEGIN ENCRYPTED PRIVATE KEY-----|Proc-Type: *4, *ENCRYPTED")
 
+# Wie jeder Grund hier ein ganzer Satz mit Punkt: pair, cert, der Selbsttest und das Journal setzen ihn in
+# längere Meldungen, etwa mit „Nichts geändert." dahinter.
 PASSWORD = (
     "Der Schlüssel ist mit Kennwort geschützt; der Dienst startet ohne Eingabe und kann ihn nicht öffnen. "
-    "Ohne Kennwort ablegen: openssl pkey -in ALT.key -out NEU.key"
+    "Ohne Kennwort ablegen: openssl pkey -in ALT.key -out NEU.key."
 )
 MISMATCH = "Der Schlüssel passt nicht zum Zertifikat."
 OPENSSL_MISSING = "openssl fehlt (Paket openssl)."
@@ -78,9 +80,23 @@ def _user() -> str:
         return "diesen Benutzer"
 
 
+def path_text(path: Path | str, normpath: Callable[[str], str] = os.path.normpath) -> str:
+    """Der Pfadtext, den ``hidden_from_service`` und ``pairing.inside`` vergleichen, ohne Verweisen zu folgen:
+    ``normpath``, und genau zwei führende Schrägstriche zählen als einer.
+
+    POSIX lässt offen, was zwei führende Schrägstriche bedeuten. Darum lässt ``normpath`` sie stehen, und pathlib
+    nimmt „//" als eigene Wurzel; Linux liest „//etc/stowly-print/tls/pi.crt" aber wie
+    „/etc/stowly-print/tls/pi.crt". Unter Windows beginnt mit „//" ein Pfad im Netz: ``ntpath.normpath`` schreibt
+    ihn mit Backslashes, und er bleibt, wie er ist.
+    """
+    text = normpath(os.fspath(path))
+    # Drei und mehr fasst normpath schon zu einem zusammen.
+    return text[1:] if text.startswith("//") else text
+
+
 def hidden_from_service(path: Path | str) -> bool:
     """Liegt ``path`` dort, wo der Dienst nichts sieht? Nach dem Pfadtext, wie ihn die Konfiguration nennt."""
-    text = posixpath.normpath(str(path).replace("\\", "/"))
+    text = path_text(str(path).replace("\\", "/"), posixpath.normpath)
     return any(text == prefix or text.startswith(prefix + "/") for prefix in HIDDEN_FROM_SERVICE)
 
 

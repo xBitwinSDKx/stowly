@@ -9,7 +9,9 @@ Handy nicht. Ohne Zertifikat oder mit einem nur für 10.71.83.1 gilt 10.71.83.1/
 ``--address`` beim Einrichten geht immer vor. Die Rechnung läuft bei jedem Wechsel neu, denn nach neuem
 Koppeln kann die Adresse anders sein. Die Handys bekommen per DHCP Adressen aus dem Netz, nie die des Pi. Der
 Pi nennt sich als Router, hat aber kein DNS und leitet nichts weiter. Hat eine andere Schnittstelle (etwa
-eth0) eine Adresse im selben Netz, bricht der Wechsel ab.
+eth0) eine Adresse im selben Netz, bricht der Wechsel ab. Ein eigenes WLAN aus 0.7.x behält deshalb bei der
+Übernahme 10.71.83.1/24 als feste Adresse, wenn eine andere Schnittstelle (etwa ein Netzwerkkabel) im Heimnetz
+hängt: Koppelt der Pi über sie, steht ihre Adresse vorn im Zertifikat.
 
 **Dateien.** Dauerhaft sind nur zwei, beide unter ``/etc/stowly-print``: das Eingerichtete
 (``access-point.conf``: Name, Passwort, Kanal, Land; nur für root lesbar; schreibt ``access-point.sh``) und
@@ -20,6 +22,7 @@ Heim-WLAN. Alles andere entsteht beim Wechsel unter ``/run/stowly-network``.
 des venv auf, immer mit ``-P``::
 
     ip -j -4 addr | python -P -m stowly_print.access_point plan --config TOML --setup DATEI [--out ORDNER]
+    ip -j -4 addr | python -P -m stowly_print.access_point migrate --config TOML --hostapd DATEI --out DATEI
     python -P -m stowly_print.access_point take-request DATEI --owner-uid UID
     python -P -m stowly_print.access_point state DATEI --mode own --switching 0 …
 
@@ -472,8 +475,8 @@ def read_setup(path: Path) -> Setup | None:
 
 def setup_from_07(hostapd: str, address_unit: str | None) -> Setup:
     """Ein eigenes WLAN aus 0.7.x: ``/etc/hostapd/hostapd.conf`` und die Unit mit der festen Adresse, beide
-    von access-point.sh geschrieben. 10.71.83.1/24 war dort die Vorgabe und wird keine feste Adresse; eine
-    andere (``--address``) bleibt. Wirft ``SetupError``."""
+    von access-point.sh geschrieben. 10.71.83.1/24 war dort die Vorgabe und wird keine feste Adresse (außer bei
+    einem Konflikt, ``migration_conflict``); eine andere (``--address``) bleibt. Wirft ``SetupError``."""
     if "geschrieben von pi/access-point.sh" not in hostapd:
         raise SetupError("Diese hostapd.conf stammt nicht von access-point.sh.")
     values: dict[str, str] = {}
@@ -505,6 +508,39 @@ def setup_from_07(hostapd: str, address_unit: str | None) -> Setup:
             address=override,
         )
     )
+
+
+def migration_conflict(
+    setup: Setup,
+    *,
+    certificate: Sequence[IPv4Address],
+    interfaces: dict[str, list[IPv4Interface]],
+) -> str | None:
+    """Für die Übernahme aus 0.7.x: Bis dahin lief das eigene WLAN unter 10.71.83.1/24, auch neben einem
+    Netzwerkkabel im Heimnetz. Ohne feste Adresse nimmt es ab dem nächsten Start die aus dem Zertifikat. Läge
+    deren Netz an einer anderen Schnittstelle (``interfaces``, aus ``ip -j -4 addr``), bräche jeder Wechsel ab
+    (``own_conflict``), und der Pi bliebe nach dem nächsten Neustart im Heim-WLAN. Dann liefert sie den Grund
+    als Satzteil, und die Übernahme behält 10.71.83.1/24 als feste Adresse. ``None``, wenn die Adresse ohnehin
+    fest ist oder es keinen Konflikt gäbe.
+
+    Das Zertifikat von jetzt reicht dafür nicht: install.sh übernimmt vor dem Koppeln, und solange das eigene
+    WLAN aus 0.7.x sendet, koppelt der Pi über eine andere Schnittstelle. Deren Adresse steht danach vorn im
+    Zertifikat (``pairing.pi_addresses``), und das Netz um sie überschneidet sich immer mit ihrem. Also zählt
+    auch jede andere Schnittstelle mit einer Adresse, die fürs eigene WLAN taugte."""
+    if setup.address is not None:
+        return None
+    current = [address.ip for address in interfaces.get(setup.interface, [])]
+    plan = make_plan(interface=setup.interface, override=None, certificate=certificate, current=current)
+    clashes = conflicts(plan, interfaces) if plan.source == "certificate" else []
+    if clashes:
+        return f"{clashes[0][0]} liegt im selben Netz wie {plan.address.ip} aus dem Zertifikat"
+    for name, addresses in sorted(interfaces.items()):
+        if name in (setup.interface, "lo"):
+            continue
+        for address in addresses:
+            if candidates([address.ip]):
+                return f"{name} hängt mit {address} im Heimnetz"
+    return None
 
 
 # --- Modus und Reichweite: die eine dauerhafte Datei ------------------------------------------------------
@@ -691,13 +727,18 @@ def build_state(
     txpower: str | None,
     setup: Setup | None,
     saved: Saved,
+    from_07: bool = False,
     clock: Callable[[], float] = time.monotonic,
 ) -> HelperState:
     """Der Zustand für ``info()``. ``saved`` ist ``network.conf`` auf der Karte (mit Schreibschutz die untere
-    Ebene): Was dort steht, gilt nach Strom aus und an; ohne Eingerichtetes dort aber das Heim-WLAN."""
+    Ebene): Was dort steht, gilt nach Strom aus und an; ohne Eingerichtetes dort aber das Heim-WLAN. Außer
+    ``from_07``: Das eigene WLAN aus 0.7.x ist nicht übernommen und startet bei jedem Start von selbst wieder."""
     if error is not None and error not in ERRORS:
         raise ValueError(f"unbekannter Fehler {error}")
-    after_restart = saved.mode if setup is not None else NetworkMode.HOME
+    if setup is not None:
+        after_restart = saved.mode
+    else:
+        after_restart = NetworkMode.OWN if from_07 else NetworkMode.HOME
     return HelperState(
         mode=mode,
         interface=interface,
@@ -726,18 +767,29 @@ def describe(state: HelperState | None, saved: Saved, *, short: bool = False) ->
     """Der Zustand in Sätzen, für ``network.sh status`` und ``overlay.sh status``."""
     if state is None:
         return ["WLAN: unbekannt (der WLAN-Helfer lief seit dem Start noch nicht)"]
-    where = "Heim-WLAN" if state.mode is NetworkMode.HOME else f"eigenes WLAN „{state.own_ssid or '?'}“"
+    if state.mode is NetworkMode.HOME:
+        where = "Heim-WLAN"
+    else:
+        where = f"eigenes WLAN „{state.own_ssid}“" if state.own_ssid else "eigenes WLAN"
     lasting = "gilt auch nach Strom aus und an" if state.persistent else "gilt nur bis zum Ausschalten"
     first = f"WLAN: {where}, {lasting}" + (" (Wechsel läuft)" if state.switching else "")
     if short:
         return [first]
     effective = f", wirksam laut iw: {state.txpower} dBm" if state.txpower else ""
+    if state.own_ssid:
+        own = f"„{state.own_ssid}“ eingerichtet"
+    elif state.mode is NetworkMode.OWN:
+        # Es läuft, ohne eingerichtet zu sein: meist das alte eigene WLAN aus 0.7.x, dessen Übernahme scheiterte.
+        own = (
+            "läuft, aber nicht mit access-point.sh eingerichtet (etwa aus 0.7.x); umschalten geht erst danach"
+        )
+    else:
+        own = "nicht eingerichtet (access-point.sh)"
     lines = [
         first,
         f"Adresse an {state.interface}: {state.address or 'keine'}",
         f"Reichweite im eigenen WLAN: {POWER_WORDS[state.power]}{effective}",
-        "Eigenes WLAN: "
-        + (f"„{state.own_ssid}“ eingerichtet" if state.own_ssid else "nicht eingerichtet (access-point.sh)"),
+        f"Eigenes WLAN: {own}",
         f"Gespeichert: {'eigenes WLAN' if saved.mode is NetworkMode.OWN else 'Heim-WLAN'}, "
         f"Reichweite {POWER_WORDS[saved.power]}",
     ]
@@ -892,6 +944,7 @@ def _cmd_state(args: argparse.Namespace) -> int:
             txpower=txpower,
             setup=setup,
             saved=saved,
+            from_07=args.from_07,
         )
     except ValueError as exc:
         return _fail(str(exc))
@@ -919,8 +972,19 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
         setup = setup_from_07(hostapd, unit)
     except SetupError as exc:
         return _fail(str(exc))
+    # Die Schnittstellen kommen wie bei plan über stdin (ip -j -4 addr), das Passwort steht nur in hostapd.conf.
+    certificate = certificate_path(args.config) if args.config else None
+    why = migration_conflict(
+        setup,
+        certificate=certificate_addresses(certificate) if certificate else [],
+        interfaces=parse_interfaces(_stdin_text()),
+    )
+    if why is not None:
+        setup = replace(setup, address=FALLBACK)
     write_atomic(args.out, setup_text(setup), 0o600)
     fixed = f", feste Adresse {setup.address}" if setup.address else ""
+    if why is not None:
+        fixed += f" wie bisher ({why})"
     print(f"„{setup.ssid}“, Kanal {setup.channel}, Land {setup.country}{fixed}")
     return 0
 
@@ -991,6 +1055,11 @@ def parser() -> argparse.ArgumentParser:
     state.add_argument(
         "--saved", type=Path, help="network.conf auf der Karte (mit Schreibschutz: untere Ebene)"
     )
+    state.add_argument(
+        "--from-07",
+        action="store_true",
+        help="das eigene WLAN aus 0.7.x ist nicht übernommen und startet bei jedem Start von selbst",
+    )
     state.set_defaults(run=_cmd_state)
 
     show = commands.add_parser("show", help="der Zustand in Sätzen")
@@ -999,7 +1068,10 @@ def parser() -> argparse.ArgumentParser:
     show.add_argument("--short", action="store_true")
     show.set_defaults(run=_cmd_show)
 
-    migrate = commands.add_parser("migrate", help="übernimmt ein eigenes WLAN aus 0.7.x")
+    migrate = commands.add_parser(
+        "migrate", help="übernimmt ein eigenes WLAN aus 0.7.x (stdin: ip -j -4 addr)"
+    )
+    migrate.add_argument("--config", type=Path, help="Konfiguration des Druckdienstes ([https] certificate)")
     migrate.add_argument("--hostapd", type=Path, required=True)
     migrate.add_argument("--address-unit", type=Path)
     migrate.add_argument("--out", type=Path, required=True)

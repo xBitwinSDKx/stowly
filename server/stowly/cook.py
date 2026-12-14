@@ -21,7 +21,8 @@
   ``COOK_JOB_TTL_S`` weg (und mit einem Neustart). Ein Worker im ``lifespan`` arbeitet sie ab, mit der Frist
   ``COOK_DEADLINE_S``. Was Anthropic nicht berechnet hat (``claude.Failure.charged``: jede Antwort außer 200,
   eine Anfrage, die nie ankam), schreibt er dem Tageszähler gut; Antworten mit 200 (auch Ablehnung,
-  unvollständig), Abbrüche nach dem Senden und die abgelaufene Frist zählen.
+  unvollständig), Abbrüche nach dem Senden und die abgelaufene Frist zählen. Seit 0.8.0 liest er vor jedem
+  Versuch den Schalter: Ist die KI inzwischen aus, geht nichts mehr an Anthropic, und die Anfrage zählt nicht.
 """
 
 import asyncio
@@ -657,16 +658,38 @@ class CookService:
             self._guard.release(job.id)
 
     async def _ask(self, job: Job) -> claude.Answer | claude.Failure:
-        """Die Anfrage an Claude mit der Frist des Auftrags (``DEADLINE_S``)."""
+        """Die Anfrage an Claude mit der Frist des Auftrags (``DEADLINE_S``). Seit 0.8.0 prüft ``ideas`` vor
+        jedem Versuch den Schalter (``_switched_off``): ``begin`` hat ihn nur beim Start gelesen."""
         assert job.key is not None and job.message is not None
         try:
             async with asyncio.timeout(DEADLINE_S):
                 return await self._claude.ideas(
-                    job.key, job.model, system=SYSTEM, prompt=job.message, output=Ideas
+                    job.key,
+                    job.model,
+                    system=SYSTEM,
+                    prompt=job.message,
+                    output=Ideas,
+                    veto=self._switched_off,
                 )
         except TimeoutError:
             log.warning("KI-Vorschläge: Die Frist von %.0f Sekunden ist abgelaufen.", DEADLINE_S)
             return claude.failure(CookFailure.TIMEOUT, charged=True)
+
+    async def _switched_off(self) -> str | None:
+        """Seit 0.8.0, vor jedem Versuch eines Auftrags: der Satz, wenn die KI inzwischen in den Einstellungen
+        aus ist, derselbe wie in ``GET /api/server-config/ai``; sonst ``None``. Ist sie aus, geht nichts mehr
+        an Anthropic, auch kein zweiter Versuch nach der Pause; der Auftrag scheitert mit ``error`` und diesem
+        Satz, und weil nichts berechnet wurde, gibt ``_work`` die Anfrage dem Tageszähler zurück. Über eine
+        eigene Verbindung im Threadpool, wie die Gutschrift."""
+
+        def read() -> str | None:
+            con = db.connect(self._settings.database_path)
+            try:
+                return aiconfig.effective(self._settings, con, self._store).off
+            finally:
+                con.close()
+
+        return await run_in_threadpool(read)
 
     def _settle(
         self, job: Job, outcome: claude.Answer | claude.Failure

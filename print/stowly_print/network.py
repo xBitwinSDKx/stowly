@@ -434,7 +434,7 @@ _control_lock = threading.Lock()
 
 def control() -> NetworkControl | None:
     """Die Steuerung auf diesem Gerät; ``None``, wo es kein Umschalten gibt (kein Pi, Helfer nicht installiert,
-    Druckdienst im Server). Dann fehlt ``network`` in ``/v1/health``, und ``POST /v1/network`` antwortet 404.
+    Druckdienst im Server). Dann ist ``network`` in ``/v1/health`` null, und ``POST /v1/network`` antwortet 404.
 
     Ist der Helfer da, das eigene WLAN aber nicht eingerichtet, gibt es trotzdem eine Steuerung; ``own_ssid``
     ist dann ``None``, und die App bietet kein Umschalten an."""

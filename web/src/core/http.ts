@@ -239,10 +239,12 @@ export class ApiClient {
    * Antwortet HTTPS unter `origin` mit einem Zertifikat, dem dieses Gerät vertraut? Ein Abruf ohne
    * CORS auf `/api/health`: Er gelingt (undurchsichtig), sobald die Verbindung steht, und scheitert
    * bei fremdem Zertifikat oder geschlossenem Port (docs/integrationen.md, 11.5). Wirft nicht.
+   * `timeoutMs`: seit 0.8.0 länger, wenn der Abruf die Nachfrage des Browsers nach dem lokalen
+   * Netzwerk auslösen kann (`setup.reachesSecurely` in src/core/index.ts).
    */
-  async reachesSecurely(origin: string): Promise<boolean> {
+  async reachesSecurely(origin: string, timeoutMs: number = SECURE_CHECK_TIMEOUT_MS): Promise<boolean> {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), SECURE_CHECK_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       await this.fetchFn(`${origin.replace(/\/+$/, "")}${ENDPOINTS.health.path}`, { mode: "no-cors", cache: "no-store", credentials: "omit", signal: controller.signal });
       return true;

@@ -17,7 +17,8 @@
 #   Internet. Kein DNS (dnsmasq mit port=0), also auch kein Umbiegen von Namen.
 #
 # Wiederholbar: Ein zweiter Lauf schreibt das Eingerichtete neu. Bricht bei Fehlern ab. install.sh ruft es mit
-# --migrate auf: Ein mit 0.7.x eingerichtetes eigenes WLAN kommt so ins neue Schema, sein Modus bleibt.
+# --migrate auf: Ein mit 0.7.x eingerichtetes eigenes WLAN kommt so ins neue Schema, sein Modus bleibt. Hängt
+# eine andere Schnittstelle (etwa ein Netzwerkkabel) im Heimnetz, bleibt dabei auch 10.71.83.1/24.
 set -euo pipefail
 
 INTERFACE=wlan0
@@ -178,7 +179,13 @@ if [ "$MIGRATE" -eq 1 ]; then
   helper_ready || fail "Der WLAN-Helfer fehlt noch (install.sh spielt ihn ein)."
   if [ ! -f "$SETUP" ]; then
     [ -f "$OLD_HOSTAPD_CONF" ] || fail "$OLD_HOSTAPD_CONF fehlt; das alte eigene WLAN bleibt, wie es ist."
-    summary=$(ap migrate --hostapd "$OLD_HOSTAPD_CONF" --address-unit "$OLD_ADDRESS_UNIT" --out "$SETUP") \
+    # Die Schnittstellen wie bei plan über stdin: Hängt etwa ein Netzwerkkabel im Heimnetz, läge die Adresse aus
+    # dem Zertifikat in seinem Netz, spätestens nach dem nächsten Koppeln darüber. Der Pi bliebe dann ab dem
+    # nächsten Neustart im Heim-WLAN (own_conflict). Also behält die Übernahme 10.71.83.1/24 als feste Adresse,
+    # wie bis 0.7.x, und sagt das. Das Passwort steht nie in den Argumenten.
+    addresses=$(ip -j -4 address 2>/dev/null || true)
+    summary=$(printf '%s' "$addresses" | ap migrate --config "$CONFIG" --hostapd "$OLD_HOSTAPD_CONF" \
+      --address-unit "$OLD_ADDRESS_UNIT" --out "$SETUP") \
       || fail "Das alte eigene WLAN ließ sich nicht übernehmen (Meldung oben); es bleibt, wie es ist."
     note "Übernommen: $summary"
   fi

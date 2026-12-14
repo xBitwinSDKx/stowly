@@ -455,6 +455,35 @@ def test_the_limits_of_the_new_settings(client, make_device):
     assert get_design(client, device)["is_default"] is True
 
 
+def test_a_smaller_qr_code_as_the_only_help_is_the_place(client, make_device):
+    """Übereinander zu viele Felder, und nur ein kleinerer QR-Code hilft: Die Stelle zeigt auf den QR-Code, beim
+    Speichern wie in der Vorschau. Die App liest daraus nur die Etikettenart (``loc[1]``)."""
+    device = make_device()
+    package = {
+        **DEFAULT["package"],
+        "length_mm": None,
+        "qr": {"side": "stacked", "size": "l", "module_px": None, "split": 0},
+        "fields": [
+            {"field": "title", "size": "m", "lines": 2, "size_mm": None},
+            {"field": "best_before", "size": "s", "lines": None, "size_mm": None},
+            {"field": "id", "size": "s", "lines": None, "size_mm": None},
+        ],
+    }
+    design = {"paper": "39x48", "package": package, "zone": {**DEFAULT["zone"], "length_mm": None}}
+    message = "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen oder QR-Code kleiner wählen."
+    response = client.put("/api/labels/design", json=design, headers=device.headers)
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["message"] == message
+    assert error["details"]["errors"][0]["loc"] == ["body", "package", "qr", "size"]
+    response = preview(client, device, paper="39x48", layout=package)
+    assert response.status_code == 422
+    error = response.json()["error"]
+    assert error["message"] == message
+    assert error["details"]["errors"][0]["loc"] == ["body", "layout", "qr", "size"]
+    assert get_design(client, device)["is_default"] is True
+
+
 def test_split_beside_the_qr_code_is_dropped(client, make_device):
     """Bei links und rechts verwirft der Server ``split``: dieselbe Gestaltung, dieselbe Vorlage."""
     device = make_device()

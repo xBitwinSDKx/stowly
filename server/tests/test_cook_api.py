@@ -4,18 +4,22 @@
 Gegen die nachgebildete Anthropic-API (anthropic_fake.py) und mit einer Ersatzuhr für die Bremsen: der Ablauf
 202 → running → done, Aufträge je Gerät und ihr Ablauf, alle Bremsen samt Tageswechsel in der Zeitzone, die
 Gutschrift, ein Zähler, der den Neustart übersteht, die Frist des Auftrags und ein Fehler im Server; dazu 503,
-409 und 422 in ihrer Reihenfolge. Das Schutznetz gegen echte Aufrufe prüft test_claude.py.
+409 und 422 in ihrer Reihenfolge und (seit 0.8.0) die KI, die ausgeschaltet wird, während ein Auftrag läuft.
+Das Schutznetz gegen echte Aufrufe prüft test_claude.py.
 """
 
+import asyncio
 import re
+import threading
 import time
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx2
 import pytest
 from anthropic_fake import KEY, FakeAnthropic, answer, broken, failure, idea, ideas_text, slow
 from fastapi.testclient import TestClient
-from support import Device, events_of
+from support import Device, events_of, statuses
 
 from stowly import aiconfig, claude, cook, db, errors, off, serverconfig
 from stowly.app import create_app
@@ -491,8 +495,100 @@ def test_the_order_of_the_checks(client, device):
 
 def test_unknown_or_unnamed_focus_is_ignored(client, device, ready, fake):
     placeholder = put(device, "", "2026-11-18")
-    started(client, device, focus=[ready["reis"], placeholder, "00000000-0000-4000-8000-000000000000"])
+    focus = [ready["reis"], placeholder, "00000000-0000-4000-8000-000000000000"]
+    # Gesendet wird im Hintergrund (seit 0.8.0 erst nach der Prüfung des Schalters): erst warten, dann lesen.
+    finished(client, device, started(client, device, focus=focus)["id"])
     assert '<schwerpunkte>["P3"]</schwerpunkte>' in fake.sent()[0]["messages"][0]["content"]
+
+
+# --- KI aus, während ein Auftrag läuft (seit 0.8.0) -------------------------------------------------
+
+
+class HeldPause:
+    """``asyncio`` für claude.py, nur die Pause vor einem zweiten Versuch ersetzt: Sie hält an, bis der Test sie
+    freigibt (``release``); ``entered`` sagt, dass sie begonnen hat. So geschieht etwas genau in der Pause."""
+
+    def __init__(self) -> None:
+        self.entered = threading.Event()
+        self.release = threading.Event()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+    async def sleep(self, _seconds: float) -> None:
+        self.entered.set()
+        while not self.release.is_set():
+            await asyncio.sleep(0.005)
+
+
+def switch_off(client: TestClient, **changes: bool) -> None:
+    """Ein anderes Gerät legt Schalter unter „Funktionen“ um (``settings.update``)."""
+    pc = Device(client, "PC")
+    pc.sync()
+    assert statuses(pc.sync([pc.cmd("settings.update", changes=changes)])) == [("applied", None)]
+
+
+def turned_away(done: dict, sentence: str) -> None:
+    """Gescheitert mit dem Satz aus den Einstellungen; die Anfrage zählt nicht (Gutschrift)."""
+    assert (done["state"], done["result"]) == ("failed", None)
+    message = sentence + aiconfig.KEY_KEPT
+    assert done["problem"] == {"reason": "error", "message": message, "retry_after_s": None, "category": None}
+    assert done["used_today"] == 0
+
+
+@pytest.mark.parametrize(
+    "first",
+    [failure(529, "overloaded_error", headers={"retry-after": "2"}), broken(httpx2.ConnectError)],
+    ids=["529", "keine Verbindung"],
+)
+def test_switched_off_in_the_pause_the_second_try_stays_home(client, device, ready, fake, monkeypatch, first):
+    """Ist die KI aus, geht keine Anfrage an Anthropic, auch nicht aus einem laufenden Auftrag. Der erste
+    Versuch kostete nichts (529 oder keine Verbindung); in der Pause danach schaltet ein anderes Gerät die KI
+    aus. Der zweite Versuch unterbleibt, der Auftrag scheitert mit dem Satz, den auch die Einstellungen
+    zeigen, und die Anfrage zählt nicht."""
+    pause = HeldPause()
+    monkeypatch.setattr(claude, "asyncio", pause)
+    fake.messages = [first, answer()]
+    job = started(client, device)
+    assert job["used_today"] == 1
+    assert pause.entered.wait(10)
+    switch_off(client, ai_enabled=False)
+    pause.release.set()
+    done = finished(client, device, job["id"])
+    turned_away(done, aiconfig.AI_OFF)
+    assert len(fake.sent()) == 1
+    current = client.get(CONFIG, headers=device.headers).json()
+    assert (current["configured"], current["problem"], current["used_today"]) == (
+        False,
+        done["problem"]["message"],
+        0,
+    )
+
+
+@pytest.mark.parametrize(
+    ("switch", "sentence"), [("ai_enabled", aiconfig.AI_OFF), ("cook_enabled", aiconfig.COOK_OFF)]
+)
+def test_switched_off_before_the_first_try_nothing_leaves(
+    client, device, ready, fake, monkeypatch, switch, sentence
+):
+    """Auch zwischen dem Start (202) und dem ersten Versuch: Ist die KI dann aus, geht gar nichts hinaus. Hier
+    hält der Test den Auftrag an, bevor der Draht zu Anthropic bereitsteht."""
+    wire = client.app.state.claude
+    prepare = wire._prepare
+    go = threading.Event()
+
+    async def held():
+        while not go.is_set():
+            await asyncio.sleep(0.005)
+        return await prepare()
+
+    monkeypatch.setattr(wire, "_prepare", held)
+    job = started(client, device)
+    assert job["used_today"] == 1
+    switch_off(client, **{switch: False})
+    go.set()
+    turned_away(finished(client, device, job["id"]), sentence)
+    assert fake.requests == [] and used_today(client, device) == 0
 
 
 # --- Uhr ---------------------------------------------------------------------------------------

@@ -5,6 +5,7 @@ Ohne diese Angaben bleibt jede Vorlage wie mit 0.7.1 (``test_label_golden.py``).
 ``test_labels.py`` mit dem Renderer des Druckdienstes, so wie man das Etikett liest.
 """
 
+import collections
 import itertools
 import math
 
@@ -20,6 +21,7 @@ from stowly.contract.api import (
     LABEL_QR_MODULES,
     LABEL_QR_QUIET_MODULES,
     ZONE_LABEL_FIELDS,
+    LabelDateStyle,
     LabelField,
     LabelFieldName,
     LabelKind,
@@ -27,7 +29,7 @@ from stowly.contract.api import (
     LabelSize,
 )
 from stowly_print import media as catalog
-from stowly_print.render import for_print, render_with_report
+from stowly_print.render import Fonts, for_print, render_with_report
 
 PACKAGE, ZONE = LabelKind.PACKAGE, LabelKind.ZONE
 PX_PER_MM = 300 / 25.4
@@ -91,13 +93,16 @@ def test_turned_on_the_29_mm_roll_is_portrait_in_format_3():
     assert for_print(image, template).size == (306, 590)  # quer zur Rolle 306 Punkte, ohne Drehung
 
     # Ungedreht liegt das Etikett quer, wie bis 0.7.1 (Format 2, rotate 90). Dort sind die Felder unter dem
-    # QR-Code zu hoch, und der Satz sagt, dass Drehen hilft.
+    # QR-Code zu hoch, und der Satz sagt, dass Drehen hilft. Die kleinste Schrift hilft nicht, ein kleinerer
+    # QR-Code allein auch nicht: Beides nennt er nicht.
     flat = turned.model_copy(update={"turned": False})
     error = failure(PACKAGE, "29", flat)
     assert (error.loc, error.message) == (
         ("fields",),
-        "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen, kleiner wählen oder drehen.",
+        "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen oder drehen.",
     )
+    failure(PACKAGE, "29", smallest_fonts(flat))
+    failure(PACKAGE, "29", changed(flat, qr={"size": "s"}))
     bare = labels.build_template(PACKAGE, "29", flat.model_copy(update={"fields": []}))
     assert (bare["schema"], bare["rotate"], bare["design"]) == (2, 90, {"width_mm": 50.0, "height_mm": 25.9})
 
@@ -280,6 +285,122 @@ def test_stacked_id_and_stored_share_a_row_only_when_the_date_fits_beside():
     # Das kurze Datum passt daneben.
     short = rows(labels.check(PACKAGE, "29", portrait.model_copy(update={"date": "short"})))
     assert short["id"] == short["stored"]
+
+    # Am Rand misst der Generator wie der Renderer. Geschätzt passte das lange Datum in 3,1 mm in die 18,1 mm
+    # neben der ID (verlangt 18,06 mm); gesetzt in 37 Punkten braucht es 216, und der Kasten hat 214. Also
+    # untereinander, und angenommen statt „passen nicht nebeneinander".
+    edge = layout(
+        length_mm=50,
+        turned=True,
+        divider=False,
+        fields=[
+            {"field": "title", "size": "s", "lines": 1},
+            {"field": "id", "size": "m", "size_mm": 2.2},
+            {"field": "stored", "size": "m", "size_mm": 4.8},
+        ],
+        qr={"side": "stacked", "size": "s", "split": 0},
+    )
+    assert rows(labels.check(PACKAGE, "29", edge)) == {"title": 25.8, "id": 29.9, "stored": 42.4}
+
+
+# Der Rastertest übereinander: die Längen der Endlosrollen von der kürzesten bis zur längsten, die Schrift in den
+# Schritten des Reglers von 2,0 bis 12,0 mm.
+GRID_LENGTHS = [25, 29, 40, 50, 62, 100]
+GRID_SIZES = [round(LABEL_FONT_MM_MIN + 0.2 * step, 1) for step in range(51)]
+TOGETHER = "Packungs-ID und Einlagerdatum passen nicht nebeneinander"
+
+
+def id_and_date(
+    length: int | None, turned: bool, date: str, id_first: bool, id_mm: float, stored_mm: float
+) -> LabelLayout:
+    """Nur Packungs-ID und Einlagerdatum, in dieser Reihenfolge unter dem kleinsten QR-Code."""
+    fields = [
+        {"field": "id", "size": "m", "size_mm": id_mm},
+        {"field": "stored", "size": "m", "size_mm": stored_mm},
+    ]
+    return layout(
+        length_mm=length,
+        turned=turned,
+        date=date,
+        divider=False,
+        fields=fields if id_first else fields[::-1],
+        qr={"side": "stacked", "size": "s", "module_px": LABEL_QR_MODULE_PX_MIN, "split": 0},
+    )
+
+
+def beside_the_id(template: dict, id_first: bool, id_mm: float) -> tuple[float, float]:
+    """``x`` und ``w`` des Datums in einer geteilten Zeile: die ID so breit wie ihre fünf Zeichen, das Datum im
+    Rest, rechts neben ihr oder links vor ihr."""
+    width = template["design"]["width_mm"] - 2 * labels.SIDE_MM
+    id_width = min(width, round(id_mm * labels.ID_WIDTH_EM + 1e-9, 1))
+    return round(labels.SIDE_MM + (id_width if id_first else 0.0), 2), round(width - id_width, 2)
+
+
+def date_fits_beside(template: dict, date: str, id_first: bool, id_mm: float, low: float) -> bool:
+    """Rendert das Datum der Grenzdaten in der Schrift ``low`` allein im Kasten, den ihm die geteilte Zeile gäbe,
+    in der Fläche der Vorlage: Bleibt es ungekürzt?"""
+    x, w = beside_the_id(template, id_first, id_mm)
+    key = "stored_short" if date == "short" else "stored"
+    probe = {
+        "type": "text",
+        "x": x,
+        "y": 0.5,
+        "w": w,
+        "h": 2 * low,
+        "value": f"{{{key}}}",
+        "font": "regular",
+        "size": low,
+    }
+    _image, report = render_with_report({**template, "elements": [probe]}, labels.LIMIT_DATA[PACKAGE])
+    return not report[0].truncated
+
+
+def test_stacked_never_refuses_id_and_date_side_by_side_where_apart_fits():
+    """Übereinander teilen sich Packungs-ID und Einlagerdatum eine Zeile nur, wo das Datum dort ungekürzt passt;
+    sonst stehen sie untereinander. Nie also „passen nicht nebeneinander", wo sie untereinander passen. Alle
+    Papiere und Längen, gedreht und nicht, ID und Datum von 2,0 bis 12,0 mm, beide Datumsformate und beide
+    Reihenfolgen. Geprüft wird jede Gestaltung, die die Schätzung nebeneinander ließe und deren Datum dort knapp
+    oder gar nicht passt (höchstens 3 Punkte Luft): Nur dort irrt die Schätzung, um bis zu 0,23 mm."""
+    fonts = Fonts()
+    stored = labels.STYLES[PACKAGE][LabelFieldName.STORED]
+    low = {
+        size: labels.font_of(stored, LabelField(field="stored", size="m", size_mm=size)).min_size
+        for size in GRID_SIZES
+    }
+    seen: collections.Counter = collections.Counter()
+    for paper in catalog.PAPERS:
+        for length in GRID_LENGTHS if paper.kind == catalog.ENDLESS else [None]:
+            for turned in (False, True):
+                area = labels.area_of(paper, length, turned)
+                width = area.width_mm - 2 * labels.SIDE_MM
+                for date, id_mm, stored_mm in itertools.product(LabelDateStyle, GRID_SIZES, GRID_SIZES):
+                    rest = width - round(id_mm * labels.ID_WIDTH_EM + 1e-9, 1)
+                    if rest < labels.DATE_WIDTH_EM[date] * low[stored_mm] + labels.PAIR_SPARE_MM:
+                        continue  # untereinander schon nach der Schätzung
+                    text = labels.LIMIT_DATA[PACKAGE][
+                        "stored_short" if date == LabelDateStyle.SHORT else "stored"
+                    ]
+                    needed = fonts.face("regular", max(1, round(low[stored_mm] * area.scale))).extent(text)
+                    if rest * area.scale - needed > 3:
+                        continue  # passt reichlich
+                    for id_first in (True, False):
+                        design = id_and_date(length, turned, date.value, id_first, id_mm, stored_mm)
+                        try:
+                            template = labels.check(PACKAGE, paper.id, design)
+                        except labels.LabelDesignError as error:
+                            assert not error.message.startswith(TOGETHER), (paper.id, design, error.message)
+                            seen["abgelehnt"] += 1
+                            continue
+                        elements = {placeholder(element): element for element in texts_of(template)}
+                        together = elements["id"]["y"] == elements["stored"]["y"]
+                        if together:
+                            placed = elements["stored"]
+                            assert (placed["x"], placed["w"]) == beside_the_id(template, id_first, id_mm)
+                        fits = date_fits_beside(template, date.value, id_first, id_mm, low[stored_mm])
+                        assert together == fits, (paper.id, design)
+                        seen["nebeneinander" if together else "untereinander"] += 1
+    # Das Raster trifft den Rand von beiden Seiten.
+    assert min(seen["nebeneinander"], seen["untereinander"], seen["abgelehnt"]) > 0, seen
 
 
 @pytest.mark.parametrize(
@@ -534,8 +655,49 @@ def test_module_px_replaces_the_stage():
             "62x29",
             {"length_mm": None, "qr": {"side": "stacked", "size": "s"}},
             ("fields",),
-            "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen, kleiner wählen oder neben die "
-            "Felder stellen.",
+            "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen oder neben die Felder stellen.",
+        ),
+        # Übereinander nimmt der QR-Code den Feldern Höhe. Hilft nur ein kleinerer, zeigt die Stelle auf ihn.
+        (
+            PACKAGE,
+            "39x48",
+            {
+                "length_mm": None,
+                "fields": [
+                    {"field": "title", "size": "m", "lines": 2},
+                    {"field": "best_before", "size": "s"},
+                    {"field": "id", "size": "s"},
+                ],
+                "qr": {"side": "stacked", "size": "l", "split": 0},
+            },
+            ("qr", "size"),
+            "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen oder QR-Code kleiner wählen.",
+        ),
+        (
+            PACKAGE,
+            "62x29",
+            {
+                "length_mm": None,
+                "fields": [{"field": "id", "size": "s"}],
+                "qr": {"side": "stacked", "size": "s", "module_px": 9, "split": 0},
+            },
+            ("qr", "module_px"),
+            "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen, QR-Code kleiner wählen, drehen oder "
+            "neben die Felder stellen.",
+        ),
+        # Helfen kleinere Schriften auch, bleibt die Stelle bei den Feldern.
+        (
+            PACKAGE,
+            "39x48",
+            {
+                "length_mm": None,
+                "turned": True,
+                "fields": PORTRAIT_FIELDS[:4],
+                "qr": {"side": "stacked", "split": 0},
+            },
+            ("fields",),
+            "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen, kleiner wählen oder QR-Code kleiner "
+            "wählen.",
         ),
         (
             PACKAGE,
@@ -626,6 +788,36 @@ def test_what_a_sentence_suggests_really_works():
     assert labels.check(PACKAGE, "62", layout(length_mm=25, fields=[], qr={"side": "stacked", "size": "s"}))
 
 
+def test_too_many_fields_stacked_names_the_lever_that_helps():
+    """Übereinander nimmt der QR-Code den Feldern Höhe. Der Satz zu vielen Feldern nennt „kleiner wählen" dort nur,
+    wo alle Felder in der kleinsten Schrift passen, und „QR-Code kleiner wählen", wo der kleinste QR-Code hilft;
+    hilft nur er, zeigt die Stelle auf ihn. Daneben bleibt der Satz wie bis 0.7.1 (``test_label_golden.py``)."""
+    fields = [
+        {"field": "title", "size": "m", "lines": 2},
+        {"field": "best_before", "size": "s"},
+        {"field": "id", "size": "s"},
+    ]
+    large = layout(length_mm=None, fields=fields, qr={"side": "stacked", "size": "l", "split": 0})
+    error = failure(PACKAGE, "39x48", large)
+    assert error.loc == ("qr", "size") and "QR-Code kleiner wählen" in error.message
+    assert ", kleiner wählen" not in error.message and " oder kleiner wählen" not in error.message
+    # Was er nicht nennt, hilft nicht: weder die kleinste Schrift noch die mittlere Größe des QR-Codes.
+    failure(PACKAGE, "39x48", smallest_fonts(large))
+    failure(PACKAGE, "39x48", changed(large, qr={"size": "m"}))
+    assert labels.check(PACKAGE, "39x48", changed(large, qr={"size": "s"}))
+
+    # In Punkten je Modul ebenso, die Stelle ist dann module_px.
+    points = layout(
+        length_mm=None,
+        fields=[{"field": "id", "size": "s"}],
+        qr={"side": "stacked", "module_px": 9, "split": 0},
+    )
+    error = failure(PACKAGE, "62x29", points)
+    assert error.loc == ("qr", "module_px") and "QR-Code kleiner wählen" in error.message
+    failure(PACKAGE, "62x29", smallest_fonts(points))
+    assert labels.check(PACKAGE, "62x29", changed(points, qr={"module_px": LABEL_QR_MODULE_PX_MIN}))
+
+
 def test_a_sentence_names_turned_and_longer_when_neither_alone_helps():
     """Hilft weder drehen noch länger allein, aber beides zusammen, sagt der Satz es so."""
     every_field = [
@@ -634,11 +826,12 @@ def test_a_sentence_names_turned_and_longer_when_neither_alone_helps():
     ]
     crowded = layout(length_mm=29, fields=every_field, text="Vorrat", qr={"side": "stacked", "size": "s"})
     error = failure(PACKAGE, "29", crowded)
+    # Die kleinste Schrift hilft hier nicht: Der Satz nennt sie nicht (seit 0.8.0, übereinander).
     assert error.message == (
-        "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen, kleiner wählen oder drehen und länger "
-        "machen."
+        "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen oder drehen und länger machen."
     )
     assert error.loc == ("fields",)
+    failure(PACKAGE, "29", smallest_fonts(crowded))
     assert labels.check(PACKAGE, "29", crowded.model_copy(update={"turned": True, "length_mm": 100}))
     # Ebenso neben dem QR-Code: Hochkant lässt die 18-mm-Rolle keine Spalte, quer und länger schon.
     beside = layout(length_mm=29, turned=True, qr={"side": "left", "size": "s"})
@@ -658,7 +851,8 @@ def test_a_sentence_names_turned_and_longer_when_neither_alone_helps():
 
 
 # Ratschläge, die sich nicht nachrechnen lassen: Sie helfen oft, aber nicht immer, oder meinen ein anderes
-# Papier. Allein „kleiner wählen" meint im Satz zum QR-Code den QR-Code; den rechnet der Test nach.
+# Papier. Allein „kleiner wählen" meint im Satz zum QR-Code den QR-Code; den rechnet der Test nach. Ebenso im Satz
+# zu vielen Feldern übereinander: Dort nennt er es seit 0.8.0 nur, wo alle Felder in der kleinsten Schrift passen.
 GENERAL_ADVICE = {
     "ein Feld weglassen",
     "kleiner wählen",
@@ -670,6 +864,7 @@ GENERAL_ADVICE = {
     "ein breiteres Papier nehmen",
 }
 QR_SENTENCES = ("Der QR-Code ist für dieses Etikett zu groß:", "Der QR-Code wäre zu klein", labels.NO_QR_FITS)
+TIGHT_SENTENCE = "Für so viele Felder ist das Etikett zu "
 
 
 def suggestions(message: str) -> list[str]:
@@ -686,9 +881,19 @@ def changed(design: LabelLayout, qr: dict | None = None, **changes) -> LabelLayo
     return LabelLayout.model_validate({**body, **changes})
 
 
-def one_step(spec: catalog.PaperSpec, design: LabelLayout, step: str, about_qr: bool) -> list[LabelLayout]:
+def smallest_fonts(design: LabelLayout) -> LabelLayout:
+    """Dieselbe Gestaltung mit allen Feldern in der kleinsten Schrift."""
+    fields = [{**entry, "size_mm": LABEL_FONT_MM_MIN} for entry in design.model_dump(mode="json")["fields"]]
+    return changed(design, fields=fields)
+
+
+def one_step(
+    spec: catalog.PaperSpec, design: LabelLayout, step: str, about_qr: bool, about_fonts: bool = False
+) -> list[LabelLayout]:
     """Die Gestaltungen, die ein einzelner Vorschlag meint; bei „länger" die Längen, die der Generator prüft:
     so lang, wie die Lage gleich bleibt, und 100 mm."""
+    if about_fonts and step == "kleiner wählen":
+        return [smallest_fonts(design)]
     if step in ("drehen", "nicht drehen"):
         assert design.turned == (step == "nicht drehen"), step
         return [changed(design, turned=not design.turned)]
@@ -758,13 +963,16 @@ def test_every_suggestion_of_a_sentence_helps(paper, length):
         except labels.LabelDesignError as error:
             message = error.message
         about_qr = message.startswith(QR_SENTENCES)
+        about_fonts = message.startswith(TIGHT_SENTENCE) and design.qr.side == "stacked"
         for step in suggestions(message):
-            if step in GENERAL_ADVICE and not (about_qr and step == "kleiner wählen"):
+            if step in GENERAL_ADVICE and not ((about_qr or about_fonts) and step == "kleiner wählen"):
                 continue
             designs = [design]
             for part in step.split(" und "):
                 designs = [
-                    variant for current in designs for variant in one_step(spec, current, part, about_qr)
+                    variant
+                    for current in designs
+                    for variant in one_step(spec, current, part, about_qr, about_fonts)
                 ]
             assert any(helps(kind, paper, variant, about_qr) for variant in designs), (
                 kind,

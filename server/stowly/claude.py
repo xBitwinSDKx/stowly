@@ -21,7 +21,8 @@
   (``UNSENT``) oder eine Antwort 429 oder 5xx, die eine Wiederholung erlaubt und deren Wartezeit höchstens
   ``RETRY_WAIT_MAX_S`` beträgt. Was am Ende gilt (``Failure.charged``): Eine Antwort mit 200 (auch abgelehnt oder
   unvollständig) zählt, jede andere Antwort nicht, keine Verbindung nicht; eine Verbindung, die nach dem Senden
-  abbricht, zählt (``timeout`` bei ``TIMED_OUT``, sonst ``unreachable``).
+  abbricht, zählt (``timeout`` bei ``TIMED_OUT``, sonst ``unreachable``). Seit 0.8.0 fragt ``ideas`` vor jedem
+  Versuch ``veto``: Ist die KI inzwischen ausgeschaltet, geht nichts mehr hinaus, und nichts zählt.
 * **Log:** Modell, Tokens und request-id, nie Inhalt und nie der Schlüssel. Der Logger ``anthropic`` steht auf
   höchstens WARNING; seine Debug-Ausgabe enthielte den Bestand.
 * **Fehler** von Anthropic sind Ergebnisse, keine Ausnahmen: ``check`` liefert ``AiCheck``, ``ideas`` eine
@@ -34,6 +35,7 @@ import logging
 import math
 import re
 import threading
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from types import ModuleType
 from typing import Any
@@ -492,11 +494,23 @@ class Claude:
         }
 
     async def ideas(
-        self, key: str, model: AiModel, *, system: str, prompt: str, output: type[BaseModel]
+        self,
+        key: str,
+        model: AiModel,
+        *,
+        system: str,
+        prompt: str,
+        output: type[BaseModel],
+        veto: Callable[[], Awaitable[str | None]] | None = None,
     ) -> Answer | Failure:
         """Fragt nach Vorschlägen in der Form ``output`` (ein Pydantic-Modell ohne Grenzen; gekürzt wird
         danach). Je Versuch die Fristen ``IDEAS_S`` (Verbindung ``IDEAS_CONNECT_S``), höchstens ``ATTEMPTS``
-        Versuche (siehe oben); die Frist des ganzen Auftrags setzt der Aufrufer."""
+        Versuche (siehe oben); die Frist des ganzen Auftrags setzt der Aufrufer.
+
+        ``veto`` (seit 0.8.0, freiwillig) fragt ``ideas`` vor jedem Versuch, auch dem ersten, also auch nach
+        der Pause vor einem zweiten. Liefert es einen Satz, geht keine (weitere) Anfrage hinaus, und ``ideas``
+        endet mit ``Failure(ERROR, Satz, charged=False)``: Bis dahin hat kein Versuch etwas gekostet. So
+        schickt ein laufender Auftrag nichts mehr an Anthropic, wenn die KI inzwischen aus ist (``cook.py``)."""
         anthropic = await self._prepare()
         client = self._client(anthropic, key, timeout=anthropic.Timeout(IDEAS_S, connect=IDEAS_CONNECT_S))
         request: dict[str, Any] = {
@@ -512,6 +526,11 @@ class Claude:
         }
         attempt = 1
         while True:
+            if veto is not None:
+                sentence = await veto()
+                if sentence is not None:
+                    log.info("KI-Vorschläge: Versuch %d unterbleibt: %s", attempt, sentence)
+                    return Failure(CookFailure.ERROR, sentence, charged=False)
             try:
                 if model in FALLBACK_MODELS:
                     message = await client.beta.messages.create(

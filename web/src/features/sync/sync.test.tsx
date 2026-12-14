@@ -5,7 +5,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 
-import { COMMAND_TYPES, ROUTES, type Command, type Live, type RejectCode, type SyncProblem, type SyncStatus } from "@/contract";
+import { COMMAND_TYPES, FEATURE_SWITCHES, ROUTES, type Command, type Live, type RejectCode, type SyncProblem, type SyncStatus } from "@/contract";
 import { renderApp } from "@/app/render.test-setup";
 import { createSampleData, PRINTER_IDS, sampleBarcode, sampleUuid, ZONE_IDS } from "@/mock";
 
@@ -103,6 +103,32 @@ describe("describeProblem", () => {
       text: "Die Änderung an den Einstellungen des Haushalts wurde nicht übernommen, weil im Server ein Fehler aufgetreten ist.",
       advice: "Bitte die Änderung noch einmal vornehmen.",
     });
+  });
+
+  it("sagt bei abgelehnten Schaltern unter „Funktionen“, dass der Server älter als 0.8.0 ist (seit 0.8.0)", () => {
+    const advice = "Erst den Server auf 0.8.0 aktualisieren; bis dahin bleibt alles an.";
+    for (const key of FEATURE_SWITCHES) {
+      expect(describeProblem(problem({ type: "settings.update", changes: { [key]: false } }, "invalid"), lookup), key).toEqual({
+        text: "Das Umlegen der Schalter unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt sie nicht.",
+        advice,
+        inHistory: false,
+      });
+    }
+    // Stand mehr im Befehl, ging auch das nicht durch.
+    expect(describeProblem(problem({ type: "settings.update", changes: { warn_days: 7, cook_enabled: true } }, "invalid"), empty)).toEqual({
+      text: "Die Änderung an den Einstellungen des Haushalts wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt die Schalter unter „Funktionen“ nicht.",
+      advice,
+      inHistory: false,
+    });
+    // Ohne Schalter oder aus anderem Grund bleibt es beim allgemeinen Satz.
+    expect(describeProblem(problem({ type: "settings.update", changes: { warn_days: 7 } }, "invalid"), lookup)).toEqual({
+      text: "Die Änderung an den Einstellungen des Haushalts wurde nicht übernommen, weil der Server die Angaben für ungültig hält.",
+      advice: null,
+      inHistory: false,
+    });
+    expect(describeProblem(problem({ type: "settings.update", changes: { stats_enabled: false } }, "internal"), lookup).text).toBe(
+      "Die Änderung an den Einstellungen des Haushalts wurde nicht übernommen, weil im Server ein Fehler aufgetreten ist.",
+    );
   });
 
   it("nennt Einträge der Einkaufsliste beim Namen und sagt, ob es ums Abhaken ging", () => {
@@ -245,6 +271,20 @@ describe("Sync-Ansicht", () => {
 
     await userEvent.click(screen.getByRole("link", { name: "Zur Lösch-Historie" }));
     expect(await screen.findByRole("heading", { name: "Lösch-Historie" })).toBeInTheDocument();
+  });
+
+  it("sagt bei einem Server vor 0.8.0, warum ein Schalter unter „Funktionen“ nicht übernommen wurde (seit 0.8.0)", async () => {
+    const core = renderApp({ scenarios: ["server-before-080"] }, ROUTES.sync);
+    await screen.findByRole("heading", { name: "Sync-Status" });
+    // So schickt die Seite „Funktionen“ einen Schalter.
+    await core.settings.update({ shopping_enabled: false });
+    await core.sync.now();
+    const problems = await within(screen.getByRole("region", { name: "Sync-Probleme" })).findAllByRole("listitem");
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toHaveTextContent("abgelehnt");
+    expect(problems[0]).toHaveTextContent("Das Umlegen der Schalter unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt sie nicht.");
+    expect(problems[0]).toHaveTextContent("Erst den Server auf 0.8.0 aktualisieren; bis dahin bleibt alles an.");
+    expect(problems[0]).not.toHaveTextContent("für ungültig hält");
   });
 });
 

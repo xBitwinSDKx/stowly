@@ -573,6 +573,24 @@ def test_without_the_running_table_the_backup_brings_no_tokens(tmp_path):
         con.close()
 
 
+def test_without_the_table_in_the_copy_the_take_over_fails_instead_of_dropping_tokens(tmp_path):
+    """Die Kopie ist migriert (``_migrate_swap``). Fehlte ihr trotzdem eine der übernommenen Tabellen, bricht
+    ``_take_over`` ab (der Tausch scheitert, die bisherige Datenbank läuft weiter), statt die Zugänge des
+    laufenden Stowly stillschweigend fallen zu lassen."""
+    candidate, running = tmp_path / "kandidat.sqlite3", tmp_path / "laufend.sqlite3"
+    for path in (candidate, running):
+        db.initialise(path)
+    con = db.connect(candidate)
+    try:
+        with db.transaction(con):
+            con.execute("DROP TABLE read_tokens")
+        con.execute("ATTACH DATABASE ? AS old", (str(running),))
+        with pytest.raises(sqlite3.OperationalError, match="read_tokens"), db.transaction(con):
+            restore._take_over(con, "2026-11-14T00:00:00.000Z")
+    finally:
+        con.close()
+
+
 @pytest.mark.parametrize("password_in_backup", [True, False])
 def test_first_start_keeps_the_read_tokens_only_with_the_password_of_the_backup(
     settings, fresh, pairs, clock, password_in_backup
@@ -671,6 +689,155 @@ def test_after_seven_days_the_previous_database_is_gone(household, pairs):
     with server(house.settings) as client:
         house.phone.client = client
         assert client.post("/api/restore/undo", headers=house.phone.headers).status_code == 404
+
+
+SWITCHES = ("cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled")
+
+
+def previous_of_0_7(settings: Settings) -> Path:
+    """Was ein Zurückspielen unter 0.7.x hinterließ und das Update auf 0.8.0 liegen ließ: ``previous.sqlite3``
+    in Schema 6 mit den Einstellungen von damals (ohne die vier Schalter), einem anderen Passwort, einem
+    Gerät und einem Kontakt für Push; dazu ``last.json`` mit noch sechs Tagen für „Rückgängig"."""
+    path = restore.ensure_folder(settings)
+    previous = path / restore.PREVIOUS_DB
+    old_database(previous, 6)
+    stamp = "2025-01-02T03:04:05.000Z"
+    household_of_0_7 = {
+        "zone_mode": "primary",
+        "primary_zone_id": "00000000-0000-4000-8000-000000000001",
+        "warn_days": 21,
+        "trash_retention_days": 30,
+        "default_printer_id": None,
+        "notify_time": "17:00",
+    }
+    con = sqlite3.connect(previous, isolation_level=None)
+    try:
+        con.executemany(
+            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+            [(key, json.dumps(value), stamp) for key, value in household_of_0_7.items()],
+        )
+        con.execute("UPDATE counters SET value = 2 WHERE name IN ('rev', 'settings_rev')")
+        con.execute(
+            "INSERT INTO meta (key, value) VALUES (?, ?)",
+            (auth.PASSWORD_HASH, auth.hash_password("passwort-von-damals")),
+        )
+        con.execute(
+            "INSERT INTO server_config (key, value, updated_at, updated_by) VALUES (?, ?, ?, NULL)",
+            (serverconfig.PUSH_CONTACT, json.dumps("mailto:damals@example.org"), stamp),
+        )
+    finally:
+        con.close()
+    now = datetime.now(UTC)
+    last = {
+        "state": "done",
+        "at": format_timestamp(now - timedelta(days=1)),
+        "message": restore.DONE_MESSAGE,
+        "kind": "restore",
+        "mode": "running",
+        "source": "age",
+        "undo_until": format_timestamp(now + timedelta(days=RESTORE_UNDO_DAYS - 1)),
+        "dataset_id": "alt",
+    }
+    (path / restore.LAST).write_text(json.dumps(last), encoding="utf-8")
+    return previous
+
+
+def undo_after_the_update(settings: Settings, clock) -> tuple[Device, list[dict]]:
+    """Der laufende Stowly ist schon 0.8.0 (Schema 7): ein Gerät, zwei Lese-Zugänge, ein eigener Kontakt für
+    Push. Dann „Rückgängig"; der Neustart steht aus."""
+    with server(settings) as client:
+        phone = Device(client, "Handy", clock=clock)
+        phone.sync()
+        tokens = [read_token(client, phone, "Homepage"), read_token(client, phone, "Kalender", "calendar")]
+        contact = {"push_contact": "mailto:betrieb@example.org"}
+        assert client.patch("/api/server-config", json=contact, headers=phone.headers).status_code == 200
+        assert state_of(client, phone)["undo_until"] is not None
+        armed(client)
+        assert client.post("/api/restore/undo", headers=phone.headers).status_code == 202
+    return phone, tokens
+
+
+def test_undo_to_a_database_of_0_7_keeps_what_the_running_stowly_had(settings, clock):
+    """Rückgängig nach dem Update: Die Kopie wird vor dem Tausch migriert. So behält sie die Lese-Zugänge des
+    laufenden Stowly wie seine Geräte, sein Passwort und seine ``server_config``; ohne die Migration fehlte
+    ihr die Tabelle, und alle Zugänge wären weg (401 und 404). Die Einstellungen kommen aus der alten
+    Datenbank, die vier Schalter aus der Migration 0007, alle an."""
+    previous_of_0_7(settings)
+    phone, tokens = undo_after_the_update(settings, clock)
+    assert restore.resume(settings) is RestoreState.UNDONE
+    # Schon die getauschte Datenbank hat den Stand dieses Servers, nicht erst nach dem Start.
+    con = sqlite3.connect(settings.database_path)
+    try:
+        assert con.execute("PRAGMA user_version").fetchone()[0] == CURRENT
+        rows = con.execute("SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)", SWITCHES).fetchall()
+        assert dict(rows) == dict.fromkeys(SWITCHES, "true")
+        assert con.execute("PRAGMA foreign_key_check").fetchall() == []
+    finally:
+        con.close()
+    with server(settings) as client:
+        phone.client = client
+        assert [reads(client, token) for token in tokens] == [200, 200]
+        assert token_names(client, phone) == ["Kalender", "Homepage"]
+        devices = client.get("/api/devices", headers=phone.headers).json()["devices"]
+        assert [device["id"] for device in devices] == [phone.id]  # nicht das Gerät von damals
+        assert phone.sync()["reset"] is True
+        assert {key: phone.settings[key] for key in (*SWITCHES, "warn_days")} == {
+            **dict.fromkeys(SWITCHES, True),
+            "warn_days": 21,
+        }
+        config = client.get("/api/server-config", headers=phone.headers).json()
+        assert config["push"] == {"contact": "mailto:betrieb@example.org", "source": "app"}
+        old_password = {"password": "passwort-von-damals", "device_name": "Laptop"}
+        assert client.post("/api/auth/login", json=old_password).status_code == 401
+        Device(client, "Laptop")  # mit dem Passwort des laufenden Stowly
+
+
+def test_undo_migrates_only_the_copy(settings, clock, monkeypatch):
+    """Die Migration für Rückgängig geschieht in ``swap.sqlite3``. Bricht der Tausch danach ab, sind
+    ``previous.sqlite3`` und das bereitgelegte ``pending.sqlite3`` (ein Hardlink darauf) unverändert, und der
+    nächste Start macht trotzdem rückgängig."""
+    previous = previous_of_0_7(settings)
+    digest = restore.sha256_of(previous)
+    _phone, tokens = undo_after_the_update(settings, clock)
+
+    def crash(*_args, **_kwargs):
+        raise Crash
+
+    real = restore._take_over
+    monkeypatch.setattr(restore, "_take_over", crash)
+    with pytest.raises(Crash):
+        restore.resume(settings)
+    monkeypatch.setattr(restore, "_take_over", real)
+    for path, version in ((folder(settings) / restore.SWAP_DB, CURRENT), (previous, 6)):
+        con = sqlite3.connect(path)
+        try:
+            assert con.execute("PRAGMA user_version").fetchone()[0] == version, path.name
+        finally:
+            con.close()
+    assert restore.sha256_of(previous) == digest
+    assert restore.resume(settings) is RestoreState.UNDONE
+    with server(settings) as client:
+        assert [reads(client, token) for token in tokens] == [200, 200]
+
+
+def test_a_copy_that_cannot_be_migrated_keeps_the_running_database(settings, clock):
+    """Scheitert die Migration der Kopie (hier trifft 0007 auf eine Tabelle, die es schon gibt), scheitert
+    der Tausch vor dem Punkt ohne Wiederkehr und sagt warum. Danach hätte dieselbe Migration den Start
+    verhindert."""
+    previous = previous_of_0_7(settings)
+    con = sqlite3.connect(previous, isolation_level=None)
+    try:
+        con.execute("CREATE TABLE read_tokens (id TEXT PRIMARY KEY) STRICT")
+    finally:
+        con.close()
+    phone, tokens = undo_after_the_update(settings, clock)
+    assert restore.resume(settings) is RestoreState.FAILED
+    assert leftovers(settings) == {"previous.sqlite3", "last.json"}
+    with server(settings) as client:
+        phone.client = client
+        assert [reads(client, token) for token in tokens] == [200, 200]
+        status = state_of(client, phone)
+        assert (status["state"], status["message"]) == ("failed", restore._failed(restore.NOT_MIGRATED))
 
 
 # --- Der Tausch: Abstürze, Fristen, offene Datenbank ----------------------------------------------

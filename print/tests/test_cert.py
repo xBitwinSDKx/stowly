@@ -26,7 +26,7 @@ from stowly_print.drivers import PrinterConfig
 from stowly_print.model import CertificateInfo, CertificateOrigin
 
 pytest.importorskip("cryptography")
-from cert_support import HomeCa, key_pem, new_key, write_pair  # noqa: E402
+from cert_support import PASSWORD_TEXT, HomeCa, key_pem, new_key, write_pair  # noqa: E402
 
 URLS = ["https://192.168.1.20:8443", "https://stowly-drucker.local:8443", "http://192.168.1.20:8080"]
 SERVER_ONLY = "X509v3 Extended Key Usage: \n    TLS Web Server Authentication\n"
@@ -363,6 +363,33 @@ def test_cert_own_refuses_what_would_not_work_and_changes_nothing(pi, spoil, ope
         pi.own(run=openssl_says(openssl))
     assert reason in str(caught.value)
     assert unchanged(pi) == before and not pi.paths.own.exists() and pi.restarts.calls == 0
+
+
+def test_a_key_with_a_password_reads_as_whole_sentences_wherever_it_is_named(pi, capsys, caplog):
+    """Der Grund endet mit einem Punkt; was cert und der Start davor oder dahinter setzen, steht für sich."""
+    with_password(pi)
+    refused = f"{PASSWORD_TEXT} Nichts geändert."
+    with pytest.raises(pairing.PairingError) as caught:
+        pi.own()
+    assert str(caught.value) == refused
+    with pytest.raises(pairing.PairingError) as caught:
+        pairing.own_certificate_check(pi.paths, pi.home / "pi.crt", pi.home / "pi.key")
+    assert str(caught.value) == refused
+    where = ["--config", str(pi.paths.config), "--tls-dir", str(pi.paths.tls)]
+    assert main(["cert", *where, "--own", str(pi.home / "pi.crt"), str(pi.home / "pi.key"), "--check"]) == 1
+    assert capsys.readouterr().err == f"cert: {refused}\n"
+    with caplog.at_level(logging.ERROR, logger="stowly_print"):
+        assert not _usable_tls(listener(pi.home))
+    assert caplog.records[-1].getMessage() == f"HTTPS bleibt aus: {PASSWORD_TEXT}"
+    # Der Schlüssel vom letzten Koppeln in tls/, den [https] nennt: cert allein und cert --stowly.
+    (pi.paths.tls / "pi.key").write_bytes(key_pem(new_key(), b"geheim"))
+    lines, usable = pairing.certificate_report(pi.paths)
+    assert not usable and lines[-1] == f"HTTPS geht nicht: {PASSWORD_TEXT}"
+    assert pi.stowly_again() == [
+        f"Das Zertifikat von Stowly in {pi.paths.tls} ist nicht brauchbar: {PASSWORD_TEXT}",
+        pairing.REPAIR,
+    ]
+    assert pi.restarts.calls == 0
 
 
 def test_cert_own_notes_what_is_not_wrong_but_worth_knowing(pi):

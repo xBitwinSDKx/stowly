@@ -15,7 +15,7 @@ import {
 } from "@/contract";
 import { DESKTOP_QUERY, errorText, Notice, plural, useMediaQuery } from "@/ui";
 import { Button, ButtonLink, Spinner, TextField, useToast } from "@/ui/base";
-import { DownloadIcon, InfoIcon, RefreshIcon, ShieldCheckIcon, WarningIcon } from "@/ui/icons";
+import { DownloadIcon, InfoIcon, PlugIcon, RefreshIcon, ShieldCheckIcon, WarningIcon } from "@/ui/icons";
 import { QrCode } from "@/ui/QrCode";
 
 import { navigateAway, rememberMove } from "./navigateAway";
@@ -138,18 +138,37 @@ export function SecureStep({ status, update, secure }: SecureStepProps) {
 type Check = "checking" | "trusted" | "untrusted";
 
 /**
+ * Seit 0.8.0: warum die Prüfung über einen fremden HTTPS-Weg auf einen Tipp wartet, wenn sie die
+ * Nachfrage des Browsers nach dem lokalen Netzwerk auslösen kann.
+ */
+export const SECURE_CHECK_MAY_PROMPT =
+  "Dabei kann der Browser fragen, ob Stowly auf Geräte im lokalen Netzwerk zugreifen darf; für den Direktdruck auf einen Pi braucht es diese Erlaubnis ohnehin.";
+
+/** Über einen fremden HTTPS-Weg dazu: noch offen, ob ohne Tipp geprüft wird ("pending"), und ungeprüft ("unchecked"). */
+type ElsewhereCheck = Check | "pending" | "unchecked";
+
+/**
  * Seit 0.8.0: Die Seite kommt über HTTPS, aber nicht über das von Stowly, etwa über einen Reverse
  * Proxy. Scannen und Offline-Betrieb gehen damit. Direktdruck nicht unbedingt: Ein gekoppelter Pi
  * hat ein Zertifikat der CA von Stowly, und dieses Gerät muss ihr vertrauen. Ob es das tut, prüft
  * `reachesSecurely` an der eigenen HTTPS-Adresse von Stowly. Ein Fehlschlag heißt nur „nicht
  * bestätigt": Auch ein Port, der von hier aus nicht erreichbar ist, sieht so aus.
+ *
+ * Diese Adresse liegt im Heimnetz, die Seite womöglich nicht (ein öffentlicher Name, etwa über
+ * NAT-Loopback). Dann kann die Prüfung die Nachfrage des Browsers nach dem lokalen Netzwerk
+ * auslösen, und die soll wie beim Direktdruck nur auf eine Handlung des Anwenders hin kommen. Ohne
+ * Tipp auf „Prüfen“ wird deshalb nur geprüft, wenn der Kern das ausschließt (`secureCheckMayPrompt`):
+ * beim Öffnen wie bei der Rückkehr auf die Seite. Hat der Anwender einmal selbst geprüft, gilt das
+ * nicht mehr.
  */
 function SecureElsewhere({ https }: { https: HttpsStatus }) {
   const core = useCore();
   const [{ platform, isFirefox }] = useState(() => detectPlatform(typeof navigator === "undefined" ? undefined : navigator));
   const origin = https.ca ? stowlyHttpsOrigin(https) : null;
-  const [check, setCheck] = useState<Check>(origin === null ? "untrusted" : "checking");
+  const [check, setCheck] = useState<ElsewhereCheck>(origin === null ? "untrusted" : "pending");
   const latest = useRef(0);
+  /** Hat der Anwender selbst geprüft? */
+  const asked = useRef(false);
 
   const run = useCallback(async () => {
     latest.current += 1;
@@ -165,17 +184,44 @@ function SecureElsewhere({ https }: { https: HttpsStatus }) {
     }
   }, [core, origin]);
 
-  // Geprüft wird beim Öffnen und bei jeder Rückkehr auf die Seite (etwa aus den Einstellungen des Geräts).
+  // Geprüft wird beim Öffnen und bei jeder Rückkehr auf die Seite (etwa aus den Einstellungen des
+  // Geräts), aber ohne Tipp nur, wenn der Browser dabei nicht nachfragen kann (siehe oben).
   useEffect(() => {
-    void run();
+    if (origin === null) {
+      return;
+    }
+    let active = true;
+    const runQuietly = async (opening: boolean) => {
+      const quiet = asked.current || !(await core.setup.secureCheckMayPrompt(origin));
+      if (!active) {
+        return;
+      }
+      if (quiet) {
+        void run();
+      } else if (opening) {
+        // Eine noch laufende Prüfung (etwa für eine frühere Adresse) überschreibt das nicht mehr.
+        latest.current += 1;
+        setCheck("unchecked");
+      }
+    };
+    void runQuietly(true);
     const onVisible = () => {
       if (document.visibilityState !== "hidden") {
-        void run();
+        void runQuietly(false);
       }
     };
     document.addEventListener("visibilitychange", onVisible);
-    return () => document.removeEventListener("visibilitychange", onVisible);
-  }, [run]);
+    return () => {
+      active = false;
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [core, origin, run]);
+
+  /** „Prüfen“ und „Erneut prüfen“: Auf diesen Wunsch hin darf der Browser nachfragen. */
+  function checkNow() {
+    asked.current = true;
+    void run();
+  }
 
   const download = `${ENDPOINTS.download_ca.path}${platform === "ios" ? "" : "?download=true"}`;
   return (
@@ -190,11 +236,25 @@ function SecureElsewhere({ https }: { https: HttpsStatus }) {
             Ein gekoppelter Pi bekommt ein Zertifikat der CA von Stowly. Direkt auf ihn drucken kann dieses Gerät nur, wenn es dieser CA vertraut; der Weg über den Reverse Proxy ändert daran
             nichts.
           </p>
-          {check === "checking" ? (
+          {check === "pending" ? null : check === "checking" ? (
             <p className={styles.actions}>
               <Spinner size={18} label="Das Vertrauen in die CA von Stowly wird geprüft" />
               <span aria-hidden="true">Das Vertrauen in die CA von Stowly wird geprüft …</span>
             </p>
+          ) : check === "unchecked" ? (
+            <Notice
+              tone="info"
+              role="status"
+              icon={<InfoIcon />}
+              title="Nicht geprüft, ob dieses Gerät der CA von Stowly vertraut."
+              action={
+                <Button size="sm" icon={<PlugIcon />} onClick={checkNow}>
+                  Prüfen
+                </Button>
+              }
+            >
+              <p>{SECURE_CHECK_MAY_PROMPT}</p>
+            </Notice>
           ) : check === "trusted" ? (
             <Notice tone="success" role="status" icon={<ShieldCheckIcon />} title="Dieses Gerät vertraut der CA von Stowly." />
           ) : (
@@ -205,7 +265,7 @@ function SecureElsewhere({ https }: { https: HttpsStatus }) {
               title="Nicht bestätigt, dass dieses Gerät der CA von Stowly vertraut."
               action={
                 origin === null ? undefined : (
-                  <Button size="sm" icon={<RefreshIcon />} onClick={() => void run()}>
+                  <Button size="sm" icon={<RefreshIcon />} onClick={checkNow}>
                     Erneut prüfen
                   </Button>
                 )

@@ -53,7 +53,7 @@ Diese Punkte waren offen. Mit der Freigabe am 13.12.2026 gilt jeweils die Empfeh
 **Am Pi** (`print/stowly_print`, `pi/`):
 - **Pfad-Regel:** `build_config` (`pairing.py:875-884`) setzt `[https]` heute fest auf `tls/pi.crt` und `tls/pi.key`.
   - Künftig gilt: Zeigen `certificate` und `key` beide auf Dateien außerhalb von `tls/`, bleiben sie. `host` und `port` setzt es wie bisher.
-  - Verglichen wird der Pfadtext. Steht nur einer der beiden außerhalb, stellt das Koppeln beide auf `tls/` und sagt das.
+  - Verglichen wird der Pfadtext, nach `normpath` und ohne Verweisen zu folgen; zwei führende Schrägstriche zählen wie einer. Steht nur einer der beiden außerhalb, stellt das Koppeln beide auf `tls/` und sagt das.
   - `tls/` gehört allein dem Koppeln. Das neue Zertifikat von Stowly legt es auch dann dorthin, als Rückweg.
 - **Sicherheitsnetz vor dem Einlösen des Codes:** Nutzt `[https]` `tls/pi.crt`, die Datei stammt aber nicht vom letzten Koppeln, hält `pair` an. Es schreibt nichts, und der Code bleibt gültig.
   - Erkannt wird das an der SHA-256 der Datei. `pairing.json` hält sie künftig fest.
@@ -97,6 +97,7 @@ Diese Punkte waren offen. Mit der Freigabe am 13.12.2026 gilt jeweils die Empfeh
 - Der Rat sagt „CA von Stowly“ statt „Zertifikat des Pi“ (`model.ts:134-136`). Neben dem Hinweis stehen der Download der CA und „Über die Seite des Druckers drucken“.
 - **Einrichtung** (`features/setup/SecureStep.tsx:89-93`): Kommt die Seite über einen fremden HTTPS-Weg, etwa deinen Reverse Proxy, verspricht sie nicht mehr „Direktdruck geht“.
   - Sie sagt, dass ein gekoppelter Pi ein Zertifikat der CA von Stowly bekommt, und prüft mit `reachesSecurely`, ob dieses Gerät ihr traut. Ein Fehlschlag heißt nur „nicht bestätigt“.
+  - Könnte die Prüfung die Nachfrage des Browsers nach dem lokalen Netzwerk auslösen (`setup.secureCheckMayPrompt`), steht dort „Nicht geprüft …“ mit „Prüfen“. Geprüft wird dann erst auf diesen Tipp, mit bis zu 15 s Zeit für die Antwort wie beim Direktdruck.
 - **Kopplungsdialog** (`PairPi.tsx:154`): nennt „64-bit“, beim Pi Zero W aber „32-bit“.
 
 **Doku:**
@@ -172,14 +173,14 @@ Diese Punkte waren offen. Mit der Freigabe am 13.12.2026 gilt jeweils die Empfeh
 **Ältere Geräte:**
 - Alle neuen Angaben sind freiwillig. Ohne sie entsteht genau die heutige Vorlage mit gleichem `hash`; das sichert vorab ein Goldentest. Sonst bekämen alle Geräte neue Vorlagen.
 - „Übereinander“ und die Größen in mm druckt jeder Pi ab 0.5. Nur gedrehte Etiketten brauchen den neuen Druckdienst.
-- Die App sieht das an `template_schemas`. Bis zum neuen Druckdienst bleiben gedrehte Etiketten mit dem Grund „veraltet“ ausstehend und werden nie falsch gedruckt.
+- Die App sieht das an `template_schemas`. Bis zum neuen Druckdienst bleiben gedrehte Etiketten mit dem Grund `outdated` ausstehend („Der Druckdienst 0.7.1 kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.“) und werden nie falsch gedruckt.
   - Die Mindestversion je Format kennt `features/printers/verdict.ts:183-208`, und `features/labels/model.ts:151-162` bestimmt das Format.
   - Der Editor warnt je Pi, etwa: „Der Druckdienst 0.7.1 kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.“
 - Eine ältere App im Cache behält unbekannte Angaben beim Speichern, kann sie aber nicht einstellen.
 
 **Dateien:**
 - `server/stowly/labels.py`: Zweig „übereinander“ mit zwei Bändern; Drehung in `area_of`.
-- `features/labels/*`, `mock/labels.ts`, `core/print/texts.ts` (Text zu „veraltet“).
+- `features/labels/*`, `mock/labels.ts`, `core/print/texts.ts` (Text zu `outdated`).
 - `docs/etiketten.md` 3.1 bis 3.4.
 
 ## Teil 4 – WLAN des Pi (Wünsche 4, 5 und 8)
@@ -392,7 +393,7 @@ LPrint scheidet aus, denn sein Brother-Treiber ist experimentell. Mit Wunsch 8 h
   - Sicherungen aus 0.8.0 lassen sich danach nicht mehr in 0.7.x zurückspielen, wie nach jeder Migration.
   - Der Rückweg des Updaters spielt die Datenbank von vor dem Update zurück.
 - **Etiketten:** Die neuen Angaben der Gestaltung sind freiwillig, und ohne sie bleibt jede Vorlage Byte für Byte gleich. Nur gedrehte Etiketten werden Format 3.
-- **Druckdienst auf dem Pi:** `/v1/health` bekommt nur freiwillige Felder: `certificate` und `network`. `POST /v1/network` gibt es nur am Pi. Was ein älterer Druckdienst nicht kann, meldet die App wie bisher als „veraltet: Neu koppeln aktualisiert ihn“.
+- **Druckdienst auf dem Pi:** `/v1/health` bekommt nur freiwillige Felder: `certificate` und `network`. `POST /v1/network` gibt es nur am Pi. Was ein älterer Druckdienst nicht kann, meldet die App wie bisher mit „Neu koppeln aktualisiert ihn“.
 
 ## Umsetzung
 
@@ -437,7 +438,7 @@ Die Arbeit läuft wie bisher als Workflows mit dem Modell der Sitzung. Die Worke
 - **GitHub Actions,** erst mit dem rc: dieselben Tests und der Image-Test, Stufe 5 von 0.7.0 aus.
 - **An deinen Geräten:** ein neuer Abschnitt der Prüfliste für alles, was kein Test kann.
   - **Kamera:** In Safari zeigt `/scan?diagnose` unter „Kamera:“ die Hauptkamera, auch nach „Kamera wechseln“, Verlassen und erneutem Öffnen. Die Web-App fragt einmal je Start.
-  - **Etiketten:** gedreht und übereinander auf 29 mm am QL-600 und auf 62 mm. Ein älterer Druckdienst meldet „veraltet“.
+  - **Etiketten:** gedreht und übereinander auf 29 mm am QL-600 und auf 62 mm. Bei einem älteren Druckdienst sagt die App „kann noch keine gedrehten Etiketten“.
   - **Zertifikat:** Neu koppeln mit eigenem Zertifikat lässt es stehen. Liegt es noch in `tls/`, hält das Koppeln an und nennt `cert --own`.
   - **WLAN:**
     - Wechsel in beide Richtungen aus der App, mit und ohne Schreibschutz, jeweils danach Strom aus und an.

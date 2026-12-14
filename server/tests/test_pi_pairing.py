@@ -1077,10 +1077,10 @@ def test_the_first_passing_address_wins_wherever_the_request_comes_from(client, 
 
 def test_the_check_back_never_asks_an_address_of_the_app(client, device, fake_tls, proofs, monkeypatch):
     # Selbst wenn die Prüfung dort bestünde: Eine Adresse der App kommt gar nicht erst in Frage.
-    monkeypatch.setattr(wizard, "certificate_addresses", lambda _con: ["192.168.1.43"])
-    proofs["passes"] = {"192.168.1.43"}
+    monkeypatch.setattr(wizard, "certificate_addresses", lambda _con: ["192.168.1.10"])
+    proofs["passes"] = {"192.168.1.10"}
     code = code_of(create(client, device))
-    refused = pair_from(client, DOCKER_GATEWAY, pair_body(code, new_csr()[1], addresses=["192.168.1.43"]))
+    refused = pair_from(client, DOCKER_GATEWAY, pair_body(code, new_csr()[1], addresses=["192.168.1.10"]))
     assert refused.status_code == 422
     assert proofs["calls"] == []
 

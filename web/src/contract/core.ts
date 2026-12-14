@@ -724,12 +724,29 @@ export interface SetupApi {
   /**
    * Vertraut dieses Gerät der CA von Stowly, und ist HTTPS unter `origin` erreichbar? Ein Abruf
    * ohne CORS auf `<origin>/api/health`, höchstens `SECURE_CHECK_TIMEOUT_MS`: Er scheitert genau
-   * dann, wenn Vertrauen oder Port fehlen (docs/integrationen.md, 11.5). Wirft nie.
+   * dann, wenn Vertrauen oder Port fehlen (docs/integrationen.md, 11.5). Seit 0.8.0 bis zu 15 s,
+   * wenn er die Nachfrage des Browsers nach dem lokalen Netzwerk auslösen kann
+   * (`secureCheckMayPrompt`): Der Browser hält ihn an, bis der Anwender geantwortet hat. Wirft nie.
    */
   reachesSecurely(origin: string): Promise<boolean>;
+  /**
+   * Seit 0.8.0: Kann `reachesSecurely(origin)` die Nachfrage des Browsers nach dem lokalen Netzwerk
+   * auslösen? Dann prüft die App nur auf eine Handlung des Anwenders hin. Es gilt die Regel des
+   * Direktdrucks (docs/etiketten.md, 5.6): true genau dann, wenn die Erlaubnis für den Adressraum
+   * von `origin` noch offen ist und das Gerät nicht gelernt hat, dass der Browser dort gar nicht
+   * fragt; ohne sicheren Kontext nie, denn dort bietet der Browser die Erlaubnis nicht an. Gelernt
+   * wird das auch hier: Bekommt `reachesSecurely` eine Antwort, und steht die Erlaubnis davor und
+   * danach auf „noch offen“, fragt der Browser dort nicht. Wie beim Direktdruck bekommt die Prüfung
+   * bei true Zeit für die Antwort des Anwenders: bis zu 15 s statt `SECURE_CHECK_TIMEOUT_MS`
+   * (docs/etiketten.md, 4.1). Ohne Anfrage ins Netz; wirft nie.
+   */
+  secureCheckMayPrompt(origin: string): Promise<boolean>;
 }
 
-/** So lange wartet `setup.reachesSecurely` höchstens auf eine Antwort. */
+/**
+ * So lange wartet `setup.reachesSecurely` höchstens auf eine Antwort, wenn er die Nachfrage des
+ * Browsers nach dem lokalen Netzwerk nicht auslösen kann; sonst bis zu 15 s (siehe dort).
+ */
 export const SECURE_CHECK_TIMEOUT_MS = 4_000;
 
 /**

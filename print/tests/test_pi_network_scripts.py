@@ -2,10 +2,10 @@
 Units; seit 0.8.0, docs/plan-0.8.md, Teil 4).
 
 Die Skripte laufen hier wirklich unter bash, mit einem Wurzelverzeichnis unter ``tmp_path``
-(``STOWLY_PI_ROOT``) und nachgebildeten Befehlen vorn im PATH: ``systemctl``, ``nmcli``, ``iw``, ``ip``,
-``mount``, ``sync``, ``rfkill``, ``id``, ``systemd-run``, ``hostapd`` und ``dnsmasq``. Sie spielen ein
-WLAN, das sich umschalten lässt, und schreiben jeden Aufruf mit. Das Python des venv ist das Python der
-Tests mit dem Druckdienst aus dem Checkout. Zeiten sind kurz (``STOWLY_NETWORK_*``).
+(``STOWLY_PI_ROOT``) und nachgebildeten Befehlen vorn im PATH: ``systemctl``, ``nmcli``, ``nm-online``,
+``iw``, ``ip``, ``mount``, ``sync``, ``rfkill``, ``id``, ``systemd-run``, ``hostapd`` und ``dnsmasq``. Sie
+spielen ein WLAN, das sich umschalten lässt, und schreiben jeden Aufruf mit. Das Python des venv ist das Python
+der Tests mit dem Druckdienst aus dem Checkout. Zeiten sind kurz (``STOWLY_NETWORK_*``).
 
 Ohne bash (Windows ohne Git for Windows) werden diese Tests übersprungen. Unter Git Bash fehlen Verweise und
 Dateirechte wie am Pi; die Tests dazu laufen nur unter POSIX.
@@ -24,7 +24,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from wlan_support import HOSTAPD_07, PI, address_unit_07, make_certificate
+from wlan_support import HOSTAPD_07, OLD_AP, PI, address_unit_07, make_certificate
 
 from stowly_print import access_point, network
 from stowly_print.model import NetworkMode, RadioPower
@@ -96,9 +96,11 @@ exit 0
 """,
     "nmcli": r"""
 echo "nmcli $*" >>"$FAKE/calls"
+[ ! -e "$FAKE/timed" ] || echo "${EPOCHREALTIME:-$(date +%s.%N)} nmcli $*" >>"$FAKE/times"
 state="$FAKE/nm-wlan0"
 [ -f "$state" ] || echo connected >"$state"
-while [ "${1:-}" = --wait ] || [ "${1:-}" = -w ]; do shift 2; done
+wait=0
+while [ "${1:-}" = --wait ] || [ "${1:-}" = -w ]; do wait=$2; shift 2; done
 case "$*" in
   "-t -f DEVICE,TYPE,STATE device")
     echo "wlan0:wifi:$(cat "$state")"
@@ -109,12 +111,24 @@ case "$*" in
   "device set wlan0 managed yes" | "device connect wlan0")
     if [ -e "$FAKE/home-fails" ]; then
       echo disconnected >"$state"
-      [ "$1" = device ] && [ "$2" = connect ] && exit 4
+      if [ "$1" = device ] && [ "$2" = connect ]; then
+        # Hängt die Aktivierung (etwa an DHCP), wartet nmcli die ganze Zeit, die --wait erlaubt.
+        [ ! -e "$FAKE/home-hangs" ] || sleep "$wait"
+        exit 4
+      fi
     else
       echo connected >"$state"
     fi
     ;;
 esac
+exit 0
+""",
+    # Kehrt zurück, wenn NetworkManager mit seinem Start fertig ist. Was er bis dahin noch einrichtet (etwa DHCP
+    # am Kabel), liegt in after-nm-online/ bereit.
+    "nm-online": r"""
+echo "nm-online $*" >>"$FAKE/calls"
+if [ -d "$FAKE/after-nm-online" ]; then cp "$FAKE/after-nm-online/"* "$FAKE/"; fi
+[ ! -e "$FAKE/nm-online-fails" ] || exit 1
 exit 0
 """,
     "iw": r"""
@@ -137,6 +151,7 @@ esac
 """,
     "ip": r"""
 echo "ip $*" >>"$FAKE/calls"
+[ ! -e "$FAKE/timed" ] || echo "${EPOCHREALTIME:-$(date +%s.%N)} ip $*" >>"$FAKE/times"
 own="$FAKE/addr-wlan0"
 entry() {
   if [ -n "$2" ]; then
@@ -441,6 +456,7 @@ def test_at_boot_without_a_saved_mode_the_pi_stays_home(pi):
     assert not started(pi, "stowly-hostapd.service") and not started(pi, "stowly-dnsmasq.service")
     assert not any("managed no" in call for call in pi.calls())
     assert pi.address() == f"{PI}/24"  # NetworkManager behält wlan0
+    assert not any(call.startswith("nm-online") for call in pi.calls())  # Im Heim-WLAN wartet nichts.
 
 
 def test_at_boot_a_broken_file_means_home(pi):
@@ -500,6 +516,62 @@ def test_at_boot_without_setup_the_saved_mode_does_not_count(pi):
     assert_ok(pi.network("boot"))
     assert pi.state().mode is NetworkMode.HOME
     assert not started(pi, "stowly-hostapd.service")
+
+
+def cable_beside_the_certificate(pi: Pi) -> None:
+    """Zertifikat für 192.168.1.20, eingerichtetes eigenes WLAN, gespeichert „eigenes WLAN“, dann Strom aus und an:
+    NetworkManager hat wlan0 im Heim-WLAN verbunden."""
+    make_certificate(pi.etc / "tls" / "pi.crt", [PI])
+    pi.write(pi.etc / "stowly-print.toml", '[https]\ncertificate = "tls/pi.crt"\n')
+    pi.set_up()
+    pi.save("own")
+    pi.reboot()
+
+
+def test_at_boot_a_second_interface_in_the_same_network_keeps_the_pi_home(pi):
+    cable_beside_the_certificate(pi)
+    pi.write(pi.fake / "addr-eth0", "192.168.1.30/24\n")
+    assert_ok(pi.network("boot"))
+    state = pi.state()
+    assert (state.mode, state.error, state.switching) == (NetworkMode.HOME, "own_conflict", False)
+    assert not started(pi, "stowly-hostapd.service")
+    # NetworkManager gab wlan0 nie frei: Es bleibt im Heim-WLAN, mit seiner Adresse.
+    assert pi.address() == f"{PI}/24" and state.address == PI
+    assert not any(call.startswith(("ip address flush", "nmcli device set")) for call in pi.calls())
+    # Gespeichert bleibt das eigene WLAN: Ohne Kabel kommt es beim nächsten Start.
+    assert pi.saved().mode is NetworkMode.OWN
+
+
+def test_at_boot_the_helper_waits_until_network_manager_is_done(pi):
+    """Das Kabel bekommt seine Adresse per DHCP erst, während NetworkManager startet; vorher sähe die Prüfung auf
+    Konflikte nichts, und das eigene WLAN käme im Netz von eth0 hoch."""
+    cable_beside_the_certificate(pi)
+    pi.write(pi.fake / "addr-wlan0", "")
+    pi.write(pi.fake / "nm-wlan0", "disconnected\n")
+    # Bis NetworkManager fertig ist: DHCP am Kabel, und wlan0 kommt ins Heim-WLAN.
+    pi.write(pi.fake / "after-nm-online" / "addr-eth0", "192.168.1.30/24\n")
+    pi.write(pi.fake / "after-nm-online" / "addr-wlan0", f"{PI}/24\n")
+    pi.write(pi.fake / "after-nm-online" / "nm-wlan0", "connected\n")
+    assert_ok(pi.network("boot"))
+    calls = pi.calls()
+    assert "nm-online -s -q -t 30" in calls
+    assert calls.index("nm-online -s -q -t 30") < calls.index("ip -j -4 address")
+    state = pi.state()
+    assert (state.mode, state.error) == (NetworkMode.HOME, "own_conflict")
+    assert not started(pi, "stowly-hostapd.service")
+    assert pi.address() == f"{PI}/24"
+
+
+def test_at_boot_a_network_manager_that_does_not_finish_does_not_stop_the_own_network(pi):
+    pi.set_up()
+    pi.save("own")
+    pi.reboot()
+    pi.fail("nm-online-fails")
+    result = pi.network("boot", STOWLY_NETWORK_NM_WAIT="2")
+    assert_ok(result)
+    assert "nm-online -s -q -t 2" in pi.calls()
+    assert "NetworkManager war nach 2 s nicht fertig" in result.stdout
+    assert pi.state().mode is NetworkMode.OWN and pi.active("stowly-hostapd.service")
 
 
 # --- Wechsel auf Auftrag ----------------------------------------------------------------------------------------------
@@ -578,6 +650,9 @@ def test_a_second_interface_in_the_same_network_keeps_the_pi_home(pi):
     assert not started(pi, "stowly-hostapd.service")
     assert not any("managed no" in call for call in pi.calls())
     assert pi.saved().mode is NetworkMode.HOME
+    # NetworkManager gab wlan0 nie frei: Es bleibt im Heim-WLAN, mit der Adresse, unter der die App den Pi kennt.
+    assert pi.address() == f"{PI}/24" and state.address == PI
+    assert not any(call.startswith("ip address flush") for call in pi.calls())
 
 
 def test_without_setup_the_own_network_is_refused(pi):
@@ -612,6 +687,42 @@ def test_a_home_network_that_does_not_connect_falls_back_to_the_own(pi):
     assert pi.active("stowly-hostapd.service") and pi.active("stowly-dnsmasq.service")
     assert pi.saved().mode is NetworkMode.OWN
     assert "nmcli --wait 1 device connect wlan0" in pi.calls()
+
+
+def times(pi: Pi) -> list[tuple[float, str]]:
+    """Die Aufrufe von nmcli und ip mit ihrer Uhrzeit (nur mit der Datei ``timed``)."""
+    found = []
+    for line in (pi.fake / "times").read_text(encoding="utf-8").splitlines():
+        stamp, call = line.split(" ", 1)
+        found.append((float(stamp.replace(",", ".")), call))  # EPOCHREALTIME nimmt das Komma der Sprache
+    return found
+
+
+def test_the_way_back_to_the_own_network_keeps_the_time_even_if_nmcli_waits(pi):
+    """Hängt die Aktivierung, wartet ``nmcli --wait`` die ganze erlaubte Zeit. Der Rückfall kommt trotzdem nach
+    HOME_TIMEOUT ab Beginn (plus 1 s, so genau zählt SECONDS), nicht erst nach der Wartezeit von nmcli obendrauf."""
+    timeout = 6
+    pi.set_up()
+    pi.save("own")
+    assert_ok(pi.network("boot"))
+    for what in ("home-fails", "home-hangs", "timed"):
+        pi.fail(what)
+    pi.request.write_bytes(b"mode=home\n")
+    assert_ok(pi.network("request", STOWLY_NETWORK_HOME_TIMEOUT=str(timeout)))
+    assert (pi.state().mode, pi.state().error) == (NetworkMode.OWN, "home_failed")
+    calls = times(pi)
+    # Vom Ende des Wechsels (NetworkManager nimmt wlan0 zurück) bis zum Rückfall (start_own fragt die Adressen).
+    begin = next(
+        index for index, (_, call) in enumerate(calls) if call == "nmcli device set wlan0 managed yes"
+    )
+    end = next(index for index in range(begin, len(calls)) if calls[index][1] == "ip -j -4 address")
+    waited = [index for index in range(begin, end) if "device connect" in calls[index][1]]
+    assert len(waited) == 1 and calls[waited[0]][1].startswith("nmcli --wait ")
+    assert int(calls[waited[0]][1].split()[2]) < timeout
+    # Wartete nmcli die ganze Restzeit, ist die Zeit um: nur noch ein Blick, ob das Heim-WLAN doch verbunden ist.
+    after = [call for _, call in calls[waited[0] + 1 : end]]
+    assert after == ["nmcli -t -f DEVICE,TYPE,STATE device"]
+    assert calls[end][0] - calls[begin][0] <= timeout + 1
 
 
 def test_a_connected_cable_counts_as_home(pi):
@@ -1036,3 +1147,124 @@ def test_a_fixed_address_of_0_7_stays(pi):
     assert_ok(pi.access_point("--migrate", "--yes"))
     setup = access_point.read_setup(pi.etc / "access-point.conf")
     assert setup is not None and str(setup.address) == "192.168.50.1/24"
+
+
+def test_a_setup_of_0_7_beside_a_cable_in_the_home_network_keeps_10_71_83_1(pi):
+    """Gekoppelt über das Kabel: Die Adresse aus dem Zertifikat ist die von eth0. Mit ihr bliebe der Pi nach dem
+    Neustart im Heim-WLAN (own_conflict); bis 0.7.x lief das eigene WLAN unter 10.71.83.1 daneben."""
+    install_07(pi)
+    make_certificate(pi.etc / "tls" / "pi.crt", [PI, OLD_AP])
+    pi.write(pi.etc / "stowly-print.toml", '[https]\ncertificate = "tls/pi.crt"\n')
+    pi.write(pi.fake / "addr-eth0", f"{PI}/24\n")
+    result = pi.access_point("--migrate", "--yes")
+    assert_ok(result)
+    assert (
+        "Übernommen: „Stowly-Keller“, Kanal 11, Land DE, feste Adresse 10.71.83.1/24 wie bisher "
+        f"(eth0 liegt im selben Netz wie {PI} aus dem Zertifikat)"
+    ) in result.stdout
+    assert "ip -j -4 address" in pi.calls()
+    setup = access_point.read_setup(pi.etc / "access-point.conf")
+    assert setup == access_point.Setup(
+        ssid="Stowly-Keller", password=PASSWORD, channel=11, address=access_point.FALLBACK
+    )
+    assert pi.saved().mode is NetworkMode.OWN
+    # Im Keller: kein Heim-WLAN, nur das Kabel.
+    pi.reboot()
+    pi.write(pi.fake / "addr-wlan0", "")
+    pi.write(pi.fake / "nm-wlan0", "disconnected\n")
+    assert_ok(pi.network("boot"))
+    state = pi.state()
+    assert (state.mode, state.error, state.address) == (NetworkMode.OWN, None, OLD_AP)
+    assert pi.address() == "10.71.83.1/24"
+    assert pi.active("stowly-hostapd.service") and pi.active("stowly-dnsmasq.service")
+
+
+@pytest.mark.parametrize(
+    "old", [["192.168.7.20", OLD_AP], None], ids=["frueheres-heimnetz", "ohne-zertifikat"]
+)
+def test_a_setup_of_0_7_taken_over_before_pairing_over_the_cable_keeps_10_71_83_1(pi, old):
+    """install.sh übernimmt vor dem Koppeln, hier mit einem Zertifikat aus einem früheren Heimnetz oder ohne
+    eins. Das Koppeln danach läuft über das Kabel (wlan0 sendet ja das eigene WLAN) und setzt dessen Adresse an
+    die erste Stelle des Zertifikats. Ihr Netz ist das von eth0: Ohne 10.71.83.1/24 bliebe der Pi nach dem
+    Neustart im Heim-WLAN (own_conflict)."""
+    install_07(pi)
+    if old is not None:
+        make_certificate(pi.etc / "tls" / "pi.crt", old)
+        pi.write(pi.etc / "stowly-print.toml", '[https]\ncertificate = "tls/pi.crt"\n')
+    pi.write(pi.fake / "addr-eth0", "192.168.1.30/24\n")
+    result = pi.access_point("--migrate", "--yes")
+    assert_ok(result)
+    assert (
+        "Übernommen: „Stowly-Keller“, Kanal 11, Land DE, feste Adresse 10.71.83.1/24 wie bisher "
+        "(eth0 hängt mit 192.168.1.30/24 im Heimnetz)"
+    ) in result.stdout
+    setup = access_point.read_setup(pi.etc / "access-point.conf")
+    assert setup is not None and setup.address == access_point.FALLBACK
+    # Das Koppeln im selben Lauf von install.sh: Stowly stellt das Zertifikat für die Adresse über das Kabel aus.
+    make_certificate(pi.etc / "tls" / "pi.crt", ["192.168.1.30", OLD_AP])
+    pi.write(pi.etc / "stowly-print.toml", '[https]\ncertificate = "tls/pi.crt"\n')
+    # Im Keller: kein Heim-WLAN, nur das Kabel.
+    pi.reboot()
+    pi.write(pi.fake / "addr-wlan0", "")
+    pi.write(pi.fake / "nm-wlan0", "disconnected\n")
+    assert_ok(pi.network("boot"))
+    state = pi.state()
+    assert (state.mode, state.error, state.address) == (NetworkMode.OWN, None, OLD_AP)
+    assert pi.address() == "10.71.83.1/24"
+    assert pi.active("stowly-hostapd.service") and pi.active("stowly-dnsmasq.service")
+
+
+def test_a_setup_of_0_7_without_a_cable_takes_the_address_of_the_certificate(pi):
+    """Ohne zweite Schnittstelle (etwa ein Pi Zero W) gilt die neue gleiche Adresse: die aus dem Zertifikat."""
+    install_07(pi)
+    make_certificate(pi.etc / "tls" / "pi.crt", [PI, OLD_AP])
+    pi.write(pi.etc / "stowly-print.toml", '[https]\ncertificate = "tls/pi.crt"\n')
+    result = pi.access_point("--migrate", "--yes")
+    assert_ok(result)
+    assert "Übernommen: „Stowly-Keller“, Kanal 11, Land DE\n" in result.stdout
+    setup = access_point.read_setup(pi.etc / "access-point.conf")
+    assert setup is not None and setup.address is None
+    pi.reboot()
+    pi.write(pi.fake / "addr-wlan0", "")
+    pi.write(pi.fake / "nm-wlan0", "disconnected\n")
+    assert_ok(pi.network("boot"))
+    state = pi.state()
+    assert (state.mode, state.error, state.address) == (NetworkMode.OWN, None, PI)
+    assert pi.address() == f"{PI}/28"
+
+
+def test_an_own_network_of_0_7_that_was_not_taken_over_shows_as_it_is(pi):
+    """Von Hand bearbeitet, ohne die Kennzeile von 0.7.x: Die Übernahme lehnt ab, und das alte eigene WLAN
+    startet weiter bei jedem Start von selbst, nach dem Helfer. Umschalten geht nicht, also kein own_ssid."""
+    install_07(pi)
+    pi.write(
+        pi.root / "etc/hostapd/hostapd.conf",
+        HOSTAPD_07.replace("geschrieben von pi/access-point.sh", "Keller"),
+    )
+    assert pi.access_point("--migrate", "--yes").returncode == 1
+    assert not (pi.etc / "access-point.conf").exists()
+    assert (pi.fake / "enabled" / "hostapd.service").exists()
+    # Wie install.sh danach: Bis zum Neustart läuft das alte WLAN, und es kommt danach wieder.
+    assert_ok(pi.network("refresh"))
+    state = pi.state()
+    assert (state.mode, state.own_ssid, state.persistent) == (NetworkMode.OWN, None, True)
+
+    pi.reboot()
+    pi.forget_calls()
+    pi.write(pi.fake / "addr-wlan0", "")
+    pi.write(pi.fake / "nm-wlan0", "unmanaged\n")  # 99-stowly-ap.conf aus 0.7.x gilt weiter
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "Beim Start: eigenes WLAN aus 0.7.x (nicht übernommen)" in result.stdout
+    assert not started(pi, "stowly-hostapd.service") and not any("managed" in call for call in pi.calls())
+    # Danach startet systemd das alte eigene WLAN (hostapd und dnsmasq aus Debian, die feste Adresse).
+    for name in ("hostapd.service", "dnsmasq.service", "stowly-ap-address.service"):
+        pi.write(pi.fake / "active" / name, "")
+    pi.write(pi.fake / "addr-wlan0", "10.71.83.1/24\n")
+    state = pi.state()
+    assert (state.mode, state.own_ssid, state.persistent, state.error) == (NetworkMode.OWN, None, True, None)
+    info = pi.info()  # wie in /v1/health; ohne own_ssid bietet die App kein Umschalten an
+    assert (info.mode, info.own_ssid, info.persistent, info.switching) == (NetworkMode.OWN, None, True, False)
+    assert pi.network("status", "--short").stdout == "WLAN: eigenes WLAN, gilt auch nach Strom aus und an\n"
+    lines = pi.network("status").stdout.splitlines()
+    assert "Eigenes WLAN: läuft, aber nicht mit access-point.sh eingerichtet" in lines[3]

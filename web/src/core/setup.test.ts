@@ -1,12 +1,16 @@
 /**
  * Einrichtung im Kern gegen die Nachbildung des Servers (docs/sync-protokoll.md 5, 11.6 bis 11.8):
  * erstes Passwort, Passwort ändern, Stand der Einrichtung, Einstellungen des Servers samt Push,
- * Pi koppeln und die Prüfung, ob dieses Gerät HTTPS vertraut.
+ * Pi koppeln und die Prüfung, ob dieses Gerät HTTPS vertraut, seit 0.8.0 samt der Frage, ob sie die
+ * Nachfrage des Browsers nach dem lokalen Netzwerk auslösen kann, und wie lange sie dann wartet.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ENDPOINTS, LIMITS, type PiPairing, type UpdateStatus } from "@/contract";
+import { ENDPOINTS, LIMITS, SECURE_CHECK_TIMEOUT_MS, type PiPairing, type UpdateStatus } from "@/contract";
 
+import type { StowlyCore } from ".";
+import type { AddressSpace, PermissionReading } from "./print/address";
+import { PERMISSION_PROMPT_TIMEOUT_MS } from "./print/connect";
 import type { PermissionValue, PushEnvironment } from "./push/device";
 import { FakePrintService } from "./testing/fake-api";
 import { disposeAll, expectCoreError, signedIn, start, value } from "./testing/harness";
@@ -302,6 +306,179 @@ describe("Vertraut dieses Gerät HTTPS?", () => {
     expect(await core.setup.reachesSecurely("https://192.168.1.10:8443")).toBe(true);
     const call = network.attempts.at(-1);
     expect(call).toMatchObject({ path: "/api/health", mode: "no-cors", credentials: "omit", base: "https://192.168.1.10:8443" });
+  });
+});
+
+describe("Kann die Prüfung die Nachfrage nach dem lokalen Netzwerk auslösen? (seit 0.8.0)", () => {
+  const STOWLY_HTTPS = "https://192.168.1.10:8443";
+
+  it("sagt es ohne Anfrage ins Netz, nach der Regel des Direktdrucks: nur bei noch offener Erlaubnis", async () => {
+    let permission: PermissionReading = "prompt";
+    const spaces: AddressSpace[] = [];
+    const { core, network } = await start({
+      core: {
+        permissions: async (space) => {
+          spaces.push(space);
+          return permission;
+        },
+      },
+    });
+    const calls = network.calls.length;
+    spaces.length = 0;
+    expect(await core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(true);
+    for (const other of ["granted", "denied", "unknown"] as const) {
+      permission = other;
+      expect(await core.setup.secureCheckMayPrompt(STOWLY_HTTPS), other).toBe(false);
+    }
+    expect(network.attempts).toEqual([]);
+    expect(network.calls).toHaveLength(calls);
+    // Der Adressraum folgt aus der Adresse, wie beim Direktdruck.
+    await core.setup.secureCheckMayPrompt("https://localhost:8443");
+    expect(spaces).toEqual(["local", "local", "local", "local", "loopback"]);
+  });
+
+  it("lernt wie der Direktdruck, wo der Browser trotz offener Erlaubnis nicht fragt, und behält es nach dem Neuladen", async () => {
+    // Die Seite kommt aus dem lokalen Netzwerk: Der Browser fragt nie, meldet die Erlaubnis aber als „noch offen“.
+    const harness = await start({ core: { permissions: async () => "prompt" } });
+    const { core, network } = harness;
+    const link = network.attach(STOWLY_HTTPS, new FakePrintService());
+    // Ohne Antwort (Port zu, kein Vertrauen) lernt sie nichts.
+    link.reachable = false;
+    expect(await core.setup.reachesSecurely(STOWLY_HTTPS)).toBe(false);
+    expect(await core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(true);
+
+    link.reachable = true;
+    expect(await core.setup.reachesSecurely(STOWLY_HTTPS)).toBe(true);
+    expect(await core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(false);
+    const reloaded = await harness.another();
+    expect(await reloaded.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(false);
+    // Nur für diesen Adressraum.
+    expect(await reloaded.setup.secureCheckMayPrompt("https://localhost:8443")).toBe(true);
+  });
+
+  it("lernt nichts, wenn der Browser gefragt hat", async () => {
+    let permission: PermissionReading = "prompt";
+    const { core, network } = await start({ core: { permissions: async () => permission } });
+    network.attach(STOWLY_HTTPS, new FakePrintService());
+    // Der Browser hält die Anfrage an und fragt; der Anwender erlaubt.
+    network.beforeRequest = () => {
+      permission = "granted";
+    };
+    expect(await core.setup.reachesSecurely(STOWLY_HTTPS)).toBe(true);
+    network.beforeRequest = null;
+    // Setzt er die Erlaubnis in den Einstellungen der Website zurück, kann die Prüfung wieder fragen.
+    permission = "prompt";
+    expect(await core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(true);
+  });
+
+  it("teilt das Gelernte mit dem Direktdruck", async () => {
+    const harness = await signedIn({ core: { permissions: async () => "prompt" } });
+    const { core, network } = harness;
+    const pi = new FakePrintService({ now: harness.clock.now });
+    network.attach("https://192.168.1.20:8443", pi);
+    const printer = await core.printers.create({ name: "Keller-Pi", connection: "direct", direct: { urls: ["https://192.168.1.20:8443"], token: pi.token, printer: null } });
+    await core.sync.now();
+    expect(await core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(true);
+    // „Verbindung prüfen“ auf Wunsch des Anwenders: beantwortet, und die Erlaubnis bleibt offen.
+    expect(await core.printers.probe(printer.id)).toMatchObject({ reachable: true });
+    await expect.poll(() => core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(false);
+  });
+
+  it("wirft nie, auch wenn sich die Erlaubnis nicht lesen lässt", async () => {
+    const { core, network } = await start({ core: { permissions: () => Promise.reject(new Error("Permissions API kaputt")) } });
+    network.attach(STOWLY_HTTPS, new FakePrintService());
+    expect(await core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(false);
+    expect(await core.setup.reachesSecurely(STOWLY_HTTPS)).toBe(true);
+  });
+});
+
+describe("Zeit für die Antwort auf die Nachfrage des Browsers (seit 0.8.0)", () => {
+  const STOWLY_HTTPS = "https://192.168.1.10:8443";
+
+  /**
+   * Startet `setup.reachesSecurely` mit vorgetäuschten Zeitgebern (die Datenbank bleibt bei echten)
+   * und liefert, was sie bisher ergeben hat: null, solange sie läuft. `done` stellt die Zeitgeber
+   * zurück; es gehört in ein `finally`.
+   */
+  function checkWithFakeTimers(core: StowlyCore) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    let result: boolean | null = null;
+    const checking = core.setup.reachesSecurely(STOWLY_HTTPS).then((reached) => {
+      result = reached;
+      return reached;
+    });
+    return { checking, result: () => result, done: () => vi.useRealTimers() };
+  }
+
+  /** Antwortet unter der Adresse nichts, gibt die Prüfung genau nach `ms` auf, mit false. */
+  async function expectGivesUpAfter(core: StowlyCore, ms: number): Promise<void> {
+    const check = checkWithFakeTimers(core);
+    try {
+      await vi.advanceTimersByTimeAsync(ms - 1);
+      expect(check.result()).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(check.result()).toBe(false);
+    } finally {
+      check.done();
+    }
+  }
+
+  it("wartet bis zu 15 s, wenn die Prüfung nachfragen kann: Wer erst nach 5 s erlaubt, bekommt „vertraut“", async () => {
+    let permission: PermissionReading = "prompt";
+    const { core, network } = await start({ core: { permissions: async () => permission } });
+    const link = network.attach(STOWLY_HTTPS, new FakePrintService());
+    // Der Browser hält die Anfrage an, solange seine Nachfrage offen ist.
+    let answer!: () => void;
+    link.hold = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    expect(await core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(true);
+    const check = checkWithFakeTimers(core);
+    try {
+      // Der Anwender liest und tippt erst nach 5 s auf „Zulassen“: länger als die üblichen 4 s.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(check.result()).toBeNull();
+      permission = "granted";
+      answer();
+      expect(await check.checking).toBe(true);
+    } finally {
+      check.done();
+    }
+    expect(network.attempts.filter((call) => call.base === STOWLY_HTTPS)).toHaveLength(1);
+  });
+
+  it("gibt auch dann nach 15 s auf, wenn niemand antwortet", async () => {
+    const { core, network } = await start({ core: { permissions: async () => "prompt" } });
+    network.attach(STOWLY_HTTPS, new FakePrintService()).silent = true;
+    expect(PERMISSION_PROMPT_TIMEOUT_MS).toBe(15_000);
+    await expectGivesUpAfter(core, PERMISSION_PROMPT_TIMEOUT_MS);
+    // Ohne Antwort lernt sie nichts: Die nächste Prüfung kann wieder fragen.
+    expect(await core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(true);
+  });
+
+  it("bleibt bei 4 s, wo der Browser nicht fragen kann", async () => {
+    expect(SECURE_CHECK_TIMEOUT_MS).toBe(4_000);
+    // Erteilt, abgelehnt oder ohne Auskunft.
+    for (const permission of ["granted", "denied", "unknown"] as const) {
+      const { core, network } = await start({ core: { permissions: async () => permission } });
+      network.attach(STOWLY_HTTPS, new FakePrintService()).silent = true;
+      await expectGivesUpAfter(core, SECURE_CHECK_TIMEOUT_MS);
+    }
+
+    // Noch offen, aber gelernt: Dort fragt der Browser nicht (die Seite kommt aus dem lokalen Netzwerk).
+    const learned = await start({ core: { permissions: async () => "prompt" } });
+    const link = learned.network.attach(STOWLY_HTTPS, new FakePrintService());
+    expect(await learned.core.setup.reachesSecurely(STOWLY_HTTPS)).toBe(true);
+    expect(await learned.core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(false);
+    link.silent = true;
+    await expectGivesUpAfter(learned.core, SECURE_CHECK_TIMEOUT_MS);
+
+    // Ohne sicheren Kontext (die Seite über http, „Sichere Verbindung“ von dort aus): Der Browser
+    // bietet die Erlaubnis gar nicht an, auch wenn er „noch offen“ meldet.
+    const insecure = await start({ core: { secureContext: false, permissions: async () => "prompt" } });
+    insecure.network.attach(STOWLY_HTTPS, new FakePrintService()).silent = true;
+    expect(await insecure.core.setup.secureCheckMayPrompt(STOWLY_HTTPS)).toBe(false);
+    await expectGivesUpAfter(insecure.core, SECURE_CHECK_TIMEOUT_MS);
   });
 });
 

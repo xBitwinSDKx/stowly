@@ -3,9 +3,9 @@
 Gegen die nachgebildete API (anthropic_fake.py): der gesendete Rumpf (effort, Schema, kein Sampling, kein
 thinking, kein tool_choice), der Ersatz nur bei Opus und Sonnet, der Rechner, den keine Variable ANTHROPIC_*
 umlenkt, der Schlüssel nur in der Kopfzeile, die ganze Fehlertabelle für Vorschläge und Prüfung samt
-Wiederholung und „berechnet", Ablehnung, Ersatzmodell und unvollständige oder kaputte Antworten, ein Log ohne
-Inhalt, das SDK erst beim ersten Gebrauch und außerhalb der Schleife; dazu das Schutznetz, wenn ein Test den
-Transport vergisst.
+Wiederholung und „berechnet", die Prüfung vor jedem Versuch (``veto``, seit 0.8.0), Ablehnung, Ersatzmodell
+und unvollständige oder kaputte Antworten, ein Log ohne Inhalt, das SDK erst beim ersten Gebrauch und
+außerhalb der Schleife; dazu das Schutznetz, wenn ein Test den Transport vergisst.
 """
 
 import asyncio
@@ -16,6 +16,8 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 import httpx2
 import pytest
@@ -43,14 +45,22 @@ from stowly.contract.api import COOK_MAX_TOKENS, COOK_MESSAGE_MAX, AiCheckState,
 PROMPT = "Vorratsliste mit Kartoffelsalat-Geheimnis"
 
 
-def ask(fake: FakeAnthropic | None, model: AiModel = AiModel.OPUS, *, base_url: str | None = None):
+def ask(
+    fake: FakeAnthropic | None,
+    model: AiModel = AiModel.OPUS,
+    *,
+    base_url: str | None = None,
+    veto: Callable[[], Awaitable[str | None]] | None = None,
+):
     """``Claude.ideas`` mit einem frischen Client; ohne ``fake`` über den echten Transport (Schutznetz)."""
 
     async def go():
         transport = httpx2.MockTransport(fake) if fake is not None else None
         client = claude.Claude(base_url=base_url, transport=transport)
         try:
-            return await client.ideas(KEY, model, system="Systemtext", prompt=PROMPT, output=cook.Ideas)
+            return await client.ideas(
+                KEY, model, system="Systemtext", prompt=PROMPT, output=cook.Ideas, veto=veto
+            )
         finally:
             await client.aclose()
 
@@ -373,6 +383,81 @@ def test_the_sdk_never_tries_again_on_its_own(fake):
     assert len(fake.requests) == 2
     for request in fake.requests:
         assert request.headers["x-stainless-retry-count"] == "0"
+
+
+# --- Prüfung vor jedem Versuch (veto, seit 0.8.0) ------------------------------------------------
+
+OFF = "Vorschläge von Claude sind ausgeschaltet."
+
+
+class Steps:
+    """Was ``ideas`` der Reihe nach tut, mit der Zahl der Anfragen bis dahin: die Prüfung (``veto``, Antworten
+    der Reihe nach aus ``answers``; ``None`` heißt weiter) und die Pause vor einem zweiten Versuch
+    (``asyncio`` für claude.py, per ``monkeypatch``)."""
+
+    def __init__(self, fake: FakeAnthropic, *answers: str | None) -> None:
+        self.fake = fake
+        self.answers = list(answers)
+        self.seen: list[tuple[str, int]] = []
+        self.asyncio = Pauses(self)
+
+    async def veto(self) -> str | None:
+        self.seen.append(("Prüfung", len(self.fake.requests)))
+        return self.answers.pop(0)
+
+
+class Pauses:
+    """``asyncio`` für claude.py, nur die Pause ersetzt: Sie wartet nicht und trägt sich in ``steps`` ein."""
+
+    def __init__(self, steps: Steps) -> None:
+        self.steps = steps
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(asyncio, name)
+
+    async def sleep(self, _seconds: float) -> None:
+        self.steps.seen.append(("Pause", len(self.steps.fake.requests)))
+
+
+def test_a_veto_before_the_first_try_sends_nothing(fake, caplog):
+    caplog.set_level(logging.INFO, logger="stowly.ai")
+    steps = Steps(fake, OFF)
+    assert ask(fake, veto=steps.veto) == claude.Failure(CookFailure.ERROR, OFF, charged=False)
+    assert (steps.seen, fake.requests) == ([("Prüfung", 0)], [])
+    assert f"Versuch 1 unterbleibt: {OFF}" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        failure(529, "overloaded_error", headers={"retry-after": "2"}),
+        failure(429, "rate_limit_error"),
+        broken(httpx2.ConnectError),
+    ],
+    ids=["529", "429", "keine Verbindung"],
+)
+def test_a_veto_in_the_pause_stops_the_second_try(fake, monkeypatch, first):
+    """Die Prüfung kommt nach der Pause, direkt vor dem zweiten Versuch: Was in der Pause geschah (etwa das
+    Ausschalten der KI), zählt noch. Der erste Versuch kostete nichts, also kostet auch der Abbruch nichts."""
+    steps = Steps(fake, None, OFF)
+    monkeypatch.setattr(claude, "asyncio", steps.asyncio)
+    fake.messages = [first, answer()]
+    assert ask(fake, veto=steps.veto) == claude.Failure(CookFailure.ERROR, OFF, charged=False)
+    assert steps.seen == [("Prüfung", 0), ("Pause", 1), ("Prüfung", 1)]
+    assert len(fake.requests) == 1
+
+
+def test_a_veto_without_objection_changes_nothing(fake, monkeypatch):
+    steps = Steps(fake, None, None)
+    monkeypatch.setattr(claude, "asyncio", steps.asyncio)
+    fake.messages = [failure(529, "overloaded_error"), answer()]
+    assert isinstance(ask(fake, veto=steps.veto), claude.Answer)
+    assert steps.seen == [("Prüfung", 0), ("Pause", 1), ("Prüfung", 1)]
+    # Ohne Grund für einen zweiten Versuch fragt ideas nur vor dem ersten.
+    steps = Steps(fake, None)
+    fake.messages = [failure(401, "authentication_error")]
+    assert ask(fake, veto=steps.veto).reason == CookFailure.KEY_REJECTED
+    assert steps.seen == [("Prüfung", 2)]
 
 
 def test_a_broken_answer_with_200_counts_as_an_error(fake, caplog):

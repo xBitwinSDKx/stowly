@@ -199,11 +199,6 @@ export function fakeLabelsBefore080(on: boolean): void {
   before080 = on;
 }
 
-/** Spielt die Nachbildung gerade einen Server vor 0.8.0 (`fakeLabelsBefore080`)? */
-export function fakeLabelsAreBefore080(): boolean {
-  return before080;
-}
-
 /** Ein Fehler der Form, wie der Server ihn meldet (`details.errors[]`, die Stelle als Text). */
 export interface FakeContractError {
   loc: string[];
@@ -303,6 +298,8 @@ const MARGINS_MM = 2.3;
 /** Sätze, mit denen die Nachbildung ablehnt, wie in server/stowly/labels.py. */
 export const FAKE_TOO_SHORT = "Für so viele Felder ist das Etikett zu kurz: ein Feld weglassen, kleiner wählen oder länger machen.";
 export const FAKE_QR_TOO_LARGE = "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder das Etikett länger machen.";
+// Übereinander nennt der Server seit 0.8.0 nur, was wirklich hilft (kleinste Schrift, kleinerer QR-Code,
+// drehen, andere Anordnung) und zeigt dann womöglich auf den QR-Code; die Nachbildung bleibt beim groben Satz.
 const TOO_SMALL = "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen oder kleiner wählen.";
 const QR_TOO_LARGE_PAPER = "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder ein größeres Papier nehmen.";
 const NO_QR_FITS = "Auf dieses Papier passt kein QR-Code, der sich sicher scannen lässt: ein breiteres Papier nehmen.";

@@ -209,7 +209,6 @@ import {
   FAKE_PAPERS,
   fakeContractErrors,
   fakeFilledDesign,
-  fakeLabelsAreBefore080,
   fakeHash,
   fakeLayoutProblem,
   fakePaper,
@@ -218,7 +217,6 @@ import {
   imageSize,
   isFakeDefault,
   toBase64,
-  type FakeContractError,
 } from "./fake-labels";
 import { FakePrintService } from "./fake-print";
 import { ShoppingRules } from "./fake-shopping";
@@ -540,16 +538,6 @@ export function validateCommand(command: unknown): string | null {
     }
   }
   return null;
-}
-
-/**
- * Die Fehler der Form, mit denen die Nachbildung antwortet. Eine unbekannte Lage des QR-Codes meldet sie
- * nur als Server vor 0.8.0 mit ihrer Stelle (`enum` an `qr.side`): Daran erkennt der Kern einen alten
- * Server, auch bei einer Lage, die es nie gab (src/core/labels.ts, `rejectsSince080`). Sonst bleibt es
- * dafür bei der Antwort ohne Stelle aus `fakeLayoutProblem`.
- */
-function contractErrors(errors: FakeContractError[]): FakeContractError[] {
-  return fakeLabelsAreBefore080() ? errors : errors.filter((error) => !(error.type === "enum" && error.loc.at(-1) === "side"));
 }
 
 /** Die Schalter der Funktionen (seit 0.8.0); ein Server vor 0.8.0 kennt sie nicht. */
@@ -2746,8 +2734,9 @@ export class FakeServer {
     }
     const wanted = isRecord(body) ? body : {};
     // Wie pydantic beim Server: erst die Form beider Gestaltungen, mit allen Stellen. Ein Server vor 0.8.0
-    // (`fakeLabelsBefore080`) nennt hier die neuen Angaben, daran erkennt ihn der Kern.
-    const errors = contractErrors((["package", "zone"] as const).flatMap((kind) => fakeContractErrors(wanted[kind], ["body", kind])));
+    // (`fakeLabelsBefore080`) nennt hier die neuen Angaben, daran erkennt ihn der Kern. Eine unbekannte Lage
+    // des QR-Codes (`enum` an `qr.side`) nennen beide; der Kern sieht am gesendeten Wert, was sie heißt.
+    const errors = (["package", "zone"] as const).flatMap((kind) => fakeContractErrors(wanted[kind], ["body", kind]));
     if (errors.length > 0) {
       return failure(422, "invalid_request", FAKE_NOT_CONTRACT, { errors });
     }
@@ -2777,7 +2766,7 @@ export class FakeServer {
     const wanted = isRecord(body) ? body : {};
     this.previews.push(wanted);
     const kind = wanted.kind === "zone" ? "zone" : wanted.kind === "package" ? "package" : null;
-    const errors = contractErrors(fakeContractErrors(wanted.layout, ["body", "layout"]));
+    const errors = fakeContractErrors(wanted.layout, ["body", "layout"]);
     if (errors.length > 0) {
       return failure(422, "invalid_request", FAKE_NOT_CONTRACT, { errors });
     }

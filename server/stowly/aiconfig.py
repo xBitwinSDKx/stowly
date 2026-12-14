@@ -16,7 +16,8 @@ docs/integrationen.md, 13).
 * **Gelesen** wird bei Gebrauch: Eine Änderung wirkt ohne Neustart.
 * **Ausgeschaltet** (seit 0.8.0, ``features``): Ist ``ai_enabled`` oder ``cook_enabled`` aus, gilt die KI als
   nicht eingerichtet (``Effective.off``), und ``not_configured`` nennt ``details.reason: disabled``. Der
-  Schlüssel bleibt gespeichert; ``key_set`` und ``key_set_at`` bleiben, wie sie sind.
+  Schlüssel bleibt gespeichert; ``key_set`` und ``key_set_at`` bleiben, wie sie sind. Ein laufender Auftrag
+  liest ``Effective.off`` vor jedem Versuch neu (``cook.CookService._switched_off``).
 """
 
 import logging

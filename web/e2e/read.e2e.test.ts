@@ -10,7 +10,7 @@
  *   dieselbe UID bei jedem Abruf. Das Log des Servers zeigt den Schlüssel nicht, auch nicht im Modus trace.
  * - Jeder Zugang gilt nur für seine Art und nur dort; ein Geräte- oder der Sensor-Token gilt dort nicht. Jede
  *   Antwort trägt `Cache-Control: no-store`, auch ein Fehler, und CORS gibt es nicht. Die Bremse lässt 60
- *   Abrufe je Minute und Zugang durch, danach kommt 429 mit `Retry-After`.
+ *   Abrufe je Minute und Zugang durch (`LIMITS.read_rate_per_min`), danach kommt 429 mit `Retry-After`.
  *
  * Der Server läuft in einer Zeitzone, in der gerade Mittag ist (`noonZone`). So gelten die wörtlich
  * erwarteten Tage zu jeder Tageszeit, und kein Lauf geht über Mitternacht.
@@ -38,11 +38,6 @@ import { disposeDevices, signedIn, until, value } from "./support/device";
 import { RawClient } from "./support/raw";
 import { startServer, type ServerHandle } from "./support/server";
 
-/**
- * So viele Abrufe je Minute und Zugang lässt der Server durch: READ_RATE_PER_MIN im Vertrag des Servers
- * (server/stowly/contract/api.py). Die App braucht den Wert nicht, darum steht er nicht in api.gen.ts.
- */
-const RATE_PER_MIN = 60;
 const EXPIRING = "/api/read/v1/expiring";
 const CALENDAR = "/api/read/v1/calendar/";
 /** So steht ein Abruf des Kalenders im Zugriffslog (server/stowly/accesslog.py). */
@@ -671,10 +666,10 @@ describe("Kalender-Abo", () => {
 });
 
 describe("Bremse", () => {
-  it(`lässt ${String(RATE_PER_MIN)} Abrufe je Minute und Zugang durch, dann 429 mit Retry-After; andere Zugänge laufen weiter`, async () => {
+  it(`lässt ${String(LIMITS.read_rate_per_min)} Abrufe je Minute und Zugang durch, dann 429 mit Retry-After; andere Zugänge laufen weiter`, async () => {
     const busy = await createToken("Fleißiges Skript", "api");
     const calm = await createToken("Ruhiges Skript", "api");
-    for (let index = 0; index < RATE_PER_MIN; index += 1) {
+    for (let index = 0; index < LIMITS.read_rate_per_min; index += 1) {
       const response = await get(EXPIRING, busy.secret);
       expect(response.status, `Abruf ${String(index + 1)}`).toBe(200);
       await response.arrayBuffer();
@@ -699,7 +694,7 @@ describe("Bremse", () => {
   it("bremst das Kalender-Abo genauso, je Zugang", async () => {
     const feed = await createToken("Kalender, der zu oft fragt", "calendar");
     const other = await createToken("Kalender daneben", "calendar");
-    for (let index = 0; index < RATE_PER_MIN; index += 1) {
+    for (let index = 0; index < LIMITS.read_rate_per_min; index += 1) {
       const response = await get(feed.path, null);
       expect(response.status, `Abruf ${String(index + 1)}`).toBe(200);
       await response.arrayBuffer();

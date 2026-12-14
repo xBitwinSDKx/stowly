@@ -141,9 +141,11 @@ describe("Server vor 0.8.0", () => {
     expect(notice).toHaveTextContent(SWITCHES_REFUSED);
     expect(value(core.sync.problems)[0]?.message).toBe("Der Befehl entspricht nicht dem Vertrag: settings.update.changes.shopping_enabled (extra_forbidden).");
 
-    // Der Sync-Status nennt die abgelehnte Änderung.
+    // Der Sync-Status nennt die abgelehnte Änderung und sagt, dass der Server älter als 0.8.0 ist.
     await userEvent.click(within(screen.getByRole("navigation", { name: "Weitere Bereiche" })).getByRole("link", { name: /Sync-Status/ }));
-    expect(await screen.findByText(/Die Änderung an den Einstellungen des Haushalts wurde nicht übernommen/)).toBeInTheDocument();
+    expect(
+      await screen.findByText("Das Umlegen der Schalter unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt sie nicht."),
+    ).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole("navigation", { name: "Hauptnavigation" })).getByRole("link", { name: "Einstellungen" }));
 
     // Ausblenden nimmt den Hinweis weg, auch aus dem Sync-Status.
