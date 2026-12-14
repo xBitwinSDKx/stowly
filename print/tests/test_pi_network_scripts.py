@@ -434,8 +434,11 @@ def test_install_sh_brings_the_helper():
     assert re.search(r"^  hostapd dnsmasq iw overlayroot$", script, re.MULTILINE)
     for name in ("stowly-network.service", "stowly-network-request.path", "stowly-hostapd.service"):
         assert name in script
-    assert 'bash "$PREFIX/pi/access-point.sh" --migrate --yes' in script
-    assert "systemctl enable --now stowly-network-request.path" in script
+    # Der Helfer ist schon vor der Übernahme aus 0.7.x eingeschaltet: Endet install.sh dort mittendrin, kommt beim
+    # nächsten Start trotzdem ein eigenes WLAN. Die Pfad-Unit erst danach, damit kein Auftrag dazwischenkommt.
+    migrate = script.index('bash "$PREFIX/pi/access-point.sh" --migrate --yes')
+    assert script.index("systemctl enable stowly-network.service") < migrate
+    assert migrate < script.index("systemctl enable --now stowly-network-request.path")
     assert 'fail "Koppeln abgebrochen (Meldung oben)."' in script
     assert "sudo bash $PREFIX/pi/network.sh home" in script
 
@@ -1014,6 +1017,12 @@ def test_remove_switches_home_first_and_removes_the_setup(pi):
     assert (state.mode, state.own_ssid) == (NetworkMode.HOME, None)
     assert not pi.active("stowly-hostapd.service") and not pi.active("stowly-dnsmasq.service")
     assert any(call.startswith("systemd-run --unit=stowly-network-manual") for call in pi.calls())
+    # Auch nach dem Neustart.
+    pi.reboot()
+    pi.forget_calls()
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.HOME
+    assert not started(pi, "stowly-hostapd.service")
 
 
 def test_remove_keeps_everything_if_the_home_network_fails(pi):
@@ -1100,17 +1109,28 @@ def test_a_setup_of_0_7_is_taken_over_and_keeps_its_mode(pi):
         assert not (pi.root / gone).exists(), gone
     # Das alte eigene WLAN läuft bis zum Neustart weiter, mit seinen Dateien.
     assert (pi.root / "etc/hostapd/hostapd.conf").exists()
+    assert (pi.root / "etc/dnsmasq.d/stowly-ap.conf").exists()
     assert pi.active("hostapd.service")
     for name in ("hostapd.service", "dnsmasq.service", "stowly-ap-address.service"):
         assert not (pi.fake / "enabled" / name).exists(), name
+    # hostapd aus 0.7.x zuerst: Bis dahin kommt beim Start noch das alte eigene WLAN samt DHCP und Adresse, danach
+    # das neue. Endet die Übernahme mittendrin, startet so immer genau eins von beiden.
+    disabled = [call for call in pi.calls() if call.startswith("systemctl disable")]
+    assert disabled == [
+        "systemctl disable hostapd.service",
+        "systemctl disable dnsmasq.service",
+        "systemctl disable stowly-ap-address.service",
+    ]
     state = pi.state()
     assert (state.mode, state.own_ssid) == (NetworkMode.OWN, "Stowly-Keller")
     assert (pi.root / "run/NetworkManager/conf.d/99-stowly-network.conf").exists()
 
-    # Nach dem Neustart schaltet der Helfer.
+    # Nach dem Neustart schaltet der Helfer, auch wenn die Dateien aus 0.7.x noch liegen: hostapd.service ist aus.
     pi.reboot()
     pi.write(pi.fake / "addr-wlan0", "")
-    assert_ok(pi.network("boot"))
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "Beim Start: eigenes WLAN.\n" in result.stdout
     assert pi.state().mode is NetworkMode.OWN
     assert pi.active("stowly-hostapd.service") and not pi.active("hostapd.service")
     assert pi.address() == "10.71.83.1/24"
@@ -1268,3 +1288,91 @@ def test_an_own_network_of_0_7_that_was_not_taken_over_shows_as_it_is(pi):
     assert pi.network("status", "--short").stdout == "WLAN: eigenes WLAN, gilt auch nach Strom aus und an\n"
     lines = pi.network("status").stdout.splitlines()
     assert "Eigenes WLAN: läuft, aber nicht mit access-point.sh eingerichtet" in lines[3]
+
+
+def test_access_point_sh_after_a_failed_takeover_replaces_the_old_own_network(pi):
+    """Die Übernahme scheiterte, das alte eigene WLAN läuft noch. access-point.sh mit denselben Angaben löst es ab:
+    Seine Dateien bleiben bis zum Neustart liegen, hostapd.service ist aber aus. Beim Start schaltet der Helfer."""
+    install_07(pi)
+    pi.write(
+        pi.root / "etc/hostapd/hostapd.conf",
+        HOSTAPD_07.replace("geschrieben von pi/access-point.sh", "Keller"),
+    )
+    assert pi.access_point("--migrate", "--yes").returncode == 1
+    result = pi.access_point("--ssid", "Stowly-Keller", "--password", PASSWORD, "--channel", "11", "--yes")
+    assert_ok(result)
+    assert "Das eigene WLAN aus 0.7.x ist abgelöst" in result.stdout
+    for leftover in ("etc/dnsmasq.d/stowly-ap.conf", "etc/hostapd/hostapd.conf"):
+        assert (pi.root / leftover).exists(), leftover
+    for name in ("hostapd.service", "dnsmasq.service", "stowly-ap-address.service"):
+        assert not (pi.fake / "enabled" / name).exists(), name
+    pi.reboot()
+    pi.write(pi.fake / "addr-wlan0", "")
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "Beim Start: eigenes WLAN.\n" in result.stdout
+    state = pi.state()
+    assert (state.mode, state.own_ssid, state.error) == (NetworkMode.OWN, "Stowly-Keller", None)
+    assert pi.active("stowly-hostapd.service") and pi.active("stowly-dnsmasq.service")
+
+
+def interrupted_takeover(pi: Pi, *, saved: bool) -> None:
+    """install.sh endete mitten in der Übernahme aus 0.7.x, bevor sie hostapd.service abschaltete: Eingerichtet ist
+    schon (mit ``saved`` auch gespeichert), die Units aus 0.7.x sind noch eingeschaltet. Dann Strom aus und an."""
+    install_07(pi)
+    pi.set_up(channel=11)
+    if saved:
+        pi.save("own")
+    pi.reboot()
+    pi.forget_calls()
+    pi.write(pi.fake / "addr-wlan0", "")
+    pi.write(pi.fake / "nm-wlan0", "unmanaged\n")  # 99-stowly-ap.conf aus 0.7.x gilt weiter
+
+
+@pytest.mark.parametrize("saved", [True, False], ids=["gespeichert", "noch-nicht-gespeichert"])
+def test_at_boot_a_takeover_that_ended_early_leaves_wlan0_to_the_old_own_network(pi, saved):
+    """Gleich nach dem Helfer startet systemd das alte eigene WLAN, mit hostapd und dnsmasq aus Debian. Ein zweites
+    hostapd an wlan0 ginge nicht gut: Der Helfer startet keins und meldet das alte eigene WLAN."""
+    interrupted_takeover(pi, saved=saved)
+    result = pi.network("boot")
+    assert_ok(result)
+    assert (
+        "Beim Start: eigenes WLAN aus 0.7.x (Übernahme unterbrochen); install.sh noch einmal laufen lassen."
+        in result.stdout
+    )
+    assert not started(pi, "stowly-hostapd.service") and not started(pi, "stowly-dnsmasq.service")
+    assert not any("managed" in call or call.startswith("ip address") for call in pi.calls())
+    state = pi.state()
+    assert (state.mode, state.own_ssid, state.error, state.switching) == (
+        NetworkMode.OWN,
+        "Stowly-Keller",
+        None,
+        False,
+    )
+    if saved:
+        assert state.persistent
+
+    # Der nächste Lauf von install.sh bringt die Übernahme zu Ende, während das alte eigene WLAN läuft.
+    for name in ("hostapd.service", "dnsmasq.service", "stowly-ap-address.service"):
+        pi.write(pi.fake / "active" / name, "")
+    pi.write(pi.fake / "addr-wlan0", f"{OLD_AP}/24\n")
+    assert_ok(pi.access_point("--migrate", "--yes"))
+    assert pi.saved().mode is NetworkMode.OWN
+    assert not (pi.fake / "enabled" / "hostapd.service").exists()
+    # Ab dem nächsten Start schaltet der Helfer.
+    pi.reboot()
+    pi.write(pi.fake / "addr-wlan0", "")
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.OWN
+    assert pi.active("stowly-hostapd.service") and not pi.active("hostapd.service")
+
+
+def test_at_boot_without_the_hostapd_conf_of_0_7_the_helper_brings_the_own_network(pi):
+    """Ohne /etc/hostapd/hostapd.conf startet hostapd aus Debian nicht. Ist schon eingerichtet und gespeichert, bringt
+    dann der Helfer das eigene WLAN, auch wenn die Units aus 0.7.x noch eingeschaltet sind."""
+    interrupted_takeover(pi, saved=True)
+    (pi.root / "etc/hostapd/hostapd.conf").unlink()
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "Beim Start: eigenes WLAN.\n" in result.stdout
+    assert pi.state().mode is NetworkMode.OWN and pi.active("stowly-hostapd.service")

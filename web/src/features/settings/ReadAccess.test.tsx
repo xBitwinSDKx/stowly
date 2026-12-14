@@ -1,7 +1,7 @@
 /**
  * Einstellungen → „Zugänge für andere Programme“ auf der Attrappe (seit 0.8.0; docs/plan-0.8.md, Teil 6):
  * die Liste, Anlegen beider Arten mit dem Schlüssel genau einmal, Löschen, die Grenze, Fehler; dazu das
- * Abmelden eines Geräts, das Zugänge angelegt hat.
+ * Abmelden eines Geräts, das Zugänge angelegt hat, auch dieses Geräts selbst.
  */
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -33,6 +33,24 @@ function openWithList(answer: (list: () => Promise<ReadTokenList>) => Promise<Re
   render(createElement(App, { core, scanPage: MockScanPage }));
   return core;
 }
+
+/**
+ * Wartet, bis alle Antworten von `core.readTokens.list` (ein Spion) da sind und die App sie verarbeitet
+ * hat, auch abgelehnte: Erst dann heißt es etwas, dass ein Dialog keinen Hinweis zeigt.
+ */
+async function listSettled(core: MockCore): Promise<void> {
+  await act(async () => {
+    await Promise.allSettled(vi.mocked(core.readTokens.list).mock.results.map((result) => result.value));
+    // Was die App mit der Antwort tut, ist spätestens beim nächsten Zeitgeber erledigt.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+/** Der einzige Zugang, den die Attrappe auf diesem Gerät angelegt hat („Homepage“). */
+const HOMEPAGE_ID = "80000000-0000-4000-8000-000000000002";
+
+/** Was die Rückfrage beim Abmelden dieses Geräts auch ohne Zugänge sagt. */
+const LOCAL_COPY = "Die lokale Kopie der Daten wird von diesem Gerät gelöscht; der Bestand selbst bleibt erhalten.";
 
 /** Der Abschnitt, sobald die Liste geladen ist (oder ihr Fehler da ist). */
 async function section(): Promise<HTMLElement> {
@@ -293,6 +311,104 @@ describe("Gerät abmelden", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Abmelden: Handy Küche" }));
     const dialog = screen.getByRole("dialog", { name: "„Handy Küche“ abmelden?" });
     expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+    expect(dialog).not.toHaveTextContent("Zugänge für andere Programme");
+  });
+
+  it("„Dieses Gerät“: nennt seine Zugänge mit Namen und sagt, dass sie weiter gelten und wo sie sich löschen lassen", async () => {
+    const core = open();
+    await section();
+    // Dazu eine Kalender-Adresse, angelegt auf diesem Gerät, wie für den Kalender des Handys selbst.
+    await act(async () => {
+      await core.readTokens.create({ name: "Kalender iPhone", kind: "calendar" });
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Abmelden: Dieses Gerät" }));
+    const dialog = screen.getByRole("dialog", { name: "Dieses Gerät abmelden?" });
+    expect(dialog).toHaveTextContent(LOCAL_COPY);
+    expect(await within(dialog).findByText(/^Auf diesem Gerät/)).toHaveTextContent(
+      "Auf diesem Gerät wurden 2 Zugänge für andere Programme angelegt: „Kalender iPhone“ und „Homepage“. Sie gelten auch nach dem Abmelden weiter; löschen lassen sie sich unter „Zugänge für andere Programme“, jetzt oder später von einem anderen Gerät aus.",
+    );
+    // Nur die eigenen: Die Zugänge des Handys und des Tablets nennt sie nicht.
+    for (const other of ["Home Assistant", "Kalender Handy", "Node-RED"]) {
+      expect(dialog).not.toHaveTextContent(other);
+    }
+    // Ein Hinweis, keine Auswahl: Abmelden lässt die Zugänge, wie sie sind.
+    expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+    const removed = vi.spyOn(core.readTokens, "remove");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Abmelden" }));
+    await waitFor(() => expect(core.session.state.get()).toMatchObject({ status: "signed_out", reason: "logout" }));
+    expect(removed).not.toHaveBeenCalled();
+  });
+
+  it("„Dieses Gerät“: sagt es ebenso über den Abschnitt „Abmelden“, hier für einen einzelnen Zugang", async () => {
+    open();
+    await section();
+    await userEvent.click(within(screen.getByRole("region", { name: "Abmelden" })).getByRole("button", { name: "Abmelden" }));
+    const dialog = screen.getByRole("dialog", { name: "Dieses Gerät abmelden?" });
+    expect(await within(dialog).findByText(/^Auf diesem Gerät/)).toHaveTextContent(
+      "Auf diesem Gerät wurde ein Zugang für andere Programme angelegt: „Homepage“. Er gilt auch nach dem Abmelden weiter; löschen lässt er sich unter „Zugänge für andere Programme“, jetzt oder später von einem anderen Gerät aus.",
+    );
+  });
+
+  it("„Dieses Gerät“: fragt wie bisher, wenn es keine Zugänge angelegt hat", async () => {
+    const core = open();
+    await section();
+    // Die übrigen Zugänge stammen vom Handy und vom Tablet.
+    await act(async () => {
+      await core.readTokens.remove(HOMEPAGE_ID);
+    });
+    vi.spyOn(core.readTokens, "list");
+    await userEvent.click(screen.getByRole("button", { name: "Abmelden: Dieses Gerät" }));
+    const dialog = screen.getByRole("dialog", { name: "Dieses Gerät abmelden?" });
+    await listSettled(core);
+    expect(core.readTokens.list).toHaveBeenCalled();
+    expect(dialog).toHaveTextContent(LOCAL_COPY);
+    expect(dialog).not.toHaveTextContent("Zugänge für andere Programme");
+  });
+
+  it.each([
+    ["ohne Server", new CoreError("offline", "Der Server ist nicht erreichbar.")],
+    ["Server vor 0.8.0", new CoreError("not_supported", READ_TOKEN_TEXTS.unsupported)],
+    ["abgebrochen", new DOMException("Die Anfrage wurde abgebrochen.", "AbortError")],
+  ])("„Dieses Gerät“: fragt still wie bisher, wenn sich die Zugänge nicht laden lassen (%s), und meldet ab", async (_reason, failure) => {
+    const core = openWithList(() => Promise.reject(failure));
+    await screen.findByRole("heading", { name: "Einstellungen", level: 1 });
+    await userEvent.click(await screen.findByRole("button", { name: "Abmelden: Dieses Gerät" }));
+    const dialog = screen.getByRole("dialog", { name: "Dieses Gerät abmelden?" });
+    await listSettled(core);
+    expect(dialog).toHaveTextContent(LOCAL_COPY);
+    expect(dialog).not.toHaveTextContent("Zugänge für andere Programme");
+    expect(within(dialog).queryByRole("alert")).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Abmelden" }));
+    await waitFor(() => expect(core.session.state.get()).toMatchObject({ status: "signed_out", reason: "logout" }));
+  });
+
+  it("„Dieses Gerät“: übergeht eine Antwort, die erst nach dem Schließen der Rückfrage kommt", async () => {
+    const core = open();
+    await section();
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // Die Antwort auf das erste Öffnen nennt noch „Homepage“, kommt aber erst, als die Rückfrage schon zum zweiten Mal offen ist.
+    const list = core.readTokens.list.bind(core.readTokens);
+    vi.spyOn(core.readTokens, "list").mockImplementationOnce(async () => {
+      const answer = await list();
+      await held;
+      return answer;
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Abmelden: Dieses Gerät" }));
+    await userEvent.click(within(screen.getByRole("dialog", { name: "Dieses Gerät abmelden?" })).getByRole("button", { name: "Abbrechen" }));
+    await act(async () => {
+      await core.readTokens.remove(HOMEPAGE_ID);
+    });
+    await userEvent.click(screen.getByRole("button", { name: "Abmelden: Dieses Gerät" }));
+    const dialog = screen.getByRole("dialog", { name: "Dieses Gerät abmelden?" });
+    await act(async () => {
+      release();
+    });
+    await listSettled(core);
+    expect(vi.mocked(core.readTokens.list).mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(dialog).not.toHaveTextContent("Homepage");
     expect(dialog).not.toHaveTextContent("Zugänge für andere Programme");
   });
 });

@@ -1274,7 +1274,7 @@ Die App dafür über ihre HTTPS-Adresse öffnen: Dann stimmt die angezeigte Adre
 
 - **Je Programm ein eigener Zugang,** bei Homepage je Widget: Dann lässt sich jeder einzeln löschen, und „zuletzt benutzt“ zeigt, welches Programm noch fragt.
 - **Höchstens 60 Abrufe je Minute** und Zugang; darüber antwortet Stowly mit 429 und nennt die Wartezeit. Für eine Übersicht reicht ein Abruf alle fünf Minuten.
-- **Ein abgemeldetes Gerät beendet seine Zugänge nicht.** Beim Abmelden unter „Geräte“ nennt die App die Zugänge, die auf dem Gerät angelegt wurden, und bietet an, sie mitzulöschen. Kalender-Adressen sind dabei vorgewählt, denn sie stecken meist im Kalender des Geräts selbst. Steckt eine in Home Assistant oder im Kalender eines anderen Geräts, den Haken entfernen: Sie geht mit dem Gerät nicht verloren.
+- **Ein abgemeldetes Gerät beendet seine Zugänge nicht.** Beim Abmelden eines anderen Geräts unter „Geräte“ nennt die App die Zugänge, die auf ihm angelegt wurden, und bietet an, sie mitzulöschen. Kalender-Adressen sind dabei vorgewählt, denn sie stecken meist im Kalender des Geräts selbst. Steckt eine in Home Assistant oder im Kalender eines anderen Geräts, den Haken entfernen: Sie geht mit dem Gerät nicht verloren. Meldet man dieses Gerät selbst ab (Zeile „Dieses Gerät“, Abschnitt „Abmelden“ oder Menü), nennt die Rückfrage seine Zugänge nur mit Namen; sie gelten weiter. Wer das Gerät weitergibt, löscht sie vorher unter „Zugänge für andere Programme“ oder später von einem anderen Gerät aus.
 - **Zurückspielen** und **Rückgängig** lassen die Zugänge, wie sie sind (Abschnitt 8.3).
 - **Kein Browser:** Die Programme holen die Daten von ihrem eigenen Rechner aus. Aus einer Webseite heraus geht es nicht (kein CORS).
 
@@ -1474,7 +1474,8 @@ Seit 0.8.0 fragt Stowly beim Entnehmen nicht mehr nach dem Grund:
 
 - „Löschen“ an der Produktzeile, „Entnehmen“ unter „Details“ und bei den Warnungen: Eine einzelne Packung ist mit einem Tipp weg. Stehen mehrere zur Wahl, fragt ein Blatt nur noch, welche.
 - Den Grund setzt die App selbst: Abgelaufenes ist „entsorgt“, alles andere „verbraucht“.
-- Danach bietet eine Meldung 8 Sekunden lang „Rückgängig“ an.
+- Danach bietet eine Meldung 8 Sekunden lang „Rückgängig“ an. Was entnommen wird, solange sie offen ist, kommt in dieselbe Meldung („3 Packungen gelöscht“, bei einem Produkt „2 Packungen „Basmati Reis“ entnommen“) und gibt ihr wieder 8 Sekunden; „Rückgängig“ holt dann alles zurück. Ist sie abgelaufen, mit ✕ geschlossen oder von neueren Meldungen verdrängt, bekommt die nächste Entnahme eine eigene.
+- War es die letzte Packung eines Produkts ohne Mindestbestand und ist die Einkaufsliste an, bietet eine zweite Meldung „Auf die Einkaufsliste“ an. Sie steht 8 Sekunden ab dem zuletzt geleerten Produkt und nennt alle, die in dieser Zeit leer wurden, auch wenn die Meldung mit „Rückgängig“ schon zu ist. „Rückgängig“ nimmt nur die Produkte heraus, die es zurückholt; für die übrigen bleibt das Angebot bis zu seinem Ende. Ist es abgelaufen, geschlossen oder verdrängt oder hat man „Auf die Einkaufsliste“ getippt, nennt ein späteres Angebot nur, was danach leer wird.
 - Ändern lässt sich der Grund in der Lösch-Historie, auch auf „falsch erfasst“.
 - Beim Scannen bleibt es, wie es war: Die Packung gilt als verbraucht, und der Knopf „Entsorgt“ ändert das gleich.
 

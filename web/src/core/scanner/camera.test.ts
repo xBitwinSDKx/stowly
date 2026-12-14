@@ -11,6 +11,7 @@ import {
   backCameras,
   findBestBackCamera,
   findMainCamera,
+  isFrontName,
   isMainCameraName,
   isMultiLensCamera,
   MAIN_CAMERA_NAMES,
@@ -228,6 +229,16 @@ describe("Hauptkamera am Namen (seit 0.8.0)", () => {
     expect(findMainCamera(cameras(["Kamera A", "Kamera B", "Kamera Tele"]))).toBeNull();
     expect(findMainCamera([])).toBeNull();
     expect(findMainCamera(cameras(["Front Camera"]))).toBeNull();
+  });
+
+  it("erkennt eine vordere Kamera am Namen, auch an den Namen von Firefox", () => {
+    // Die Namen von Firefox für Android sind angenommen, nicht am Gerät geprüft.
+    for (const front of ["Front Camera", "Vordere Kamera", "FaceTime HD Camera", "Caméra avant", "camera2 1, facing front", "Camera 1, Facing front, Orientation 270"]) {
+      expect(isFrontName(front)).toBe(true);
+    }
+    for (const other of ["Back Camera", "Rückkamera", "Integrierte Kamera", "camera2 0, facing back", "Camera 0, Facing back, Orientation 90", ""]) {
+      expect(isFrontName(other)).toBe(false);
+    }
   });
 
   it("nimmt eine einzelne Rückkamera als Hauptkamera", () => {

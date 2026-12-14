@@ -22,9 +22,11 @@ import { isAppleMobile } from "@/contract/platform";
 
 import { Signal } from "../live";
 import {
+  backCameras,
   CameraError,
   findBestBackCamera,
   findMainCamera,
+  isFrontName,
   isMainCameraName,
   listCameras,
   openCamera,
@@ -218,13 +220,17 @@ function facesUser(camera: OpenCamera): boolean {
 }
 
 /**
- * Blickt die geöffnete Kamera nach vorn, und gibt es eine nach hinten? Nur dann taugt sie nicht als
- * gemerkte Kamera: Ein Laptop mit nur einer Kamera bleibt bei ihr.
+ * Blickt die geöffnete Kamera nach vorn, und gibt es eine andere, die nicht als vordere gilt
+ * (`backCameras`)? Nur dann taugt sie nicht als gemerkte Kamera: Ein Laptop mit nur einer Kamera
+ * bleibt bei ihr. Nach vorn blickt sie laut Liste, laut ihrer Spur oder, wenn die Liste keine
+ * Blickrichtung nennt (Firefox, Safari vor 17), laut Namen. Eine Kamera mit Blickrichtung „back“
+ * in der Liste verlangt die Regel nicht: Ohne Blickrichtung gäbe es keine, und eine gemerkte
+ * Frontkamera bliebe, wann immer die Namen keine Hauptkamera verraten.
  */
 function facesFront(camera: OpenCamera, cameras: readonly CameraInfo[]): boolean {
   const listed = cameras.find((candidate) => candidate.deviceId === camera.deviceId);
-  const front = listed?.facing === "front" || facesUser(camera);
-  return front && cameras.some((candidate) => candidate.facing === "back");
+  const front = listed?.facing === "front" || facesUser(camera) || (listed?.facing === "unknown" && isFrontName(listed.label));
+  return front && backCameras(cameras).some((candidate) => candidate.deviceId !== camera.deviceId);
 }
 
 function sleep(ms: number): Promise<void> {
@@ -679,8 +685,10 @@ export class Scanner {
    *    nicht, ihr Name klingt nicht danach), gilt sie nicht, sobald es weitere Kameras gibt, auch
    *    als gemerkte: weiter wie ohne gemerkte Kamera in 4.
    * 4. Verraten die Namen nichts (Android), bleibt die gemerkte Kamera, außer sie blickt nach vorn
-   *    (bis 0.7 merkte „Kamera wechseln" auch die Frontkamera). Ohne sie wählt der Browser, und ist
-   *    seine Kamera erkennbar ungeeignet, wird nach Fähigkeiten gesucht.
+   *    und es gibt eine andere, die nicht als vordere gilt (`facesFront`; bis 0.7 merkte „Kamera
+   *    wechseln" auch die Frontkamera). Nach vorn blickt sie laut Liste, Spur oder, ohne
+   *    Blickrichtung in der Liste, Namen. Ist keine gemerkt oder taugt sie so nicht, wählt der
+   *    Browser, und ist seine Kamera erkennbar ungeeignet, wird nach Fähigkeiten gesucht.
    */
   private async openPreferred(stillWanted: () => boolean): Promise<OpenCamera> {
     const { openCamera: open, listCameras: list, findBestBackCamera: findBest } = this.deps;

@@ -7,18 +7,20 @@
  *   es der eindeutig kürzeste Name unter den Rückkameras, denn die übrigen Linsen tragen einen
  *   Zusatz („Triple", „Dual Wide", „Ultraweitwinkel", „Tele"). Nach Fähigkeiten sehen Haupt- und
  *   Dual-Kamera gleich aus; bis 0.7 gewann am Pro-iPhone die zuerst genannte Dual-Kamera.
- * - Nennt die Liste keine Blickrichtung (Safari vor 17), zählt als Rückkamera, was nicht nach
- *   vorderer klingt (`FRONT_NAME`). Blickt die am kürzesten Namen erkannte Kamera nach dem Öffnen
- *   doch nach vorn, gilt sie nicht: Dann wählt der Scanner wie ohne brauchbare Namen.
+ * - Nennt die Liste keine Blickrichtung (Firefox, Safari vor 17), zählt als Rückkamera, was nicht
+ *   nach vorderer klingt (`isFrontName`). Blickt die am kürzesten Namen erkannte Kamera nach dem
+ *   Öffnen doch nach vorn, gilt sie nicht: Dann wählt der Scanner wie ohne brauchbare Namen.
  * - iPhone: Die Mehrfachkamera („Triple", „Dual Wide") wechselt selbstständig die Linse
  *   (WebKit 262416). Gemieden wird sie, weil sie nicht die Hauptkamera ist; die Wahl merkt sich
  *   die App (`prefs.scan_camera_id`) und prüft beim Start nur noch den Namen.
  * - Android: Die Namen („camera2 0, facing back") verraten keine Hauptkamera. Dort bleibt die
- *   gemerkte Kamera, wenn sie nicht nach vorn blickt. Sonst wählt der Browser (`facingMode:
- *   "environment"`), und nur wenn seine Kamera erkennbar nicht taugt (`shouldLookForBetterCamera`,
- *   etwa eine Weitwinkel-Linse ohne Autofokus), wird nach Fähigkeiten (`getCapabilities()`)
- *   gesucht: bevorzugt eine Kamera mit Dauerfokus. Die Reihenfolge steht in scanner.ts
- *   (`openPreferred`).
+ *   gemerkte Kamera, außer sie blickt nach vorn und es gibt eine andere, die nicht als vordere
+ *   gilt. Nach vorn blickt sie laut Liste, laut ihrer Spur oder, wenn die Liste keine Blickrichtung
+ *   nennt, laut Namen; ein Laptop mit nur einer Kamera bleibt also bei ihr. Ist keine gemerkt oder
+ *   taugt sie so nicht, wählt der Browser (`facingMode: "environment"`), und nur wenn seine Kamera
+ *   erkennbar nicht taugt (`shouldLookForBetterCamera`, etwa eine Weitwinkel-Linse ohne
+ *   Autofokus), wird nach Fähigkeiten (`getCapabilities()`) gesucht: bevorzugt eine Kamera mit
+ *   Dauerfokus. Die Reihenfolge steht in scanner.ts (`openPreferred`).
  * - Taschenlampe und Zoom gibt es nur, wenn die Kamera sie meldet.
  */
 
@@ -204,6 +206,14 @@ export const MAIN_CAMERA_NAMES: readonly string[] = ["Back Camera", "Rückkamera
  */
 const FRONT_NAME = /front|vorder|user|selfie|facetime|truedepth|avant|anterior|voorzijde|voorkant/i;
 
+/**
+ * Klingt der Name nach vorderer Kamera (`FRONT_NAME`)? Zählt nur, wo die Liste keine Blickrichtung
+ * nennt: für die Rückkameras (`backCameras`) und für eine gemerkte Kamera (`facesFront` in scanner.ts).
+ */
+export function isFrontName(label: string): boolean {
+  return FRONT_NAME.test(label);
+}
+
 function nameKey(label: string): string {
   return label.trim().replace(/\s+/g, " ").toLowerCase();
 }
@@ -223,7 +233,7 @@ export function isMainCameraName(label: string | null | undefined): boolean {
 export function backCameras(cameras: readonly CameraInfo[]): CameraInfo[] {
   return [
     ...cameras.filter((camera) => camera.facing === "back"),
-    ...cameras.filter((camera) => camera.facing === "unknown" && !FRONT_NAME.test(camera.label)),
+    ...cameras.filter((camera) => camera.facing === "unknown" && !isFrontName(camera.label)),
   ];
 }
 

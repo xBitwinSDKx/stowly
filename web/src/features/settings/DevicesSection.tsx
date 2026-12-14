@@ -142,8 +142,9 @@ function RevokeTokens({
 export interface DevicesSectionProps {
   /**
    * Seit 0.8.0: die Zugänge für andere Programme (`core.readTokens.list`), wie der Abschnitt darunter sie
-   * lädt. Beim Abmelden eines Geräts nennt der Dialog die, die es angelegt hat, und bietet an, sie mit zu
-   * löschen; Kalender-Adressen sind vorgewählt, auch wenn die Liste erst nach dem Öffnen des Dialogs kommt.
+   * lädt. Beim Abmelden eines anderen Geräts nennt der Dialog die, die es angelegt hat, und bietet an, sie mit
+   * zu löschen; Kalender-Adressen sind vorgewählt, auch wenn die Liste erst nach dem Öffnen des Dialogs kommt.
+   * Das eigene geht über die Rückfrage aus features/auth/logout.tsx; sie nennt seine Zugänge nur.
    */
   readTokens?: LoadedResource<ReadTokenList>;
 }
@@ -296,7 +297,8 @@ export function DevicesSection({ readTokens }: DevicesSectionProps = {}) {
                     <Button
                       size="sm"
                       aria-label={`Abmelden: ${device.name}`}
-                      // Das eigene Gerät geht den Weg mit der Rückfrage zu ungesendeten Änderungen.
+                      // Das eigene Gerät geht den Weg mit der Rückfrage zu ungesendeten Änderungen; sie nennt auch
+                      // seine Zugänge für andere Programme.
                       onClick={() => (device.current ? logout() : askRevoke(device))}
                     >
                       Abmelden

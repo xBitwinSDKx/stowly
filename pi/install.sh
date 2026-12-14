@@ -511,12 +511,14 @@ for unit in "${NETWORK_UNITS[@]}"; do
   install -m 644 "$SCRIPT_DIR/$unit" "$ROOT/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
+# Den gespeicherten Modus stellt stowly-network beim Start ein. Jetzt startet es nicht: Das WLAN bleibt, wie
+# es ist, auch eines aus 0.7.x bis zum Neustart. Schon vor der Übernahme eingeschaltet, damit ein eigenes
+# WLAN aus 0.7.x auch dann wiederkommt, wenn dieser Lauf mittendrin endet (Strg+C, SSH weg, Strom weg): das
+# alte, solange hostapd.service eingeschaltet ist (network.sh boot überlässt ihm dann wlan0), danach das neue.
+systemctl enable stowly-network.service
 # Ein eigenes WLAN aus 0.7.x kommt ins neue Schema; sein Modus bleibt (ab dem nächsten Neustart).
 bash "$PREFIX/pi/access-point.sh" --migrate --yes \
   || note "Hinweis: Das eigene WLAN aus 0.7.x bleibt, wie es ist (Meldung oben); umschalten geht erst nach access-point.sh mit denselben Angaben."
-# Den gespeicherten Modus stellt stowly-network beim Start ein. Jetzt startet es nicht: Das WLAN bleibt, wie
-# es ist, auch eines aus 0.7.x bis zum Neustart.
-systemctl enable stowly-network.service
 systemctl enable --now stowly-network-request.path
 bash "$PREFIX/pi/network.sh" refresh >/dev/null || note "Hinweis: Der WLAN-Helfer meldet einen Fehler (Meldung oben)."
 note "$(bash "$PREFIX/pi/network.sh" status --short 2>/dev/null || echo "WLAN: unbekannt")"

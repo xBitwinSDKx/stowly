@@ -48,6 +48,8 @@ FORWARD="$ROOT/proc/sys/net/ipv4/ip_forward"
 SYS_NET="$ROOT/sys/class/net"
 # Von access-point.sh bis 0.7.x: Solange es sie gibt, startet das alte eigene WLAN beim Start von selbst.
 OLD_DNSMASQ_CONF="$ROOT/etc/dnsmasq.d/stowly-ap.conf"
+# Ebenso; ohne sie startet hostapd aus Debian nicht.
+OLD_HOSTAPD_CONF="$ROOT/etc/hostapd/hostapd.conf"
 SERVICE_USER=stowly-print
 MANUAL_UNIT=stowly-network-manual
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -151,8 +153,9 @@ own_running() {
   systemctl is-active --quiet hostapd.service
 }
 current_mode() { if own_running; then echo own; else echo home; fi; }
-# 0.7.x: Scheiterte die Übernahme (access-point.sh --migrate), bleibt das alte eigene WLAN eingeschaltet und
-# startet bei jedem Start von selbst wieder, mit hostapd und dnsmasq aus Debian, nach diesem Helfer.
+# 0.7.x: Scheiterte die Übernahme (access-point.sh --migrate) oder endete sie, bevor sie hostapd.service
+# abschaltete, bleibt das alte eigene WLAN eingeschaltet und startet bei jedem Start von selbst wieder, mit
+# hostapd und dnsmasq aus Debian, nach diesem Helfer.
 old_own_enabled() { [ -f "$OLD_DNSMASQ_CONF" ] && systemctl is-enabled --quiet hostapd.service; }
 
 iface_address() { ip -4 -o address show dev "$IFACE" 2>/dev/null | awk '{ split($4, a, "/"); print a[1]; exit }'; }
@@ -438,11 +441,18 @@ cmd_boot() {
   mode=$(saved_field 1)
   power=$(saved_field 2)
   printf '%s\n' "$power" >"$POWER_FILE"
-  if [ "$SET_UP" -ne 1 ] && old_own_enabled; then
-    # Gleich nach diesem Helfer starten hostapd und dnsmasq aus Debian das alte eigene WLAN. Umschalten geht
-    # erst, wenn es eingerichtet ist; ohne own_ssid bietet die App das auch nicht an.
+  if old_own_enabled && { [ "$SET_UP" -ne 1 ] || [ -f "$OLD_HOSTAPD_CONF" ]; }; then
+    # Gleich nach diesem Helfer starten hostapd und dnsmasq aus Debian das alte eigene WLAN; ein zweites hostapd
+    # an derselben Schnittstelle ginge nicht gut. Nicht eingerichtet, scheiterte die Übernahme: Umschalten geht
+    # erst nach access-point.sh, und ohne own_ssid bietet die App das auch nicht an. Eingerichtet, endete die
+    # Übernahme mittendrin (install.sh abgebrochen); ein neuer Lauf bringt sie zu Ende. Ohne hostapd.conf
+    # startet hostapd aus Debian nicht; dann bringt dieser Helfer das eingerichtete eigene WLAN.
     write_state own 0
-    say "Beim Start: eigenes WLAN aus 0.7.x (nicht übernommen); umschalten geht erst nach access-point.sh."
+    if [ "$SET_UP" -ne 1 ]; then
+      say "Beim Start: eigenes WLAN aus 0.7.x (nicht übernommen); umschalten geht erst nach access-point.sh."
+    else
+      say "Beim Start: eigenes WLAN aus 0.7.x (Übernahme unterbrochen); install.sh noch einmal laufen lassen."
+    fi
     return 0
   fi
   if [ "$mode" != own ] || [ "$SET_UP" -ne 1 ]; then

@@ -12,10 +12,13 @@ import math
 import pytest
 
 from stowly import labels
+from stowly.contract import ids
 from stowly.contract.api import (
     LABEL_FONT_MM_MAX,
     LABEL_FONT_MM_MIN,
     LABEL_FONT_MM_STAGES,
+    LABEL_LENGTH_MAX_MM,
+    LABEL_LENGTH_MIN_MM,
     LABEL_QR_MODULE_PX_MAX,
     LABEL_QR_MODULE_PX_MIN,
     LABEL_QR_MODULES,
@@ -534,6 +537,177 @@ def test_an_id_or_a_date_in_mm_is_never_cut():
     error = failure(PACKAGE, "62", layout(length_mm=40, fields=fields, qr={"side": "stacked", "size": "s"}))
     assert error.loc == ("fields", 1)
     assert error.message.startswith("Das MHD passt nicht in seine Zeile: kleiner wählen")
+
+
+def cut_endings(template: dict) -> str:
+    """Die Endungen aus dem Alphabet der Packungs-IDs, mit denen die ID gekürzt gedruckt wird: jede ID wie eine
+    echte, mit der ganzen Vorlage gerendert und den Grenzdaten für die übrigen Felder."""
+    cut = ""
+    for char in ids.PACKAGE_ID_ALPHABET:
+        ident = "7XQ4" + char
+        data = {**labels.LIMIT_DATA[PACKAGE], "id": ident, "qr": ids.package_qr(ident)}
+        _image, report = render_with_report(template, data)
+        if any(
+            placed.truncated
+            for placed in report
+            if placed.type == "text"
+            and placed.drawn
+            and placeholder(template["elements"][placed.index]) == "id"
+        ):
+            cut += char
+    return cut
+
+
+# 54-mm-Rolle, 29 mm lang, QR-Code links in 10 Punkten je Modul, Name einzeilig, Packungs-ID in 10,6 mm. Ihr Kasten
+# ist 290 Punkte breit, ihre Untergrenze 8,2 mm (97 Punkte): Dort braucht „A2B3C" 290 Punkte, eine ID auf K 291.
+WIDE_ID = layout(
+    length_mm=29,
+    fields=[{"field": "title", "size": "m", "lines": 1}, {"field": "id", "size": "m", "size_mm": 10.6}],
+    qr={"side": "left", "size": "s", "module_px": 10},
+)
+
+
+def test_an_id_that_fits_only_with_the_limit_data_is_refused():
+    """Die ID der Grenzdaten ist nicht immer die breiteste: K, R und Y ragen bei manchen Größen über ihre Zelle.
+    Passt eine echte ID nur gekürzt, lehnt die Prüfung ab wie bei jeder ID, die nur gekürzt passt, und was ihr Satz
+    vorschlägt, druckt jede ID ganz."""
+    template = labels.build_template(PACKAGE, "54", WIDE_ID)
+    _image, report = render_with_report(template, labels.LIMIT_DATA[PACKAGE])
+    (ident,) = [placed for placed in report if placed.type == "text" and placed.lines == ("A2B3C",)]
+    assert (ident.size_mm, ident.box[2] - ident.box[0], ident.truncated) == (8.2, 290, False)
+    assert cut_endings(template) == "K"
+    error = failure(PACKAGE, "54", WIDE_ID)
+    assert error.loc == ("fields", 1)
+    assert error.message == (
+        "Die Packungs-ID passt nicht in ihre Zeile: kleiner wählen, den QR-Code verkleinern, drehen und "
+        "übereinander stellen oder das Etikett länger machen."
+    )
+    for variant in (
+        changed(WIDE_ID, qr={"module_px": LABEL_QR_MODULE_PX_MIN}),
+        changed(WIDE_ID, turned=True, qr={"side": "stacked", "split": None}),
+        changed(WIDE_ID, length_mm=100),
+    ):
+        assert cut_endings(labels.check(PACKAGE, "54", variant)) == "", variant
+    # Länger hilft erst, wenn das Etikett quer zur Rolle liegt (ab 55 mm): Bis 54 mm bleibt die Zeile so breit.
+    assert failure(PACKAGE, "54", changed(WIDE_ID, length_mm=54)).loc == ("fields", 1)
+
+
+def test_a_sentence_suggests_nothing_that_cuts_an_id():
+    """Was ein Satz vorschlägt, rechnet der Generator wie die Prüfung, also auch mit der breitesten ID. 29-mm-Rolle,
+    47 mm lang und gedreht, QR-Code links in 10 Punkten je Modul, ID in 9,2 mm: Daneben bleibt keine Spalte.
+    Ungedreht hätte die ID der Grenzdaten Platz, eine auf R aber nur gekürzt; „nicht drehen" nennt der Satz nicht."""
+    upright = layout(
+        length_mm=47,
+        fields=[{"field": "title", "size": "m", "lines": 1}, {"field": "id", "size": "m", "size_mm": 9.2}],
+        qr={"side": "left", "size": "s", "module_px": 10},
+    )
+    error = failure(PACKAGE, "29", changed(upright, turned=True))
+    assert (error.loc, error.message) == (
+        ("qr", "module_px"),
+        "Neben dem QR-Code bleibt zu wenig Platz für die Felder: übereinander stellen oder ein größeres Etikett "
+        "nehmen.",
+    )
+    assert cut_endings(labels.build_template(PACKAGE, "29", upright)) == "R"
+    assert failure(PACKAGE, "29", upright).loc == ("fields", 1)
+    stacked = changed(upright, turned=True, qr={"side": "stacked", "split": None})
+    assert cut_endings(labels.check(PACKAGE, "29", stacked)) == ""
+
+
+def test_where_the_check_passes_no_id_is_cut():
+    """Ein kleines Raster um Ränder, an denen „A2B3C" passt, eine ID auf R oder K aber nur gekürzt: die Packungs-ID
+    allein neben dem QR-Code in 10 Punkten je Modul, in 9,2 und 10,6 mm (Untergrenze 7,2 bzw. 8,2 mm), auf 29, 38, 54
+    und 62 mm. Nimmt die Prüfung eine Gestaltung an, druckt sie jede ID ganz, mit jeder der 32 Endungen."""
+    seen: collections.Counter = collections.Counter()
+    for paper, length, size_mm, turned in itertools.product(
+        ("29", "38", "54", "62"), (29, 47, 54), (9.2, 10.6), (False, True)
+    ):
+        design = layout(
+            length_mm=length,
+            turned=turned,
+            fields=[{"field": "id", "size": "m", "size_mm": size_mm}],
+            qr={"side": "left", "size": "s", "module_px": 10},
+        )
+        try:
+            template = labels.check(PACKAGE, paper, design)
+        except labels.LabelDesignError as error:
+            seen[error.loc] += 1
+            continue
+        assert cut_endings(template) == "", (paper, length, size_mm, turned)
+        seen["angenommen"] += 1
+    # Das Raster trifft den Rand von beiden Seiten.
+    assert min(seen["angenommen"], seen[("fields", 0)]) > 0, seen
+
+
+def test_in_the_stages_the_limit_id_is_the_widest():
+    """In den Untergrenzen der Stufen (bis 0.7.1: 4,4 und 5,6 mm, 52 und 66 Punkte) ist die ID der Grenzdaten auf
+    jedem Papier, in jeder Länge und Lage die breiteste. Dort rendert die Prüfung kein zweites Mal: Was sie annimmt,
+    ablehnt und vorschlägt, bleibt mit den Stufen wie bisher, auch gedreht und übereinander."""
+    fonts = Fonts()
+    style = labels.STYLES[PACKAGE][LabelFieldName.ID]
+    limit = labels.LIMIT_DATA[PACKAGE]["id"]
+    sizes = set()
+    for paper in catalog.PAPERS:
+        lengths = (
+            range(LABEL_LENGTH_MIN_MM, LABEL_LENGTH_MAX_MM + 1) if paper.kind == catalog.ENDLESS else [None]
+        )
+        for length, turned in itertools.product(lengths, (False, True)):
+            scale = labels.area_of(paper, length, turned).scale
+            sizes.update(max(1, round(stage.min_size * scale)) for stage in style.sizes.values())
+    for size_px in sizes:
+        face = fonts.face(style.font, size_px)
+        widths = {char: face.extent(limit[:-1] + char) for char in ids.PACKAGE_ID_ALPHABET}
+        assert max(widths.values()) == face.extent(limit), (size_px, widths)
+
+
+def test_the_limit_data_hold_for_every_real_id_and_date():
+    """Worauf sich ``LIMIT_DATA`` verlässt, in jeder Größe, die eine Untergrenze haben kann (ab 2,0 mm, auf jeder
+    Fläche): Die Zeichen der Packungs-ID und die Ziffern der Daten sind gleich breit und rücken ohne Unterschneidung
+    aneinander; die Breite hängt also nur am ersten und am letzten Zeichen. Bei der ID ragt keines nach links, es
+    zählt nur die Endung. Kein echtes Datum ist breiter als das der Grenzdaten, gleich mit welcher Ziffer der Tag
+    beginnt und das Jahr endet."""
+    fonts = Fonts()
+    scales = {
+        labels.area_of(paper, length, turned).scale
+        for paper in catalog.PAPERS
+        for length in (
+            range(LABEL_LENGTH_MIN_MM, LABEL_LENGTH_MAX_MM + 1) if paper.kind == catalog.ENDLESS else [None]
+        )
+        for turned in (False, True)
+    }
+
+    def sizes_px(field: LabelFieldName) -> set[int]:
+        """Die Punkte jeder Untergrenze, die das Feld haben kann (in Schritten von 0,1 mm), auf jeder Fläche."""
+        style = labels.STYLES[PACKAGE][field]
+        largest = labels.font_of(style, LabelField(field=field, size="m", size_mm=LABEL_FONT_MM_MAX)).min_size
+        lows = [
+            round(LABEL_FONT_MM_MIN + step / 10, 1)
+            for step in range(round((largest - LABEL_FONT_MM_MIN) * 10) + 1)
+        ]
+        return {max(1, round(low * scale)) for low in lows for scale in scales}
+
+    def even(face, chars: str, same: str) -> bool:
+        """``same`` gleich breit, und jedes Paar aus ``chars`` so breit wie seine beiden Zeichen."""
+        advance = {char: face.font.getlength(char) for char in chars}
+        return len({advance[char] for char in same}) == 1 and all(
+            face.font.getlength(first + second) == advance[first] + advance[second]
+            for first, second in itertools.product(chars, repeat=2)
+        )
+
+    alphabet = ids.PACKAGE_ID_ALPHABET
+    for size_px in sizes_px(LabelFieldName.ID):
+        face = fonts.face(labels.STYLES[PACKAGE][LabelFieldName.ID].font, size_px)
+        assert even(face, alphabet, alphabet), size_px
+        assert min(face.bbox(char)[0] for char in alphabet) >= 0, size_px
+    limit = labels.LIMIT_DATA[PACKAGE]
+    for field, prefix in ((LabelFieldName.BEST_BEFORE, "MHD "), (LabelFieldName.STORED, "")):
+        for size_px in sizes_px(field):
+            face = fonts.face(labels.STYLES[PACKAGE][field].font, size_px)
+            assert even(face, "0123456789. ", "0123456789"), (field, size_px)
+            for key, middle in ((field.value, "1.01.202"), (f"{field.value}_short", "1.01.2")):
+                real = max(
+                    face.extent(f"{prefix}{day}{middle}{year}") for day in "0123" for year in "0123456789"
+                )
+                assert real <= face.extent(prefix + limit[key]), (key, size_px)
 
 
 # --- QR-Code in Punkten je Modul -------------------------------------------------------------------

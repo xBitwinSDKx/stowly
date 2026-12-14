@@ -1,12 +1,14 @@
 """pi/install.sh als Ganzes (seit 0.8.0; docs/plan-0.8.md, Teil 1): bewusst anhalten mit Exit-Code 3, ein
-eigenes Zertifikat mit ``--cert`` wie mit ``cert --own`` nach ``eigen/``, der Schreibschutz ohne ``--pair``.
+eigenes Zertifikat mit ``--cert`` wie mit ``cert --own`` nach ``eigen/``, der Schreibschutz ohne ``--pair``, und
+was ein Abbruch mittendrin für den nächsten Start bedeutet.
 
 Das Skript läuft hier wirklich unter bash, aus dem Checkout, mit einem Wurzelverzeichnis unter ``tmp_path``
 (``STOWLY_PI_ROOT``) und nachgebildeten Befehlen vorn im PATH: ``id`` (root), ``dpkg-query`` (alle Pakete da),
 ``apt-get``, ``systemctl``, ``journalctl``, ``useradd``, ``usermod``, ``udevadm``, ``chown``, ``sleep`` und für
 den WLAN-Helfer ``nmcli``, ``iw`` und ``ip``. ``python3`` ist das Python der Tests; nur ``pair --start`` spielt es
 nach Vorgabe. Das Python des venv ebenso: ``pair``, ``selftest`` und die Probe spielt es, ``cert`` läuft echt, wie
-als root (``cert_as_root.py``). Jeder Aufruf steht in ``calls``.
+als root (``cert_as_root.py``). Jeder Aufruf steht in ``calls``. Für den Abbruch kommen ``systemctl`` und das WLAN
+aus ``test_pi_network_scripts.py``, und der nächste Start läuft dort.
 
 Ohne bash (Windows ohne Git for Windows) werden diese Tests übersprungen, ohne openssl die mit Zertifikat.
 """
@@ -21,10 +23,13 @@ import sys
 from pathlib import Path
 
 import pytest
+import test_pi_network_scripts as wlan_scripts
+from wlan_support import HOSTAPD_07, OLD_AP, PI, make_certificate
 
 from stowly_print import pairing
 from stowly_print.config import Listener, ServiceConfig, dump_config, load_config
 from stowly_print.drivers import PrinterConfig
+from stowly_print.model import NetworkMode
 
 PRINT_DIR = Path(__file__).resolve().parents[1]
 PI_DIR = PRINT_DIR.parent / "pi"
@@ -463,3 +468,153 @@ def test_a_key_with_a_password_stops_before_anything_is_overwritten(pi, tmp_path
     )
     assert "Geändert ist nichts." in result.stderr
     assert pi.installed_nothing() and pi.files() == before and not pi.own.exists()
+
+
+# --- Abbruch mittendrin: der nächste Start -----------------------------------------------------------------------
+
+# Hält beim Ende jedes Aufrufs fest, was auf der Karte steht: etc/ und die eingeschalteten Units. Endete install.sh
+# gleich danach (Strg+C, abgerissene SSH-Verbindung, Strom weg), startete der Pi beim nächsten Mal damit.
+SNAPSHOT = r"""
+snapshot() {
+  local count folder
+  count=$(cat "$FAKE/snapshot-count" 2>/dev/null || echo 0)
+  count=$((count + 1))
+  echo "$count" >"$FAKE/snapshot-count"
+  folder="$FAKE/snapshots/$(printf %04d "$count")"
+  mkdir -p "$folder" "$FAKE/enabled"
+  printf '%s\n' "$CALL" >"$folder/call"
+  cp -r "$STOWLY_PI_ROOT/etc" "$folder/etc"
+  cp -r "$FAKE/enabled" "$folder/enabled"
+}
+trap snapshot EXIT
+"""
+
+# Was davon beim Start zählt: die Units, die ein eigenes WLAN bringen, und ihre Dateien.
+START_UNITS = ("stowly-network.service", "hostapd.service", "dnsmasq.service", "stowly-ap-address.service")
+OWN_FILES = (
+    "stowly-print/access-point.conf",
+    "stowly-print/network.conf",
+    "hostapd/hostapd.conf",
+    "dnsmasq.d/stowly-ap.conf",
+    "NetworkManager/conf.d/99-stowly-ap.conf",
+    "systemd/system/stowly-ap-address.service",
+)
+
+
+def recorded(name: str, body: str) -> str:
+    """Der nachgebildete Befehl ``name``, der nach jedem Aufruf festhält, was auf der Karte steht."""
+    return f'CALL="{name} $*"\n{SNAPSHOT.lstrip()}{body.lstrip()}'
+
+
+def card(snapshot: Path) -> tuple:
+    enabled = sorted(path.name for path in (snapshot / "enabled").iterdir() if path.name in START_UNITS)
+    files = tuple(
+        (snapshot / "etc" / name).read_bytes() if (snapshot / "etc" / name).is_file() else None
+        for name in OWN_FILES
+    )
+    return tuple(enabled), files
+
+
+def pi_to_interrupt(base: Path, before: str) -> Pi:
+    """Ein gekoppelter Pi (Zertifikat für seine Adresse im Heimnetz und 10.71.83.1) mit dem WLAN und dem systemctl
+    aus ``test_pi_network_scripts.py``. ``before``: „0.7.x“ mit einem eigenen WLAN aus 0.7.x, das gerade läuft,
+    „0.7.x von Hand“ ebenso, aber ohne die Kennzeile in hostapd.conf (die Übernahme scheitert), „ohne“ ohne."""
+    pi = Pi(base)
+    for name in ("ip", "iw", "nmcli", "rfkill"):
+        pi.script(pi.bin / name, wlan_scripts.FAKES[name])
+    pi.script(pi.bin / "systemctl", recorded("systemctl", wlan_scripts.FAKES["systemctl"]))
+    pi.script(pi.prefix / "venv" / "bin" / "python", recorded("venv", VENV_PYTHON))
+    existing_config(pi)
+    make_certificate(pi.tls / "pi.crt", [PI, OLD_AP])
+    pi.write(pi.tls / "pi.key", "(Schlüssel)\n")
+    if before != "ohne":
+        wlan_scripts.install_07(pi)
+    if before == "0.7.x von Hand":
+        hostapd = HOSTAPD_07.replace("geschrieben von pi/access-point.sh", "Keller")
+        pi.write(pi.root / "etc" / "hostapd" / "hostapd.conf", hostapd)
+    return pi
+
+
+def next_start(snapshot: Path, base: Path) -> tuple[str, NetworkMode | None]:
+    """Strom aus und an im Keller, ohne Heim-WLAN in Reichweite, mit dem, was install.sh bis hierhin auf der Karte
+    hinterließ: zuerst der WLAN-Helfer, wenn er eingeschaltet ist, danach, was aus 0.7.x eingeschaltet ist. Ergebnis:
+    welches eigene WLAN hochkommt („neu“, „alt“, „alt ohne DHCP oder Adresse“, „beide“ oder „keins“) und welchen
+    Modus der Helfer meldet (None, wenn er nicht lief)."""
+    pi = wlan_scripts.Pi(base)
+    etc = pi.root / "etc"
+    shutil.copytree(snapshot / "etc", etc, dirs_exist_ok=True)
+    enabled = {path.name for path in (snapshot / "enabled").iterdir()}
+    for name in enabled:
+        pi.write(pi.fake / "enabled" / name, "")
+    # 99-stowly-ap.conf aus 0.7.x hält NetworkManager von wlan0 fern; sonst sucht er das Heim-WLAN vergeblich.
+    unmanaged = (etc / "NetworkManager" / "conf.d" / "99-stowly-ap.conf").exists()
+    pi.write(pi.fake / "nm-wlan0", "unmanaged\n" if unmanaged else "disconnected\n")
+    # Die feste Adresse aus 0.7.x kommt womöglich vor dem Helfer; die Reihenfolge der beiden ist nicht festgelegt.
+    unit_07 = etc / "systemd" / "system" / "stowly-ap-address.service"
+    address = "stowly-ap-address.service" in enabled and unit_07.exists()
+    pi.write(pi.fake / "addr-wlan0", f"{OLD_AP}/24\n" if address else "")
+    mode = None
+    if "stowly-network.service" in enabled:
+        result = pi.network("boot")
+        assert result.returncode == 0, result.stdout + result.stderr
+        mode = pi.state().mode
+    new = pi.active("stowly-hostapd.service") and pi.active("stowly-dnsmasq.service")
+    # Danach starten hostapd und dnsmasq aus Debian, jeder nur mit seiner Datei aus 0.7.x.
+    old = "hostapd.service" in enabled and (etc / "hostapd" / "hostapd.conf").exists()
+    complete = address and "dnsmasq.service" in enabled and (etc / "dnsmasq.d" / "stowly-ap.conf").exists()
+    if new:
+        return ("beide" if old else "neu"), mode
+    if old:
+        return ("alt" if complete else "alt ohne DHCP oder Adresse"), mode
+    return "keins", mode
+
+
+def interrupted_anywhere(
+    pi: Pi, base: Path
+) -> tuple[subprocess.CompletedProcess, list[tuple[str, str, NetworkMode | None]]]:
+    """install.sh --offline läuft ganz durch. Für jeden Stand der Karte unterwegs folgt dann der nächste Start, als
+    endete der Lauf dort: je Stand der Aufruf, nach dem er entstand, das eigene WLAN und was der Helfer meldet."""
+    result = pi.run("--offline", "--without-brother")
+    starts = []
+    last = None
+    for snapshot in sorted((pi.fake / "snapshots").iterdir()):
+        now = card(snapshot)
+        if now == last:
+            continue
+        last = now
+        call = (snapshot / "call").read_text(encoding="utf-8").strip()
+        starts.append((call, *next_start(snapshot, base / snapshot.name)))
+    return result, starts
+
+
+def test_wherever_install_sh_ends_in_the_takeover_of_0_7_one_own_network_comes_up(tmp_path):
+    """Ein Pi aus 0.7.x im Keller, nur mit seinem eigenen WLAN, bekommt install.sh --offline. Endet der Lauf an
+    irgendeiner Stelle, kommt beim nächsten Start genau ein eigenes WLAN hoch: das alte samt DHCP und Adresse, bis die
+    Übernahme hostapd.service abschaltet, danach das neue. Was der Helfer meldet, stimmt dazu."""
+    pi = pi_to_interrupt(tmp_path / "pi", "0.7.x")
+    result, starts = interrupted_anywhere(pi, tmp_path / "start")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Übernommen: „Stowly-Keller“, Kanal 11, Land DE" in result.stdout
+    networks = [network for _, network, _ in starts]
+    first_new = networks.index("neu") if "neu" in networks else len(networks)
+    assert networks == ["alt"] * first_new + ["neu"] * (len(networks) - first_new), starts
+    assert 0 < first_new < len(networks), starts
+    assert starts[first_new][0] == "systemctl disable hostapd.service", starts
+    # Bis install.sh den Helfer einschaltet, startet allein das alte eigene WLAN; danach meldet er, was läuft.
+    assert starts[0][2] is None and starts[1][0] == "systemctl enable stowly-network.service", starts
+    assert all(mode is NetworkMode.OWN for _, _, mode in starts[1:]), starts
+
+
+@pytest.mark.parametrize(
+    ("before", "network", "mode"),
+    [("ohne", "keins", NetworkMode.HOME), ("0.7.x von Hand", "alt", NetworkMode.OWN)],
+    ids=["ohne-eigenes-wlan", "uebernahme-scheitert"],
+)
+def test_wherever_install_sh_ends_without_a_takeover_the_pi_starts_as_before(tmp_path, before, network, mode):
+    """Ohne eigenes WLAN bleibt der Pi beim nächsten Start im Heim-WLAN. Scheitert die Übernahme (hostapd.conf von
+    Hand ohne die Kennzeile von 0.7.x), kommt das alte eigene WLAN wie bisher, und der Helfer meldet es."""
+    pi = pi_to_interrupt(tmp_path / "pi", before)
+    result, starts = interrupted_anywhere(pi, tmp_path / "start")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert {found for _, found, _ in starts} == {network}, starts
+    assert starts[0][2] is None and {found for _, _, found in starts[1:]} == {mode}, starts

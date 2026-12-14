@@ -15,11 +15,18 @@ export interface ToastOptions {
   duration?: number;
   /** Eigene Kennung: Ein Toast mit derselben Kennung ersetzt den vorhandenen. */
   id?: string;
+  /**
+   * Seit 0.8.0: Die Meldung ging zu, ohne abzulaufen: mit ✕ geschlossen, von neueren verdrängt (es
+   * stehen höchstens drei da) oder mit allen anderen, weil die Sitzung endet (`dismissAll`). Nicht nach
+   * ihrer Aktion, nicht nach `dismiss` und nicht, wenn eine Meldung mit derselben Kennung sie ersetzt.
+   */
+  onDismiss?: () => void;
 }
 
 export interface ToastApi {
   /** Zeigt eine kurze Meldung am unteren Rand und liefert ihre Kennung. */
   show(options: ToastOptions): string;
+  /** Schließt die Meldung, ohne ihr `onDismiss` aufzurufen. */
   dismiss(id: string): void;
   /** Schließt alle Meldungen, z. B. wenn die Sitzung endet: „Rückgängig“ hätte dann kein Ziel mehr. */
   dismissAll(): void;
@@ -38,23 +45,55 @@ const MAX_VISIBLE = 3;
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  /**
+   * Seit 0.8.0 für `onDismiss`: die Kennungen der Meldungen in der Reihenfolge von `items` und das
+   * `onDismiss` jeder offenen. So weiß `show`, welche Meldung es verdrängt, ohne in den Zustand zu greifen.
+   */
+  const shown = useRef<string[]>([]);
+  const closers = useRef(new Map<string, () => void>());
   const counter = useRef(0);
 
-  const dismiss = useCallback((id: string) => {
+  /** Nimmt die Meldung weg und gibt ihr `onDismiss` zurück, ohne es aufzurufen. */
+  const remove = useCallback((id: string): (() => void) | undefined => {
     const timer = timers.current.get(id);
     if (timer !== undefined) {
       clearTimeout(timer);
       timers.current.delete(id);
     }
+    const onDismiss = closers.current.get(id);
+    closers.current.delete(id);
+    shown.current = shown.current.filter((other) => other !== id);
     setItems((current) => current.filter((item) => item.id !== id));
+    return onDismiss;
   }, []);
+
+  const dismiss = useCallback(
+    (id: string) => {
+      remove(id);
+    },
+    [remove],
+  );
+
+  /** ✕: Erst ist die Meldung weg, dann erfährt sie es; so darf `onDismiss` gleich eine neue zeigen. */
+  const close = useCallback(
+    (id: string) => {
+      remove(id)?.();
+    },
+    [remove],
+  );
 
   const dismissAll = useCallback(() => {
     for (const timer of timers.current.values()) {
       clearTimeout(timer);
     }
     timers.current.clear();
+    const closing = [...closers.current.values()];
+    closers.current.clear();
+    shown.current = [];
     setItems((current) => (current.length === 0 ? current : []));
+    for (const onDismiss of closing) {
+      onDismiss();
+    }
   }, []);
 
   const show = useCallback(
@@ -66,6 +105,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         clearTimeout(existing);
         timers.current.delete(id);
       }
+      // Ersetzt sie eine Meldung mit derselben Kennung, geht deren `onDismiss` still mit.
+      if (options.onDismiss) {
+        closers.current.set(id, options.onDismiss);
+      } else {
+        closers.current.delete(id);
+      }
+      const order = [...shown.current.filter((other) => other !== id), id];
+      shown.current = order.slice(-MAX_VISIBLE);
       setItems((current) => [...current.filter((item) => item.id !== id), { ...options, id }].slice(-MAX_VISIBLE));
       const duration = options.duration ?? DEFAULT_DURATION;
       if (duration > 0) {
@@ -74,9 +121,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           setTimeout(() => dismiss(id), duration),
         );
       }
+      // Was die neue Meldung verdrängt, ist zu wie nach ✕.
+      for (const pushed of order.slice(0, -MAX_VISIBLE)) {
+        remove(pushed)?.();
+      }
       return id;
     },
-    [dismiss],
+    [dismiss, remove],
   );
 
   useEffect(() => {
@@ -110,7 +161,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 {item.action.label}
               </button>
             ) : null}
-            <button type="button" className={styles.close} aria-label="Meldung schließen" onClick={() => dismiss(item.id)}>
+            <button type="button" className={styles.close} aria-label="Meldung schließen" onClick={() => close(item.id)}>
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                 <path d="M6 6l12 12M18 6L6 18" />
               </svg>

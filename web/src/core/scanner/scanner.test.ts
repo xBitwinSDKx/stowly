@@ -585,6 +585,17 @@ describe("Kamera ohne brauchbare Namen (Android)", () => {
     front: { facingMode: ["user"], focusMode: ["continuous"] },
   };
   const LABELS = { wide: "camera2 2, facing back", main: "camera2 0, facing back", front: "camera2 1, facing front" };
+  /**
+   * Firefox für Android (angenommene Namen, nicht am Gerät geprüft): Die Liste nennt keine Blickrichtung,
+   * und die beiden Rückkameras heißen gleich lang; die Namen verraten also keine Hauptkamera.
+   */
+  const FIREFOX: Record<string, CameraCapabilities> = {
+    back0: { facingMode: ["environment"] },
+    front1: { facingMode: ["user"] },
+    back2: { facingMode: ["environment"] },
+  };
+  const FIREFOX_LABELS = { back0: "Camera 0, Facing back, Orientation 90", front1: "Camera 1, Facing front, Orientation 270", back2: "Camera 2, Facing back, Orientation 90" };
+  const FIREFOX_FACING = { back0: "unknown", front1: "unknown", back2: "unknown" } as const;
 
   it("wählt nach Fähigkeiten, wenn die Kamera des Browsers nicht taugt, und merkt die Wahl", async () => {
     const env = setup({ devices: ANDROID, labels: LABELS });
@@ -612,11 +623,58 @@ describe("Kamera ohne brauchbare Namen (Android)", () => {
     expect(env.running.size).toBe(1);
   });
 
-  it("lässt einen Laptop mit nur einer Kamera bei ihr, auch wenn sie nach vorn blickt", async () => {
-    const env = setup({ cameraId: "cam", devices: { cam: { facingMode: ["user"] } }, labels: { cam: "Integrierte Kamera" } });
+  it("ersetzt eine gemerkte Frontkamera auch ohne Blickrichtung in der Liste (Firefox), an ihrer Spur oder an ihrem Namen", async () => {
+    // Einmal meldet ihre Spur „user“, einmal meldet keine Kamera etwas über sich: Dann verrät sie der Name.
+    for (const devices of [FIREFOX, { back0: {}, front1: {}, back2: {} }]) {
+      const env = setup({ cameraId: "front1", devices, labels: FIREFOX_LABELS, facing: FIREFOX_FACING });
+      await env.scanner.start();
+      // Erst die gemerkte, dann, nachdem sie geschlossen ist, die Wahl des Browsers.
+      expect(env.opened).toEqual(["front1", null]);
+      expect(env.scanner.state.get()).toMatchObject({ status: "running", cameraId: "back0" });
+      expect(env.chosen).toEqual(["back0"]);
+      expect(env.scanner.diagnostics().camera_choice).toBe("browser");
+      expect(env.running.size).toBe(1);
+      expect(env.state.peak).toBe(1);
+      env.scanner.dispose();
+    }
+
+    // Eine gemerkte Rückkamera bleibt: „Facing back“ klingt nicht nach vorn.
+    const back = setup({ cameraId: "back2", devices: FIREFOX, labels: FIREFOX_LABELS, facing: FIREFOX_FACING });
+    await back.scanner.start();
+    expect(back.opened).toEqual(["back2"]);
+    expect(back.chosen).toEqual([]);
+    expect(back.scanner.diagnostics().camera_choice).toBe("remembered");
+  });
+
+  it("ersetzt sie ebenso am iPhone vor iOS 17, wenn die kürzesten Namen gleich lang sind", async () => {
+    // Angenommene Namen: Haupt- und Frontkamera heißen gleich lang, und keiner klingt nach vorn. Erst die Spur verrät sie.
+    const devices = { dual: { facingMode: ["environment"] }, main: { facingMode: ["environment"] }, front: { facingMode: ["user"] } };
+    const labels = { dual: "背面デュアルカメラ", main: "背面カメラ", front: "前面カメラ" };
+    const env = setup({ appleMobile: true, cameraId: "front", devices, labels, facing: { dual: "unknown", main: "unknown", front: "unknown" } });
     await env.scanner.start();
-    expect(env.opened).toEqual(["cam"]);
-    expect(env.scanner.state.get()).toMatchObject({ status: "running", cameraId: "cam" });
+    // Es gilt die Wahl des Browsers (in der Nachbildung die zuerst genannte Kamera), wie ohne gemerkte.
+    expect(env.opened).toEqual(["front", null]);
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", cameraId: "dual" });
+    expect(env.chosen).toEqual(["dual"]);
+    expect(env.running.size).toBe(1);
+    expect(env.state.peak).toBe(1);
+  });
+
+  it("lässt einen Laptop mit nur einer Kamera bei ihr, auch wenn sie nach vorn blickt", async () => {
+    // Nach vorn blickt sie laut Liste, nur laut ihrer Spur oder nur laut Namen.
+    const laptops: [CameraInfo["facing"], CameraCapabilities, string][] = [
+      ["front", { facingMode: ["user"] }, "Integrierte Kamera"],
+      ["unknown", { facingMode: ["user"] }, "Integrierte Kamera"],
+      ["unknown", {}, "FaceTime HD Camera"],
+    ];
+    for (const [facing, capabilities, label] of laptops) {
+      const env = setup({ cameraId: "cam", devices: { cam: capabilities }, labels: { cam: label }, facing: { cam: facing } });
+      await env.scanner.start();
+      expect(env.opened).toEqual(["cam"]);
+      expect(env.scanner.state.get()).toMatchObject({ status: "running", cameraId: "cam" });
+      expect(env.chosen).toEqual([]);
+      env.scanner.dispose();
+    }
   });
 });
 

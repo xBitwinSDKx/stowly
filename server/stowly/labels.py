@@ -54,8 +54,9 @@ nichts. ``build_template`` mit der Vorgabe ergibt eine Vorlage, die genauso auss
 Angaben seit 0.8.0 entsteht jede Vorlage Byte für Byte wie mit 0.7.1 (``test_label_golden.py``).
 
 Geprüft wird jede Vorlage, bevor sie gilt (``check``): gerendert mit Grenzdaten, also langem Namen und
-allen Feldern voll. Eine Packungs-ID oder ein Datum, das nur gekürzt passt, ist ein Fehler; verkleinerte
-oder gekürzte Namen sind Hinweise für die Vorschau (``preview``).
+allen Feldern voll, seit 0.8.0 die Packungs-ID auch mit der breitesten, die es in ihrer kleinsten Schrift
+gibt. Eine Packungs-ID oder ein Datum, das nur gekürzt passt, ist ein Fehler; verkleinerte oder gekürzte
+Namen sind Hinweise für die Vorschau (``preview``).
 
 Sätze: Passt eine Gestaltung nicht, sagt der Satz, was hilft, und nennt seit 0.8.0 nur, was an dieser
 Stelle wirklich hilft. Ein Feld weglassen und kleiner wählen nennt er immer, ein größeres Papier zuletzt;
@@ -302,8 +303,12 @@ def _long(text: str, limit: int) -> str:
     return repeated[:limit].rstrip()
 
 
-# Grenzdaten der Prüfung: alles so lang, wie die App es zulässt (LIMITS), Daten in langer Form. Die
-# Packungs-ID steht in Festbreitenschrift und Ziffern sind gleich breit: Was hier passt, passt immer.
+# Grenzdaten der Prüfung: alles so lang, wie die App es zulässt (LIMITS), Daten in langer Form. Ziffern sind
+# gleich breit, und diese Daten sind in jeder Schrift ab 2 mm mindestens so breit wie jedes echte Datum. Bei der
+# Packungs-ID genügt das nicht: Ihre Zeichen sind gleich breit, aber K, R und Y ragen in DejaVuSansMono-Bold bei
+# manchen Größen um einen Punkt über ihre Zelle. Nur das letzte Zeichen zählt, keines ragt nach links. Deshalb
+# prüft ``check`` die ID seit 0.8.0 auch mit der breitesten Endung (``_widest_id``); in den Untergrenzen der
+# Stufen ist das „A2B3C" selbst (test_labels_layout.py).
 LIMIT_DATA: dict[LabelKind, dict[str, str]] = {
     LabelKind.PACKAGE: {
         **SAMPLE_DATA[LabelKind.PACKAGE],
@@ -685,6 +690,19 @@ def _extent_px(font: str, size_px: int, text: str) -> int:
     """So viele Pixel braucht ``text`` in einer Zeile, wie beim Rendern."""
     with _MEASURE_LOCK:
         return _MEASURE_FONTS.face(font, size_px).extent(text)
+
+
+@functools.lru_cache(maxsize=128)
+def _widest_id(font: str, size_px: int) -> str | None:
+    """Seit 0.8.0: die breiteste Packungs-ID in ``size_px`` Punkten, gemessen wie beim Rendern, also mit der
+    Tinte; ``None``, wenn keine breiter ist als die der Grenzdaten. Nur die Endung zählt (``LIMIT_DATA``)."""
+    limit = LIMIT_DATA[LabelKind.PACKAGE]["id"]
+    with _MEASURE_LOCK:
+        face = _MEASURE_FONTS.face(font, size_px)
+        least = face.extent(limit)
+        widths = {limit[:-1] + char: face.extent(limit[:-1] + char) for char in ids.PACKAGE_ID_ALPHABET}
+    widest = max(widths, key=widths.__getitem__)
+    return widest if widths[widest] > least else None
 
 
 def _box_px(area: Area, x: float, w: float) -> int:
@@ -1130,10 +1148,9 @@ def _works(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> boo
     """Ergibt die Gestaltung eine Vorlage, die ``check`` besteht? Ohne Sätze, für die Sätze."""
     try:
         template = _generate(kind, spec, layout)
-        _image, report = _render(template, LIMIT_DATA[kind])
+        return _cut_fixed(kind, template, area_of(spec, layout.length_mm, layout.turned)) is None
     except (_Misfit, LabelDesignError):
         return False
-    return _truncated_fixed(template, report) is None
 
 
 def _elsewhere(kind: LabelKind, spec: catalog.PaperSpec, layout: LabelLayout) -> list[str]:
@@ -1375,6 +1392,39 @@ def _truncated_fixed(template: dict[str, Any], report: list[Any]) -> LabelFieldN
     return None
 
 
+def _cut_at_widest(template: dict[str, Any], scale: float) -> bool:
+    """Seit 0.8.0: Wird die Packungs-ID gekürzt, wenn sie die breiteste ist, die es in ihrer kleinsten Schrift gibt?
+    Gerendert wird nur, wenn diese breiter ist als die der Grenzdaten (``_widest_id``), und nur das Element der ID:
+    Der Renderer setzt jedes Element für sich, und die übrigen sind mit den Grenzdaten schon geprüft."""
+    for element in template["elements"]:
+        if element.get("type") != "text" or field_of(element) != LabelFieldName.ID:
+            continue
+        size = element["size"]
+        # Wie der Renderer: Zuletzt versucht er ``min_size`` in ganzen Punkten; passt die ID dort nicht, kürzt er.
+        low = min(size, element.get("min_size", size))
+        widest = _widest_id(element.get("font", "regular"), max(1, round(low * scale)))
+        if widest is None:
+            continue
+        probe = {**template, "elements": [element]}
+        data = {**LIMIT_DATA[LabelKind.PACKAGE], "id": widest, "qr": ids.package_qr(widest)}
+        _image, report = _render(probe, data)
+        if _truncated_fixed(probe, report) is not None:
+            return True
+    return False
+
+
+def _cut_fixed(
+    kind: LabelKind, template: dict[str, Any], area: Area, qr_loc: tuple[str, ...] = ("qr", "size")
+) -> LabelFieldName | None:
+    """Das erste Feld, das nie gekürzt werden darf und mit den Grenzdaten doch gekürzt wird; seit 0.8.0 auch die
+    Packungs-ID, die erst mit der breitesten ID gekürzt wird (``_cut_at_widest``)."""
+    _image, report = _render(template, LIMIT_DATA[kind], qr_loc)
+    field = _truncated_fixed(template, report)
+    if field is None and kind == LabelKind.PACKAGE and _cut_at_widest(template, area.scale):
+        return LabelFieldName.ID
+    return field
+
+
 def _shares_row(kind: LabelKind, layout: LabelLayout, area: Area) -> bool:
     """Teilen sich Packungs-ID und Einlagerdatum eine Zeile?"""
     above, below = _rows(kind, layout, area)
@@ -1390,20 +1440,21 @@ def _qr_loc(layout: LabelLayout) -> tuple[str, ...]:
 
 
 def check(kind: LabelKind | str, paper: str, layout: LabelLayout) -> dict[str, Any]:
-    """Die Vorlage einer Etikettenart, geprüft: erzeugt (``template_for``) und mit Grenzdaten gerendert.
+    """Die Vorlage einer Etikettenart, geprüft: erzeugt (``template_for``) und mit Grenzdaten gerendert, seit
+    0.8.0 die Packungs-ID auch mit der breitesten, die es in ihrer kleinsten Schrift gibt (``_cut_fixed``).
 
     ``LabelDesignError`` mit Satz, wenn die Gestaltung nicht passt, der Renderer scheitert (etwa ein
     QR-Code unter 6 Pixeln je Modul) oder eine Packungs-ID oder ein Datum nur gekürzt passt.
     """
     kind = LabelKind(kind)
     template = template_for(kind, paper, layout)
-    _image, report = _render(template, LIMIT_DATA[kind], _qr_loc(layout))
-    field = _truncated_fixed(template, report)
-    if field is None:
-        return template
-    # Die mitgelieferten Vorlagen bestehen die Prüfung: Hier ist es eine erzeugte, Papier und Felder passen.
+    # Papier und Länge passen: Das hat ``template_for`` geprüft, oder es ist die Vorgabe.
     spec = paper_of(paper)
     area = area_of(spec, layout.length_mm, layout.turned)
+    field = _cut_fixed(kind, template, area, _qr_loc(layout))
+    if field is None:
+        return template
+    # Die mitgelieferten Vorlagen bestehen die Prüfung: Hier ist es eine erzeugte, und die Felder passen.
     together = field in (LabelFieldName.ID, LabelFieldName.STORED) and _shares_row(kind, layout, area)
     index = _index_of(layout, field)
     raise LabelDesignError(

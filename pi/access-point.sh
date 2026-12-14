@@ -151,9 +151,12 @@ has_07() { [ -f "$OLD_DNSMASQ_CONF" ] || [ -f "$OLD_ADDRESS_UNIT" ]; }
 
 # Was bis 0.7.x beim Start das eigene WLAN einschaltete, ist fort. Laufendes bleibt bis zum Neustart oder zum
 # nächsten Wechsel (network.sh hält es auch an). hostapd und dnsmasq aus Debian starten nie von selbst.
+# hostapd zuerst, für --migrate: Solange es eingeschaltet ist, kommt beim Start das alte eigene WLAN samt DHCP
+# und Adresse (network.sh boot überlässt ihm wlan0), danach das neue, eingerichtet und gespeichert. Endet der
+# Lauf hier mittendrin (Strg+C, SSH weg, Strom weg), startet so beim nächsten Start genau eins von beiden.
 remove_07() {
   local unit
-  for unit in stowly-ap-address.service hostapd.service dnsmasq.service; do
+  for unit in hostapd.service dnsmasq.service stowly-ap-address.service; do
     systemctl disable "$unit" >/dev/null 2>&1 || true
   done
   rm -f "$OLD_NM_CONF" "$OLD_ADDRESS_UNIT" "$OLD_SYSCTL_CONF"

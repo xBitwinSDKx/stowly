@@ -790,3 +790,116 @@ describe("Toast: alle schließen", () => {
     vi.useRealTimers();
   });
 });
+
+describe("Toast: Schließen melden (onDismiss, seit 0.8.0)", () => {
+  /** Je Knopf eine Meldung mit eigener Kennung; `closed` sammelt, welche ihr `onDismiss` bekamen. */
+  function Example({ closed, again = false }: { closed: string[]; again?: boolean }) {
+    const toast = useToast();
+    const show = (id: string, duration = 0) =>
+      toast.show({
+        id,
+        message: `Meldung ${id}`,
+        duration,
+        action: { label: `Aktion ${id}`, onAction: () => undefined },
+        onDismiss: () => {
+          closed.push(id);
+          if (again) {
+            toast.show({ id, message: `Meldung ${id} neu`, duration: 0 });
+          }
+        },
+      });
+    return (
+      <>
+        {["A", "B", "C", "D"].map((id) => (
+          <Button key={id} onClick={() => show(id)}>
+            {`Zeige ${id}`}
+          </Button>
+        ))}
+        <Button onClick={() => show("A", 1000)}>Zeige A kurz</Button>
+        <Button onClick={() => toast.dismiss("A")}>Schließe A</Button>
+        <Button onClick={() => toast.dismissAll()}>Sitzung endet</Button>
+      </>
+    );
+  }
+
+  function closeButton(id: string): HTMLElement {
+    const message = screen.getByText(`Meldung ${id}`).parentElement;
+    if (!message) {
+      throw new Error(`Meldung ${id} fehlt`);
+    }
+    return within(message).getByRole("button", { name: "Meldung schließen" });
+  }
+
+  it("sagt es der Meldung bei ✕, aber nicht, wenn sie abläuft, ihre Aktion gewählt ist, dismiss sie schließt oder eine neue sie ersetzt", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const closed: string[] = [];
+      render(
+        <ToastProvider>
+          <Example closed={closed} />
+        </ToastProvider>,
+      );
+
+      await user.click(screen.getByRole("button", { name: "Zeige A kurz" }));
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(screen.queryByText("Meldung A")).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Zeige A" }));
+      await user.click(screen.getByRole("button", { name: "Aktion A" }));
+      await user.click(screen.getByRole("button", { name: "Zeige A" }));
+      await user.click(screen.getByRole("button", { name: "Schließe A" }));
+      await user.click(screen.getByRole("button", { name: "Zeige A" }));
+      await user.click(screen.getByRole("button", { name: "Zeige A" }));
+      expect(screen.getAllByText("Meldung A")).toHaveLength(1);
+      expect(closed).toEqual([]);
+
+      await user.click(closeButton("A"));
+      expect(screen.queryByText("Meldung A")).not.toBeInTheDocument();
+      expect(closed).toEqual(["A"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("sagt es jeder Meldung, die eine neuere verdrängt, und jeder offenen, wenn alle schließen", async () => {
+    const closed: string[] = [];
+    render(
+      <ToastProvider>
+        <Example closed={closed} />
+      </ToastProvider>,
+    );
+    for (const id of ["A", "B", "C", "D"]) {
+      await userEvent.click(screen.getByRole("button", { name: `Zeige ${id}` }));
+    }
+    // Es stehen höchstens drei da: D verdrängt A.
+    expect(screen.queryByText("Meldung A")).not.toBeInTheDocument();
+    expect(closed).toEqual(["A"]);
+
+    // Ersetzt eine Meldung sich selbst, rückt sie nach hinten und verdrängt niemanden.
+    await userEvent.click(screen.getByRole("button", { name: "Zeige B" }));
+    expect(closed).toEqual(["A"]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Sitzung endet" }));
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+    expect([...closed].sort()).toEqual(["A", "B", "C", "D"]);
+
+    // Was schon zu ist, erfährt es kein zweites Mal.
+    await userEvent.click(screen.getByRole("button", { name: "Sitzung endet" }));
+    expect(closed).toHaveLength(4);
+  });
+
+  it("lässt onDismiss gleich eine neue Meldung zeigen", async () => {
+    const closed: string[] = [];
+    render(
+      <ToastProvider>
+        <Example closed={closed} again />
+      </ToastProvider>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Zeige A" }));
+    await userEvent.click(closeButton("A"));
+    expect(closed).toEqual(["A"]);
+    expect(screen.getByText("Meldung A neu")).toBeInTheDocument();
+  });
+});

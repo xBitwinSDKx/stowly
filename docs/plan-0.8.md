@@ -496,3 +496,12 @@ Vier Prüfer und ihre Gegenprüfer haben den Vertrag vor Runde 1 gelesen. Daraus
   - `soon` zählt nur die Warnstufe „bald“; neu ist `ok`.
   - Eine Zone per Name gilt ohne Unterschied zwischen Groß und Klein, für alle lebenden Zonen dieses Namens.
 - **Weitergereichte Felder:** `HostHealth` und `DriverStatus` bekommen auch freiwillig keine neuen Felder, denn die App reicht sie an `printer.report` weiter. Der Vergleichstest prüft das jetzt.
+
+## Nachträge aus Runde 3
+
+Prüfrunden mit Gegenprüfern über den fertigen Stand. Was dabei vom Plan abweicht oder ihn ergänzt:
+
+- **Löschen in Folge (Teil 7):** Drei schnelle Tipps verdrängten das erste „Rückgängig“, denn es stehen höchstens drei Meldungen. Entnahmen kurz hintereinander sammelt deshalb eine Meldung („3 Packungen gelöscht“), die ab der letzten 8 Sekunden steht; ihr „Rückgängig“ holt alle zurück. Das Angebot „Auf die Einkaufsliste“ nennt alle Produkte, die in seiner Zeit leer wurden. Schließen mit ✕ und Verdrängen beenden Meldung und Folge (`onDismiss` in `ui/base/Toast.tsx`).
+- **Abmelden dieses Geräts (Teil 6):** Die Rückfrage nennt die Zugänge für andere Programme, die das Gerät angelegt hat. Sie gelten weiter; löschen lassen sie sich wie bisher unter „Zugänge für andere Programme“.
+- **Packungs-ID beim Speichern (Teil 3):** Der Server misst die ID auch mit der breitesten Endung in ihrer kleinsten Schrift. K, R und Y ragen in DejaVuSansMono-Bold bei manchen Größen einen Punkt über ihre Zelle.
+- **Übernahme des eigenen WLANs aus 0.7.x (Teil 4):** `install.sh` schaltet den Helfer vor der Übernahme ein. Endet der Lauf mittendrin, kommt beim nächsten Start das alte oder schon das neue eigene WLAN, nie keins.
