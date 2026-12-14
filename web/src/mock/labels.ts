@@ -21,6 +21,7 @@ import {
   LABEL_QR_MODULE_PX_MIN,
   LABEL_QR_MODULES,
   LABEL_QR_QUIET_MODULES,
+  LABEL_QR_STAGE_MM,
   LIMITS,
   type LabelDesign,
   type LabelField,
@@ -247,11 +248,11 @@ const QR_TOO_LARGE_PAPER = "Der QR-Code ist für dieses Etikett zu groß: kleine
 const NO_ROOM = "Neben dem QR-Code bleibt zu wenig Platz für die Felder";
 const NOT_CONTRACT = "Die Anfrage entspricht nicht dem Vertrag.";
 
-/** Kante des QR-Codes in mm je Größe, wie `QR_SIZES` beim Server (Packung Version 1, Zone Version 3). */
-const QR_MM: Record<LabelKind, Record<LabelSize, number>> = {
-  package: { s: 14, m: 24, l: 28 },
-  zone: { s: 18.5, m: 23, l: 27 },
-};
+/**
+ * Das Feld des QR-Codes samt Ruhezone in mm je Stufe, wie `QR_SIZES` beim Server (Packung Version 1, Zone
+ * Version 3). Aus dem Vertrag (`LABEL_QR_STAGE_MM`): Mit denselben Zahlen entscheidet die Seite, ob die Stufe passt.
+ */
+const QR_MM: Record<LabelKind, Record<LabelSize, number>> = LABEL_QR_STAGE_MM;
 
 /** Die Zeichenfläche in Leserichtung: Punkte und mm (auf 0,1 mm gerundet), wie `area_of` beim Server. */
 interface Area {

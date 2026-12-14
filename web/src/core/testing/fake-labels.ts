@@ -29,6 +29,7 @@ import {
   LABEL_QR_MODULE_PX_MIN,
   LABEL_QR_MODULES,
   LABEL_QR_QUIET_MODULES,
+  LABEL_QR_STAGE_MM,
   LIMITS,
   type LabelDesign,
   type LabelField,
@@ -306,11 +307,8 @@ const NO_QR_FITS = "Auf dieses Papier passt kein QR-Code, der sich sicher scanne
 /** Anfang des Satzes, wenn neben dem QR-Code keine Spalte bleibt; was hilft, rechnet `noRoomMessage` aus. */
 const NO_ROOM = "Neben dem QR-Code bleibt zu wenig Platz für die Felder";
 
-/** Kante des QR-Codes in mm je Größe, wie `QR_SIZES` beim Server. */
-const QR_MM: Record<LabelKind, Record<LabelSize, number>> = {
-  package: { s: 14, m: 24, l: 28 },
-  zone: { s: 18.5, m: 23, l: 27 },
-};
+/** Das Feld des QR-Codes samt Ruhezone in mm je Stufe, wie `QR_SIZES` beim Server (Vertrag: `LABEL_QR_STAGE_MM`). */
+const QR_MM: Record<LabelKind, Record<LabelSize, number>> = LABEL_QR_STAGE_MM;
 
 /** Die Schrift eines Felds in mm: die eigene oder die ihrer Stufe. */
 function fontOf(kind: LabelKind, entry: LabelField): number {

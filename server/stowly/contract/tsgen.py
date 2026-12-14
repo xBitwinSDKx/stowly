@@ -28,6 +28,7 @@ from stowly.contract.api import (
     LABEL_QR_MODULE_PX_MIN,
     LABEL_QR_MODULES,
     LABEL_QR_QUIET_MODULES,
+    LABEL_QR_STAGE_MM,
     LABEL_QR_STAGE_MODULE_PX,
     PUSH_PATHS,
     PUSH_TEST_INTERVAL_S,
@@ -323,6 +324,12 @@ def _constants() -> list[str]:
             "LABEL_QR_STAGE_MODULE_PX",
             LABEL_QR_STAGE_MODULE_PX,
             "Etiketten: Punkte je Modul des QR-Codes je Art und Stufe (LabelSize) bei 300 dpi.",
+        ),
+        (
+            "LABEL_QR_STAGE_MM",
+            LABEL_QR_STAGE_MM,
+            "Etiketten: Feld des QR-Codes samt Ruhezone in mm je Art und Stufe (LabelSize), wie der Server es "
+            "ohne module_px druckt.",
         ),
     ]
     lines: list[str] = []

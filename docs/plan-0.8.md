@@ -475,7 +475,7 @@ Die Arbeit läuft wie bisher als Workflows mit dem Modell der Sitzung. Die Worke
 
 Vier Prüfer und ihre Gegenprüfer haben den Vertrag vor Runde 1 gelesen. Daraus folgt:
 
-- **Rückweg auf 0.7.x und Etiketten:** Ein Server vor 0.8.0 lehnt eine Gestaltung mit den neuen Angaben ab, auch mit ihrem Vorgabewert. Die App sendet `turned`, `qr.module_px`, `qr.split` und `fields[].size_mm` deshalb nur, wenn sie abweichen. Nach einem Rückweg scheitern so nur Gestaltungen, die das Neue nutzen.
+- **Rückweg auf 0.7.x und Etiketten:** Ein Server vor 0.8.0 lehnt eine Gestaltung mit den neuen Angaben ab, auch mit ihrem Vorgabewert. Die App sendet `turned`, `qr.module_px`, `qr.split` und `fields[].size_mm` deshalb nur, wenn sie abweichen; `qr.module_px` auf den Punkten einer Stufe nur dort, wo das Feld der Stufe nicht passt, also wo auch 0.7.x die Stufe ablehnt. Nach einem Rückweg scheitern so nur Gestaltungen, die das Neue nutzen.
 - **Drehen:** `turned` heißt „um 90° gegenüber der Lage, die das Papier vorgibt“, meist ein Hochformat. Die Vorlage hat dann immer Format 3. Der Druckdienst kann Format 3 seit Runde 0 (`template_schemas` `[1, 2, 3]`).
 - **QR in Punkten:** Mit `module_px` gelten 3 Module Ruhezone (`LABEL_QR_QUIET_MODULES`), wie bei der kleinsten Stufe. So passen auf 62 mm 6 bis 12 Punkte (10,7 bis 21,3 mm) und auf der 29-mm-Rolle bei 50 mm Länge sechs Größen statt fünf.
 - **Stufen für die Regler:** Der Vertrag nennt die Schrift der Stufen in mm und die Punkte je Modul der QR-Stufen (`LABEL_FONT_MM_STAGES`, `LABEL_QR_STAGE_MODULE_PX`). Der Goldentest hält sie gleich mit dem Generator.

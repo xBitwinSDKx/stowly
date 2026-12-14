@@ -3289,7 +3289,7 @@
             "description": "Letzte angemeldete Anfrage über den HTTPS-Listener."
           },
           "via_https": {
-            "description": "Diese Anfrage kam über den HTTPS-Listener von Stowly.",
+            "description": "Diese Anfrage kam direkt über den HTTPS-Listener von Stowly. Seit 0.8.0 false, wenn sie Kopfzeilen eines Reverse Proxy trägt (Forwarded, X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host, X-Real-IP): Dann sieht das Gerät das Zertifikat des Proxy, nicht das von Stowly.",
             "type": "boolean"
           }
         },
@@ -3712,7 +3712,7 @@
                 "type": "null"
               }
             ],
-            "description": "Seit 0.8.0: Punkte je Modul bei 300 dpi; gilt statt size. Die Kante ohne Ruhezone ist Module × module_px (LABEL_QR_MODULES), dazu je Seite LABEL_QR_QUIET_MODULES Module Ruhezone. Passt das nicht aufs Etikett, lehnt der Server die Gestaltung ab (loc qr.module_px). null = size gilt; LABEL_QR_STAGE_MODULE_PX nennt die Punkte der Stufen."
+            "description": "Seit 0.8.0: Punkte je Modul bei 300 dpi; gilt statt size. Die Kante ohne Ruhezone ist Module × module_px (LABEL_QR_MODULES), dazu je Seite LABEL_QR_QUIET_MODULES Module Ruhezone. Passt das nicht aufs Etikett, lehnt der Server die Gestaltung ab (loc qr.module_px). null = size gilt; LABEL_QR_STAGE_MODULE_PX nennt die Punkte der Stufen, LABEL_QR_STAGE_MM ihr Feld."
           },
           "side": {
             "$ref": "#/components/schemas/LabelQrSide"

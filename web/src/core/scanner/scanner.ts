@@ -212,13 +212,18 @@ export interface ScannerOptions {
   deps?: Partial<ScannerDeps>;
 }
 
+/** Meldet die Spur der geöffneten Kamera, dass sie nach vorn blickt? Das weiß sie auch, wenn die Liste es nicht sagt. */
+function facesUser(camera: OpenCamera): boolean {
+  return camera.capabilities.facingMode?.includes("user") === true;
+}
+
 /**
  * Blickt die geöffnete Kamera nach vorn, und gibt es eine nach hinten? Nur dann taugt sie nicht als
  * gemerkte Kamera: Ein Laptop mit nur einer Kamera bleibt bei ihr.
  */
 function facesFront(camera: OpenCamera, cameras: readonly CameraInfo[]): boolean {
   const listed = cameras.find((candidate) => candidate.deviceId === camera.deviceId);
-  const front = listed?.facing === "front" || camera.capabilities.facingMode?.includes("user") === true;
+  const front = listed?.facing === "front" || facesUser(camera);
   return front && cameras.some((candidate) => candidate.facing === "back");
 }
 
@@ -669,7 +674,10 @@ export class Scanner {
    *    ohne weiteres Öffnen, das am iPhone nach der Kamera fragen kann.
    * 3. Sonst (oder ohne gemerkte) die Liste der Kameras: Verrät ein Name die Hauptkamera
    *    (`findMainCamera`), wird sie geöffnet und gemerkt. So ersetzt der erste Start eine früher
-   *    gemerkte Mehrfach- oder Ultraweitwinkel-Kamera.
+   *    gemerkte Mehrfach- oder Ultraweitwinkel-Kamera. Ist die Kamera nur am kürzesten Namen
+   *    erkannt und blickt sie nach dem Öffnen doch nach vorn (die Liste kannte ihre Blickrichtung
+   *    nicht, ihr Name klingt nicht danach), gilt sie nicht, sobald es weitere Kameras gibt, auch
+   *    als gemerkte: weiter wie ohne gemerkte Kamera in 4.
    * 4. Verraten die Namen nichts (Android), bleibt die gemerkte Kamera, außer sie blickt nach vorn
    *    (bis 0.7 merkte „Kamera wechseln" auch die Frontkamera). Ohne sie wählt der Browser, und ist
    *    seine Kamera erkennbar ungeeignet, wird nach Fähigkeiten gesucht.
@@ -702,6 +710,16 @@ export class Scanner {
     const cameras = await list();
     const main = findMainCamera(cameras);
     const remembered = camera.deviceId !== null && camera.deviceId === this.cameraId;
+    // Die Wahl des Browsers; ist seine Kamera erkennbar ungeeignet, wird nach Fähigkeiten gesucht.
+    const browserChoice = async (opened: OpenCamera): Promise<OpenCamera> => {
+      if (stillWanted() && shouldLookForBetterCamera(opened.capabilities)) {
+        const best = await findBest(opened, stillWanted, open, () => Promise.resolve(cameras));
+        this.choice = "capabilities";
+        return best;
+      }
+      this.choice = "browser";
+      return opened;
+    };
     if (main !== null) {
       this.choice = main.rule === "name" ? "main_name" : "shortest_name";
       if (main.camera.deviceId !== camera.deviceId && stillWanted()) {
@@ -713,6 +731,12 @@ export class Scanner {
         }
         camera = opened ?? (await open(null));
       }
+      // Ohne Blickrichtung in der Liste kann der kürzeste Name der Frontkamera gehören, wenn ihn
+      // `FRONT_NAME` nicht kennt. Die Spur verrät es: Dann gilt sie nicht und wird nicht gemerkt.
+      if (main.rule === "shortest" && camera.deviceId === main.camera.deviceId && cameras.length > 1 && facesUser(camera) && stillWanted()) {
+        stopStream(camera.stream);
+        camera = await browserChoice(await open(null));
+      }
     } else if (remembered && !facesFront(camera, cameras)) {
       this.choice = "remembered";
     } else {
@@ -720,12 +744,7 @@ export class Scanner {
         stopStream(camera.stream);
         camera = await open(null);
       }
-      if (stillWanted() && shouldLookForBetterCamera(camera.capabilities)) {
-        camera = await findBest(camera, stillWanted, open, () => Promise.resolve(cameras));
-        this.choice = "capabilities";
-      } else {
-        this.choice = "browser";
-      }
+      camera = await browserChoice(camera);
     }
     this.remember(camera, stillWanted);
     return camera;

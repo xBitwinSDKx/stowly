@@ -45,6 +45,7 @@ import {
   modulePx,
   moveLine,
   qrEdgeMm,
+  refitQr,
   rollFits,
   sameDesign,
   setFieldFontMm,
@@ -276,6 +277,11 @@ export function LabelsPage() {
     setSaveError(null);
   }
 
+  /** Länge, Drehung und Lage ändern, wo der QR-Code Platz hat: Sein Regler bleibt, wo er steht (model.ts, `refitQr`). */
+  function reshape(next: LabelLayout) {
+    change(refitQr(next, kind, paper));
+  }
+
   async function save() {
     if (!draft) {
       return;
@@ -496,12 +502,12 @@ export function LabelsPage() {
                 min={LENGTH_MIN_MM}
                 max={LENGTH_MAX_MM}
                 hint={`Auf der Endlosrolle ${String(LENGTH_MIN_MM)} bis ${String(LENGTH_MAX_MM)} mm.`}
-                onChange={(length) => change({ ...layout, length_mm: length })}
+                onChange={(length) => reshape({ ...layout, length_mm: length })}
               />
             ) : null}
             <List>
               <ListRow label="Um 90° drehen" hint={paper ? turnedText(paper, layout) : undefined}>
-                <Switch label="Um 90° drehen" hideLabel checked={layout.turned === true} onChange={(on) => change(setTurned(layout, on))} />
+                <Switch label="Um 90° drehen" hideLabel checked={layout.turned === true} onChange={(on) => reshape(setTurned(layout, on))} />
               </ListRow>
               <ListRow label="QR-Code" hint={`Kleiner als ${smallestQr} geht nicht: Aus der Nähe, die ein kleinerer Code bräuchte, stellt die Hauptkamera nicht scharf.`} stacked>
                 <div className={styles.qr}>
@@ -509,7 +515,7 @@ export function LabelsPage() {
                     <span className={styles.controlLabel} aria-hidden="true">
                       Lage
                     </span>
-                    <SegmentedControl label="Lage des QR-Codes" options={SIDE_OPTIONS} value={layout.qr.side} onChange={(side) => change(setQrSide(layout, side))} />
+                    <SegmentedControl label="Lage des QR-Codes" options={SIDE_OPTIONS} value={layout.qr.side} onChange={(side) => reshape(setQrSide(layout, side))} />
                   </div>
                   <Slider
                     label="Größe"
@@ -519,7 +525,7 @@ export function LabelsPage() {
                     max={Math.max(qrPx, maxModulePx(kind, paper, layout))}
                     step={1}
                     format={(px) => formatMm(qrEdgeMm(kind, px))}
-                    onChange={(px) => change(setQrModulePx(layout, kind, px))}
+                    onChange={(px) => change(setQrModulePx(layout, kind, px, paper))}
                   />
                 </div>
               </ListRow>

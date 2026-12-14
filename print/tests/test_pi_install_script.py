@@ -399,6 +399,8 @@ def test_cert_and_key_go_to_eigen_and_a_new_configuration_points_there(pi, tmp_p
     result = pi.run("--origin", "https://stowly.home", "--without-brother", *own)
     assert result.returncode == 0, result.stdout + result.stderr
     assert_own_files(pi, certificate, key)
+    # Geprüft wird auf Kopien in TMPDIR (cert --own, beide Male); keine bleibt liegen, auch nicht die des Schlüssels.
+    assert list(pi.tmp.iterdir()) == []
     https = load_config(pi.config).https
     assert https == Listener("0.0.0.0", 8443, pi.own / "pi.crt", pi.own / "pi.key")
     # Gleich so angelegt: keine .bak, und in tls/ liegt nichts.

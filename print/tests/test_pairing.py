@@ -16,6 +16,7 @@ import http.server
 import ipaddress
 import json
 import os
+import re
 import signal
 import socket
 import ssl
@@ -23,7 +24,8 @@ import subprocess
 import sys
 import threading
 import tomllib
-from collections.abc import Iterator
+import venv
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -55,6 +57,9 @@ SERVER = "http://192.168.1.10:8010"
 CODE = "ABCD-EFGH"
 # Der echte Prüfdienst; in den Tests von ``pair`` ersetzt ihn ``responder_calls`` (kein Port 8080).
 REAL_RESPONDER = pairing.proof_responder
+# print/ im Checkout, wie pi/install.sh es vor der Installation in PYTHONPATH setzt; daneben pi/.
+PRINT_DIR = Path(pairing.__file__).resolve().parents[1]
+PI_DIR = PRINT_DIR.parent / "pi"
 
 
 def sha256_of(path: Path) -> str:
@@ -2631,20 +2636,94 @@ def test_announce_stops_for_a_foreign_certificate_or_goes_on_with_a_note_after_a
 
 def test_only_an_installed_program_that_answers_cert_help_knows_cert(monkeypatch, tmp_path):
     calls: list[list[str]] = []
+    environments: list[Any] = []
 
-    def run(arguments: list[str], **_options: Any) -> subprocess.CompletedProcess:
+    def run(arguments: list[str], **options: Any) -> subprocess.CompletedProcess:
         calls.append(arguments)
+        environments.append(options.get("env"))
         return subprocess.CompletedProcess(arguments, returncode, b"", b"")
 
     program = tmp_path / "python"
     monkeypatch.setattr(pairing, "PROGRAM", str(program))
+    # Wie in pi/install.sh vor der Installation: PYTHONPATH zeigt auf den Druckdienst aus dem Paket.
+    monkeypatch.setenv("PYTHONPATH", str(PRINT_DIR))
     returncode = 0
     assert not pairing.installed_knows_cert(run) and calls == []
     program.write_text("")
     assert pairing.installed_knows_cert(run)
-    assert calls == [[str(program), "-P", "-m", "stowly_print", "cert", "--help"]]
+    # Isoliert (-I): Das installierte Python übergeht PYTHONPATH und nimmt den Druckdienst aus seinem venv.
+    assert calls == [[str(program), "-I", "-m", "stowly_print", "cert", "--help"]]
+    assert all(env is None or "PYTHONPATH" not in env for env in environments)
     returncode = 2
     assert not pairing.installed_knows_cert(run)
+
+
+# Die Befehle des Druckdienstes 0.7.1 (stowly_print/__main__.py in v0.7.1): noch ohne cert.
+COMMANDS_0_7 = ("serve", "sample", "pair", "selftest")
+
+
+def installed_program(folder: Path, commands: Sequence[str]) -> str:
+    """Ein venv wie /opt/stowly-print/venv, darin ein Druckdienst, der nur ``commands`` kennt; liefert sein Python.
+
+    Ohne pip und ohne Download: Das Paket ist eine Datei mit dem Parser, wie ihn ``python -m stowly_print`` hat.
+    """
+    venv.create(folder, with_pip=False)
+    python = folder / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    found = subprocess.run(
+        [str(python), "-I", "-c", "import sysconfig; print(sysconfig.get_path('purelib'))"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+    )
+    package = Path(found.stdout.strip()) / "stowly_print"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text('__version__ = "0.7.1"\n', encoding="utf-8")
+    (package / "__main__.py").write_text(
+        "import argparse\n"
+        "\n"
+        "parser = argparse.ArgumentParser(prog='python -m stowly_print')\n"
+        "commands = parser.add_subparsers(dest='command', required=True)\n"
+        f"for name in {tuple(commands)!r}:\n"
+        "    commands.add_parser(name)\n"
+        "parser.parse_args()\n",
+        encoding="utf-8",
+    )
+    return str(python)
+
+
+def test_an_update_from_0_7_asks_the_installed_program_and_not_the_one_in_the_package(
+    paths, tmp_path, monkeypatch, capsys
+):
+    """pi/install.sh startet ``pair --start`` mit PYTHONPATH auf print/ aus dem Paket. Mit ``-P`` allein lud auch das
+    installierte Python den neuen Druckdienst von dort und kannte ``cert`` immer: Ein Pi mit 0.7.x und eigenem
+    Zertifikat in tls/ hielt vor der Installation an und nannte Befehle, die sein Programm nicht kennt. Hier echt,
+    mit einem venv, in dem ein Druckdienst wie 0.7.1 liegt."""
+    monkeypatch.setenv("PYTHONPATH", str(PRINT_DIR))
+    monkeypatch.setenv("PYTHONDONTWRITEBYTECODE", "1")
+    monkeypatch.setattr(pairing, "PROGRAM", installed_program(tmp_path / "alt", COMMANDS_0_7))
+    assert not pairing.installed_knows_cert()
+    crt, _key = own_config(paths, tmp_path, paths.tls)
+    stowly = FakeStowly()
+    announce = functools.partial(
+        pairing.announce,
+        SERVER,
+        CODE,
+        post=stowly,
+        hostname="stowly-drucker",
+        paths=paths,
+        read_only=lambda: False,
+    )
+    # Weiter mit dem Hinweis; pair hält nach der Installation an, dann mit dem neuen Programm.
+    assert announce() == "stowly-drucker"
+    assert [path for path, _ in stowly.requests] == ["/api/pi/pair/start"]
+    assert pairing.UPGRADE_NOTE.format(certificate=crt) in capsys.readouterr().out
+    # Kennt das installierte Programm cert (0.8.0), hält es vorher an: -I lässt das site-packages des venv.
+    monkeypatch.setattr(pairing, "PROGRAM", installed_program(tmp_path / "neu", (*COMMANDS_0_7, "cert")))
+    assert pairing.installed_knows_cert()
+    with pytest.raises(pairing.PairingStopped):
+        announce()
+    assert len(stowly.requests) == 1
 
 
 def fake_root(tmp_path: Path, root_fs: str, cmdline: str) -> Path:
@@ -2673,7 +2752,12 @@ def test_write_protection_needs_the_overlay_and_the_kernel_command_line(
     assert pairing.write_protection(fake_root(tmp_path, root_fs, cmdline)) is protected
 
 
-def test_with_write_protection_pairing_changes_nothing_and_names_the_way(paths, tmp_path):
+def test_with_write_protection_pairing_changes_nothing_and_names_the_way(paths, tmp_path, monkeypatch):
+    # Nach einer Installation liegt overlay.sh unter /opt.
+    script = tmp_path / "opt" / "overlay.sh"
+    script.parent.mkdir()
+    script.write_text("")
+    monkeypatch.setattr(pairing, "OVERLAY_SCRIPT", str(script))
     stowly = FakeStowly()
     with pytest.raises(pairing.PairingStopped) as caught:
         run_pair(stowly, paths, read_only=lambda: True)
@@ -2682,10 +2766,10 @@ def test_with_write_protection_pairing_changes_nothing_and_names_the_way(paths, 
     assert message.startswith("Der Schreibschutz ist an: Was das Koppeln jetzt schriebe")
     lines = message.splitlines()[1:]
     assert lines == [
-        f"  sudo bash {pairing.OVERLAY_SCRIPT} off",
+        f"  sudo bash {script} off",
         "  sudo reboot",
         f"  danach {pairing.PAIR_AGAIN}",
-        f"  sudo bash {pairing.OVERLAY_SCRIPT} on",
+        f"  sudo bash {script} on",
         "  sudo reboot",
     ]
     with pytest.raises(pairing.PairingStopped, match="Schreibschutz"):
@@ -2693,6 +2777,71 @@ def test_with_write_protection_pairing_changes_nothing_and_names_the_way(paths, 
             SERVER, CODE, post=stowly, hostname="stowly-drucker", paths=paths, read_only=lambda: True
         )
     assert stowly.requests == []
+
+
+def test_without_an_installed_overlay_sh_the_way_off_goes_through_raspi_config(paths, tmp_path, monkeypatch):
+    """Ein Pi, auf dem Stowly nie installiert war, mit Schreibschutz über raspi-config: overlay.sh gibt es unter
+    /opt erst nach der Installation, und das Paket unter /tmp ist nach dem Lauf fort. Ausgeschaltet wird dann mit
+    raspi-config selbst, wie in overlay.sh off; „overlay.sh on" am Ende gibt es dann schon."""
+    missing = tmp_path / "opt" / "stowly-print" / "pi" / "overlay.sh"
+    monkeypatch.setattr(pairing, "OVERLAY_SCRIPT", str(missing))
+    stowly = FakeStowly()
+    with pytest.raises(pairing.PairingStopped) as caught:
+        pairing.announce(
+            SERVER, CODE, post=stowly, hostname="stowly-drucker", paths=paths, read_only=lambda: True
+        )
+    assert str(caught.value).splitlines()[1:] == [
+        "  sudo raspi-config nonint do_overlayfs 1",
+        "  sudo reboot",
+        f"  danach {pairing.PAIR_AGAIN}",
+        f"  sudo bash {missing} on",
+        "  sudo reboot",
+    ]
+    assert stowly.requests == [] and not paths.config.parent.exists()
+    # Dasselbe ruft overlay.sh off auf.
+    overlay_sh = (PI_DIR / "overlay.sh").read_text(encoding="utf-8")
+    off_branch = overlay_sh.split("\n  off)\n", 1)[1].split(";;", 1)[0]
+    assert f"\n    {pairing.OVERLAY_OFF.removeprefix('sudo ')}\n" in off_branch
+
+
+def install_sh_python(marker: str) -> str:
+    """Das Python aus pi/install.sh (zwischen <<'PYEOF' und PYEOF), in dem ``marker`` steht."""
+    script = (PI_DIR / "install.sh").read_text(encoding="utf-8")
+    (piece,) = [
+        piece for piece in re.findall(r"<<'PYEOF'[^\n]*\n(.*?)\nPYEOF\n", script, re.S) if marker in piece
+    ]
+    return piece
+
+
+def test_install_sh_fills_every_placeholder_of_protected(tmp_path):
+    """pi/install.sh setzt PROTECTED ohne --pair selbst zusammen, mit dem python3 des Systems und dem Druckdienst
+    aus dem Ordner. Fehlte dort ein Platzhalter, bräche es mit KeyError und „FEHLER" ab, statt anzuhalten. Hier das
+    Stück aus install.sh selbst, ohne bash."""
+    piece = install_sh_python("pairing.PROTECTED.format(")
+    root = fake_root(tmp_path, "overlay", "console=tty1 root=PARTUUID=1-02 overlayroot=tmpfs rootwait")
+    call = "sudo bash /home/pi/stowly/pi/install.sh --offline"
+    overlay = "/home/pi/stowly/pi/overlay.sh"
+    result = subprocess.run(
+        [sys.executable, "-P", "-", f"{root}/", call, overlay],
+        input=piece,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(PRINT_DIR), "PYTHONIOENCODING": "utf-8"},
+        check=False,
+    )
+    assert result.returncode == pairing.STOPPED, result.stderr
+    lines = result.stderr.splitlines()
+    assert lines[0].startswith("Der Schreibschutz ist an: Was install.sh jetzt schriebe")
+    assert lines[1:] == [
+        f"  sudo bash {overlay} off",
+        "  sudo reboot",
+        f"  danach noch einmal: {call}",
+        f"  sudo bash {overlay} on",
+        "  sudo reboot",
+    ]
 
 
 def test_a_stop_ends_pair_with_its_own_code_and_a_message_that_stands_alone(

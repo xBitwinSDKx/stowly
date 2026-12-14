@@ -98,17 +98,52 @@ function OwnTokens({ device, tokens, chosen, onChoose }: { device: Device; token
         ))}
       </div>
       {calendar ? (
-        <p className={styles.muted}>Eine Kalender-Adresse steckt meist im Kalender des Geräts selbst: Wer es findet, sieht damit weiter eure Ablaufdaten.</p>
+        <p className={styles.muted}>
+          Eine Kalender-Adresse steckt meist im Kalender des Geräts selbst: Wer es findet, sieht damit weiter eure Ablaufdaten. Steckt sie in Home Assistant oder im
+          Kalender eines anderen Geräts, geht sie mit diesem Gerät nicht verloren; dann den Haken entfernen.
+        </p>
       ) : null}
     </>
   );
+}
+
+/**
+ * Die Zugänge des Geräts im Dialog zum Abmelden. Solange die Liste lädt, sagt der Dialog das; ließ sie
+ * sich nicht laden, sagt er, dass Zugänge des Geräts weiter gelten. Ein Server vor 0.8.0 kennt keine
+ * Zugänge: Dann fragt der Dialog wie bisher.
+ */
+function RevokeTokens({
+  device,
+  tokens,
+  chosen,
+  onChoose,
+}: {
+  device: Device;
+  tokens: LoadedResource<ReadTokenList> | undefined;
+  chosen: ReadonlySet<string>;
+  onChoose: (id: string, on: boolean) => void;
+}) {
+  const state = tokens?.state;
+  if (state?.status === "loading") {
+    return <p className={styles.muted}>Zugänge werden geladen …</p>;
+  }
+  if (state?.status === "error") {
+    return state.code === "not_supported" ? null : (
+      <p>
+        Ob auf „{device.name}“ Zugänge für andere Programme angelegt wurden, ließ sich nicht laden. Solche Zugänge gelten auch nach dem Abmelden weiter; löschen lassen sie sich
+        unter „Zugänge für andere Programme“.
+      </p>
+    );
+  }
+  const own = tokensOf(device, tokens);
+  return own.length > 0 ? <OwnTokens device={device} tokens={own} chosen={chosen} onChoose={onChoose} /> : null;
 }
 
 export interface DevicesSectionProps {
   /**
    * Seit 0.8.0: die Zugänge für andere Programme (`core.readTokens.list`), wie der Abschnitt darunter sie
    * lädt. Beim Abmelden eines Geräts nennt der Dialog die, die es angelegt hat, und bietet an, sie mit zu
-   * löschen; Kalender-Adressen sind vorgewählt.
+   * löschen; Kalender-Adressen sind vorgewählt, auch wenn die Liste erst nach dem Öffnen des Dialogs kommt.
    */
   readTokens?: LoadedResource<ReadTokenList>;
 }
@@ -126,8 +161,12 @@ export function DevicesSection({ readTokens }: DevicesSectionProps = {}) {
   const [state, setState] = useState<State>({ status: "loading" });
   const [renaming, setRenaming] = useState<Device | null>(null);
   const [revoking, setRevoking] = useState<Device | null>(null);
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  // Die Auswahl im Dialog zum Abmelden; null heißt: noch nicht geändert. Bis dahin sind die
+  // Kalender-Adressen des Geräts angekreuzt (sie stecken meist im Gerät selbst), auch die, die erst
+  // nach dem Öffnen des Dialogs mit der Liste kommen.
+  const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
   const revokingTokens = revoking ? tokensOf(revoking, readTokens) : [];
+  const chosen: ReadonlySet<string> = picked ?? new Set(revokingTokens.filter((token) => token.kind === "calendar").map((token) => token.id));
 
   const load = useCallback(async () => {
     setState((current) => (current.status === "ready" ? current : { status: "loading" }));
@@ -148,9 +187,20 @@ export function DevicesSection({ readTokens }: DevicesSectionProps = {}) {
   }, [load, online]);
 
   function askRevoke(device: Device) {
-    // Kalender-Adressen vorwählen: Sie stecken meist im Gerät selbst.
-    setChosen(new Set(tokensOf(device, readTokens).filter((token) => token.kind === "calendar").map((token) => token.id)));
+    setPicked(null);
     setRevoking(device);
+  }
+
+  function choose(id: string, on: boolean) {
+    setPicked((current) => {
+      const next = new Set(current ?? chosen);
+      if (on) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
   }
 
   async function revoke(device: Device) {
@@ -281,24 +331,7 @@ export function DevicesSection({ readTokens }: DevicesSectionProps = {}) {
         errorText={(caught) => errorText(caught, { offline: "Zum Abmelden braucht es den Server, und der ist gerade nicht erreichbar.", not_found: "Dieses Gerät gibt es nicht mehr." })}
       >
         <p>Das Gerät verliert seinen Zugang und muss sich mit dem Haushalts-Passwort neu anmelden. Was es noch nicht gesendet hat, reicht es danach nach.</p>
-        {revoking && revokingTokens.length > 0 ? (
-          <OwnTokens
-            device={revoking}
-            tokens={revokingTokens}
-            chosen={chosen}
-            onChoose={(id, on) =>
-              setChosen((current) => {
-                const next = new Set(current);
-                if (on) {
-                  next.add(id);
-                } else {
-                  next.delete(id);
-                }
-                return next;
-              })
-            }
-          />
-        ) : null}
+        {revoking ? <RevokeTokens device={revoking} tokens={readTokens} chosen={chosen} onChoose={choose} /> : null}
       </ConfirmDialog>
     </Section>
   );

@@ -51,6 +51,8 @@ function setup(
     now: 0,
     /** So oft wurde die Liste der Kameras gelesen. */
     lists: 0,
+    /** Höchstens so viele Kameras liefen gleichzeitig (am iPhone läuft immer nur eine). */
+    peak: 0,
     detections: 0,
     fallbacks: 0,
     /** Das System hat das Video angehalten (iOS, wenn sich die Tastatur öffnet); `play()` hebt es auf. */
@@ -125,6 +127,7 @@ function setup(
         state.frozen = false;
         const handle = {};
         running.add(handle);
+        state.peak = Math.max(state.peak, running.size);
         const track = {
           label: labelOf(id),
           stop: () => running.delete(handle),
@@ -403,6 +406,35 @@ const OTHER_LANGUAGE = {
   tele: "Cámara trasera teleobjetivo",
   front: "Cámara frontal",
 };
+/** Dieselben Kameras auf Französisch (angenommene Namen): Die Frontkamera heißt am kürzesten, ihr Name verrät sie aber. */
+const FRENCH = {
+  triple: "Caméra arrière triple",
+  dualwide: "Caméra arrière double grand-angle",
+  ultra: "Caméra arrière ultra grand-angle",
+  dual: "Caméra arrière double",
+  main: "Caméra arrière",
+  tele: "Caméra arrière téléobjectif",
+  front: "Caméra avant",
+};
+/**
+ * Dieselben Kameras in einer Sprache, deren Wort für die Frontkamera die Namensregel nicht kennt
+ * (angelehnt an Türkisch, nicht am Gerät geprüft): Sie heißt am kürzesten, und erst ihre Spur
+ * verrät, dass sie nach vorn blickt.
+ */
+const FRONT_NOT_NAMED = {
+  triple: "Arka Üçlü Kamera",
+  dualwide: "Arka Çift Geniş Kamera",
+  ultra: "Arka Ultra Geniş Kamera",
+  dual: "Arka Çift Kamera",
+  main: "Arka Kamera",
+  tele: "Arka Telefoto Kamera",
+  front: "Ön Kamera",
+};
+/** Safari vor 17 nennt in der Liste keine Blickrichtung; die Spur einer geöffneten Kamera schon. */
+const NO_FACING = Object.fromEntries(Object.keys(WEBKIT_ORDER).map((id) => [id, "unknown" as const]));
+/** Ein iPhone mit nur zwei Kameras (etwa iPhone 8), beide ohne Blickrichtung in der Liste. */
+const TWO_CAMERAS = { back: WEBKIT_ORDER.main ?? {}, front: WEBKIT_ORDER.front ?? {} };
+const TWO_NO_FACING = { back: "unknown", front: "unknown" } as const;
 
 describe("Hauptkamera (seit 0.8.0)", () => {
   it("öffnet am iPhone mit Kameras in der Reihenfolge von WebKit die Hauptkamera, merkt sie und beginnt mit 2× Zoom", async () => {
@@ -446,6 +478,69 @@ describe("Hauptkamera (seit 0.8.0)", () => {
       expect(env.chosen).toEqual(["main"]);
       env.scanner.dispose();
     }
+  });
+
+  it("nimmt ohne Blickrichtung nicht die Frontkamera, auch wenn sie auf Französisch am kürzesten heißt", async () => {
+    // „Caméra avant“ verrät sie am Namen: Geöffnet wird sie gar nicht erst.
+    const pro = setup({ appleMobile: true, devices: WEBKIT_ORDER, labels: FRENCH, facing: NO_FACING });
+    await pro.scanner.start();
+    expect(pro.opened).toEqual([null, "main"]);
+    expect(pro.chosen).toEqual(["main"]);
+    expect(pro.scanner.diagnostics()).toMatchObject({ camera: "Caméra arrière", camera_choice: "shortest_name" });
+    pro.scanner.dispose();
+
+    // Beim ersten Start und mit einer früher gemerkten Frontkamera: Es gilt die Rückkamera.
+    for (const cameraId of [null, "front"]) {
+      const env = setup({ appleMobile: true, cameraId, devices: TWO_CAMERAS, labels: { back: FRENCH.main, front: FRENCH.front }, facing: TWO_NO_FACING });
+      await env.scanner.start();
+      expect(env.scanner.state.get().cameraId).toBe("back");
+      expect(env.chosen).toEqual(["back"]);
+      expect(env.running.size).toBe(1);
+      expect(env.state.peak).toBe(1);
+      env.scanner.dispose();
+    }
+  });
+
+  it("verwirft eine Frontkamera, die nur am kürzesten Namen gewählt ist, an ihrer Spur, merkt sie nicht und wählt wie ohne brauchbare Namen", async () => {
+    // Pro-iPhone: Die Kamera des Browsers ist die Triple-Kamera; die Suche nach Fähigkeiten findet die Hauptkamera.
+    const first = setup({ appleMobile: true, devices: WEBKIT_ORDER, labels: FRONT_NOT_NAMED, facing: NO_FACING });
+    await first.scanner.start();
+    expect(first.opened.slice(0, 3)).toEqual([null, "front", null]);
+    expect(first.scanner.state.get().cameraId).toBe("main");
+    expect(first.chosen).toEqual(["main"]);
+    expect(first.scanner.diagnostics().camera_choice).toBe("capabilities");
+    expect(first.running.size).toBe(1);
+    expect(first.state.peak).toBe(1);
+    first.scanner.dispose();
+
+    // Eine gemerkte Frontkamera bestätigt der kürzeste Name nicht mehr.
+    const remembered = setup({ appleMobile: true, cameraId: "front", devices: WEBKIT_ORDER, labels: FRONT_NOT_NAMED, facing: NO_FACING });
+    await remembered.scanner.start();
+    expect(remembered.opened.slice(0, 2)).toEqual(["front", null]);
+    expect(remembered.scanner.state.get().cameraId).toBe("main");
+    expect(remembered.chosen).toEqual(["main"]);
+    expect(remembered.running.size).toBe(1);
+    expect(remembered.state.peak).toBe(1);
+    remembered.scanner.dispose();
+
+    // iPhone mit zwei Kameras: Die Kamera des Browsers taugt, es bleibt bei ihr.
+    for (const cameraId of [null, "front"]) {
+      const env = setup({ appleMobile: true, cameraId, devices: TWO_CAMERAS, labels: { back: FRONT_NOT_NAMED.main, front: FRONT_NOT_NAMED.front }, facing: TWO_NO_FACING });
+      await env.scanner.start();
+      expect(env.opened).toEqual(cameraId === null ? [null, "front", null] : ["front", null]);
+      expect(env.scanner.state.get().cameraId).toBe("back");
+      expect(env.chosen).toEqual(["back"]);
+      expect(env.scanner.diagnostics().camera_choice).toBe("browser");
+      expect(env.running.size).toBe(1);
+      expect(env.state.peak).toBe(1);
+      env.scanner.dispose();
+    }
+
+    // Mit nur einer Kamera (Laptop) bleibt es bei ihr, auch wenn ihre Spur nach vorn blickt.
+    const laptop = setup({ devices: { cam: { facingMode: ["user"] } }, labels: { cam: "Integrierte Kamera" }, facing: { cam: "unknown" } });
+    await laptop.scanner.start();
+    expect(laptop.opened).toEqual([null]);
+    expect(laptop.chosen).toEqual(["cam"]);
   });
 
   it("ersetzt beim ersten Start eine früher gemerkte Ultraweitwinkel-, Dual- oder Frontkamera", async () => {

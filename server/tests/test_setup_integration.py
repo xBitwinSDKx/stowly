@@ -207,3 +207,21 @@ def test_the_server_certificate_follows_a_new_address_without_restart(client: Te
     outside = client.patch("/api/setup", json={"addresses": ["stowly.example.com"]}, headers=headers)
     assert outside.status_code == 422
     assert outside.json()["error"]["details"]["errors"][0]["loc"] == ["body", "addresses", 0]
+
+
+def test_behind_a_reverse_proxy_on_the_https_port_the_app_checks_the_own_address(client: TestClient) -> None:
+    """Seit 0.8.0: Ein Reverse Proxy leitet https://stowly.example auf den HTTPS-Port von Stowly weiter und setzt
+    seine üblichen Kopfzeilen. Das Gerät sieht das Zertifikat des Proxy, also ist ``via_https`` false, und die
+    App prüft, ob es der CA von Stowly vertraut. Dafür braucht sie die eigene HTTPS-Adresse von Stowly: eine
+    Adresse im Zertifikat (gelernt beim ersten Passwort über HTTP) und den HTTPS-Port (über den Proxy lernt der
+    Server keinen, es bleibt die Vorgabe)."""
+    headers = first_password(client)
+    proxy = TestClient(client.app, base_url="https://stowly.example")
+    forwarded = {"X-Forwarded-For": "192.168.1.60", "X-Forwarded-Proto": "https", "X-Real-IP": "192.168.1.60"}
+    response = proxy.get("/api/setup", headers={**headers, **forwarded})
+    assert response.status_code == 200, response.text
+    https = response.json()["https"]
+    assert https["via_https"] is False
+    assert https["ca"]["created_by_stowly"] is True
+    assert [(entry["address"], entry["in_certificate"]) for entry in https["addresses"]] == [(NAS, True)]
+    assert (https["port"], https["port_source"]) == (8443, "default")

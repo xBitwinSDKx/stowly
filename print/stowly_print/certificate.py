@@ -100,7 +100,9 @@ def hidden_from_service(path: Path | str) -> bool:
     return any(text == prefix or text.startswith(prefix + "/") for prefix in HIDDEN_FROM_SERVICE)
 
 
-def _read(path: Path, what: str) -> bytes:
+def read_file(path: Path, what: str) -> bytes:
+    """Die ganze Datei; ``TlsProblem`` mit dem Grund im Klartext, wenn sie sich nicht lesen lässt. ``what`` nennt
+    sie in der Meldung („Das Zertifikat", „Der Schlüssel")."""
     try:
         return path.read_bytes()
     except FileNotFoundError:
@@ -118,11 +120,11 @@ def check_pair(certificate: Path, key: Path) -> None:
     ``TlsProblem`` mit dem Grund im Klartext statt etwa „[SSL] PEM lib". Den Ablauf prüft das nicht: Der Pi hat
     keine Uhr, die beim Start sicher stimmt.
     """
-    chain = _read(certificate, "Das Zertifikat")
+    chain = read_file(certificate, "Das Zertifikat")
     if not PEM_CERTIFICATE.search(chain):
         swapped = " (Zertifikat und Schlüssel vertauscht?)" if PEM_KEY.search(chain) else ""
         raise TlsProblem(f"{certificate} ist kein Zertifikat im Format PEM{swapped}.")
-    secret = _read(key, "Der Schlüssel")
+    secret = read_file(key, "Der Schlüssel")
     if ENCRYPTED_KEY.search(secret):
         raise TlsProblem(PASSWORD)
     if not PEM_KEY.search(secret):
@@ -295,7 +297,7 @@ def read_facts(
     decode: Callable[[Path], dict[str, Any] | None] = _decode_builtin,
 ) -> CertificateFacts:
     """Liest das erste Zertifikat der Datei. ``TlsProblem``, wenn es keins ist."""
-    data = _read(path, "Das Zertifikat")
+    data = read_file(path, "Das Zertifikat")
     if not PEM_CERTIFICATE.search(data):
         raise TlsProblem(f"{path} ist kein Zertifikat im Format PEM.")
     decoded = decode(path)

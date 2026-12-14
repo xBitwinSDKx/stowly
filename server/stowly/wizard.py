@@ -45,7 +45,8 @@ ADDRESS_MAX = LIMITS["setup_addresses"]
 ORIGINS_MAX = 20
 # So oft schreibt der Server „zuletzt über HTTPS gesehen" höchstens.
 SEEN_EVERY = timedelta(minutes=1)
-# Kopfzeilen eines Reverse Proxy: Der Port einer solchen Anfrage ist nicht der von Stowly.
+# Kopfzeilen eines Reverse Proxy: Der Port einer solchen Anfrage ist nicht der von Stowly, und seit 0.8.0 zählt
+# sie nicht als direkt über HTTPS (via_https); die Beschreibung im Vertrag nennt dieselben Kopfzeilen.
 PROXY_HEADERS = ("forwarded", "x-forwarded-for", "x-forwarded-proto", "x-forwarded-host", "x-real-ip")
 
 _HOME = tuple(ipaddress.ip_network(net) for net in HOME_NETWORKS)
@@ -343,7 +344,8 @@ def refresh_certificate(settings: Settings, con: sqlite3.Connection, tls: TlsMan
 
 
 def proxied(headers: Mapping[str, str]) -> bool:
-    """Kam die Anfrage über einen Reverse Proxy? Dann sagt ihr ``Host`` nichts über die Ports von Stowly."""
+    """Kam die Anfrage über einen Reverse Proxy? Dann sagt ihr ``Host`` nichts über die Ports von Stowly, und das
+    Gerät sieht nicht das Zertifikat von Stowly (seit 0.8.0 ``via_https`` false, api/setup.py)."""
     return any(name in headers for name in PROXY_HEADERS)
 
 

@@ -213,7 +213,8 @@ from stowly_print import pairing
 root, call, overlay = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 if pairing.write_protection(root):
     again = f"noch einmal: {call}"
-    print(pairing.PROTECTED.format(what="install.sh", again=again, overlay=overlay), file=sys.stderr)
+    off = f"sudo bash {overlay} off"
+    print(pairing.PROTECTED.format(what="install.sh", again=again, off=off, overlay=overlay), file=sys.stderr)
     sys.exit(pairing.STOPPED)
 PYEOF
   case "$status" in

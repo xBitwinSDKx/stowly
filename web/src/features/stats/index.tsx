@@ -127,10 +127,11 @@ function ZoneTable({ stats }: { stats: Stats }) {
 const FEATURES = { pathname: ROUTES.settings, hash: "#funktionen" };
 
 /**
- * Seit 0.8.0 zählt, was ohne Frage gelöscht wird, als verbraucht oder (abgelaufen) als entsorgt.
- * Erst ein anderer Grund in der Lösch-Historie nimmt es heraus.
+ * Seit 0.8.0 zählt, was ohne Frage gelöscht wird, als verbraucht oder entsorgt: Löschen setzt bei
+ * Abgelaufenem „entsorgt“, das Scannen „verbraucht“, außer man tippt dort „Entsorgt“. Erst ein anderer
+ * Grund in der Lösch-Historie nimmt es heraus.
  */
-const MISTAKE_TEXT = "Falsch Erfasstes zählt als verbraucht (abgelaufen als entsorgt), bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht.";
+const MISTAKE_TEXT = "Falsch Erfasstes zählt als verbraucht oder entsorgt, bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht.";
 
 /** Ab dieser Breite steht „Packungen" neben der Zahl der Kennzahl-Karten; am schmalen Handy bräche es um. */
 const UNIT_QUERY = "(min-width: 30rem)";

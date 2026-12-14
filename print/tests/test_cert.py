@@ -6,12 +6,14 @@ zählt ``Restarts``.
 """
 
 import dataclasses
+import functools
 import json
 import logging
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,7 +22,7 @@ import pytest
 
 from stowly_print import pairing
 from stowly_print.__main__ import _certificate, _usable_tls, main
-from stowly_print.certificate import Purpose, format_time
+from stowly_print.certificate import Purpose, check_pair, format_time
 from stowly_print.config import Listener, ServiceConfig, dump_config, load_config
 from stowly_print.drivers import PrinterConfig
 from stowly_print.model import CertificateInfo, CertificateOrigin
@@ -52,6 +54,11 @@ def openssl_says(text: str) -> Any:
         return subprocess.CompletedProcess(arguments, 0, stdout=text, stderr="")
 
     return run
+
+
+def openssl_fails(arguments: list[str], **_options: Any) -> subprocess.CompletedProcess:
+    """Statt openssl: Es liest die Datei nicht als Zertifikat."""
+    return subprocess.CompletedProcess(arguments, 1, stdout="", stderr="Could not read certificate")
 
 
 @dataclasses.dataclass
@@ -416,6 +423,78 @@ def test_with_a_pairing_json_of_0_7_cert_own_checks_only_the_certificate(pi):
     uncovered(pi)
     lines = pi.own()
     assert any("steht noch nicht in pairing.json" in line for line in lines)
+
+
+@pytest.fixture
+def scratch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Der Ordner für temporäre Dateien (tempfile), damit sich zeigt, was dort liegen bleibt."""
+    folder = tmp_path / "tmp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    return folder
+
+
+def test_cert_own_lays_down_exactly_the_pair_it_checked(pi, scratch):
+    """Ändert sich eine Datei während der Prüfung, etwa weil eine Erneuerung sie gerade neu ablegt, kommt trotzdem
+    genau das geprüfte Paar nach eigen/. Bis dahin las cert --own beide Dateien nach den Prüfungen noch einmal und
+    legte so einen Schlüssel ab, den niemand geprüft hatte; nach dem Neustart blieb HTTPS aus."""
+    checked = {name: (pi.home / name).read_bytes() for name in ("pi.crt", "pi.key")}
+    asked: list[list[str]] = []
+
+    def openssl(arguments: list[str], **_options: Any) -> subprocess.CompletedProcess:
+        asked.append(arguments)
+        # Während read_purpose liegt plötzlich ein anderer Schlüssel beim Anwender.
+        (pi.home / "pi.key").write_bytes(key_pem(new_key()))
+        return subprocess.CompletedProcess(arguments, 0, stdout=SERVER_ONLY, stderr="")
+
+    lines = pi.own(run=openssl)
+    assert "Der Dienst ist neu gestartet." in lines
+    own_crt, own_key = pi.paths.own / "pi.crt", pi.paths.own / "pi.key"
+    assert own_key.read_bytes() == checked["pi.key"] and own_crt.read_bytes() == checked["pi.crt"]
+    check_pair(own_crt, own_key)
+    # openssl las nur die Kopie, nie die Datei des Anwenders, und die Kopie mit dem Schlüssel ist wieder fort.
+    assert asked and not any(str(pi.home) in argument for call in asked for argument in call)
+    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("spoil", "reason"),
+    [
+        ("kein Zertifikat", "{crt} ist kein Zertifikat im Format PEM."),
+        ("vertauscht", "{crt} ist kein Zertifikat im Format PEM (Zertifikat und Schlüssel vertauscht?)."),
+        ("kein Schlüssel", "{key} ist kein Schlüssel im Format PEM."),
+        ("openssl scheitert", "openssl kann {crt} nicht als Zertifikat lesen."),
+    ],
+)
+def test_reasons_name_the_files_of_the_user_and_never_the_copies(pi, scratch, spoil, reason):
+    """Geprüft wird auf Kopien; was cert --own und install.sh --cert melden, nennt trotzdem die Dateien, die der
+    Anwender angegeben hat."""
+    crt, key = pi.home / "pi.crt", pi.home / "pi.key"
+    run = openssl_fails if spoil == "openssl scheitert" else openssl_says(SERVER_ONLY)
+    if spoil == "kein Zertifikat":
+        crt.write_text("kein Zertifikat\n", encoding="utf-8")
+    elif spoil == "vertauscht":
+        crt.write_bytes(key.read_bytes())
+    elif spoil == "kein Schlüssel":
+        key.write_text("kein Schlüssel\n", encoding="utf-8")
+    before = unchanged(pi)
+    for check in (pi.own, functools.partial(pairing.own_certificate_check, pi.paths, crt, key)):
+        with pytest.raises(pairing.PairingError) as caught:
+            check(run=run)
+        assert str(caught.value) == reason.format(crt=crt, key=key) + " Nichts geändert."
+    assert unchanged(pi) == before and not pi.paths.own.exists() and pi.restarts.calls == 0
+    assert list(scratch.iterdir()) == []
+
+
+def test_without_room_for_the_copies_cert_own_changes_nothing(pi, monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "fehlt"))
+    before = unchanged(pi)
+    with pytest.raises(pairing.PairingError) as caught:
+        pi.own()
+    message = str(caught.value)
+    assert message.startswith("Für die Prüfung ließ sich keine Kopie ablegen (")
+    assert message.endswith("). Nichts geändert.")
+    assert unchanged(pi) == before and not pi.paths.own.exists() and pi.restarts.calls == 0
 
 
 def test_cert_own_without_root_or_with_write_protection_changes_nothing(pi, monkeypatch):

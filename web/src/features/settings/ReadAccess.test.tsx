@@ -3,13 +3,15 @@
  * die Liste, Anlegen beider Arten mit dem Schlüssel genau einmal, Löschen, die Grenze, Fehler; dazu das
  * Abmelden eines Geräts, das Zugänge angelegt hat.
  */
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { createElement } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CoreError, formatTimestamp, READ_TOKEN_TEXTS, ROUTES, type ReadToken } from "@/contract";
+import { CoreError, formatTimestamp, READ_TOKEN_TEXTS, ROUTES, type ReadToken, type ReadTokenList } from "@/contract";
+import { App } from "@/app/App";
 import { renderApp } from "@/app/render.test-setup";
-import { DEVICE_IDS, type MockScenario } from "@/mock";
+import { createMockCore, DEVICE_IDS, MockScanPage, type MockCore, type MockScenario } from "@/mock";
 
 import { CALENDAR_WARNING, describeReadToken, GONE_AFTER_CLOSE, READ_ACCESS_DOCS, READ_TOKENS_OFFLINE, SHOWN_ONCE } from "./ReadAccessSection";
 
@@ -17,6 +19,19 @@ const TITLE = "Zugänge für andere Programme";
 
 function open(scenarios: MockScenario[] = []) {
   return renderApp({ scenarios }, ROUTES.settings);
+}
+
+/**
+ * Wie `open`, aber `core.readTokens.list` antwortet über `answer`, schon beim ersten Laden der
+ * Einstellungen: So lässt sich die Liste zurückhalten oder scheitern lassen.
+ */
+function openWithList(answer: (list: () => Promise<ReadTokenList>) => Promise<ReadTokenList>): MockCore {
+  window.history.replaceState(null, "", ROUTES.settings);
+  const core = createMockCore({ latency: 0 });
+  const list = core.readTokens.list.bind(core.readTokens);
+  vi.spyOn(core.readTokens, "list").mockImplementation(() => answer(list));
+  render(createElement(App, { core, scanPage: MockScanPage }));
+  return core;
 }
 
 /** Der Abschnitt, sobald die Liste geladen ist (oder ihr Fehler da ist). */
@@ -206,12 +221,57 @@ describe("Gerät abmelden", () => {
     expect(dialog).toHaveTextContent("Auf „Handy Küche“ wurden 2 Zugänge für andere Programme angelegt.");
     expect(within(dialog).getByRole("checkbox", { name: "„Kalender Handy“ (Kalender-Adresse)" })).toBeChecked();
     expect(within(dialog).getByRole("checkbox", { name: "„Home Assistant“ (Programme (API))" })).not.toBeChecked();
-    expect(dialog).toHaveTextContent("Eine Kalender-Adresse steckt meist im Kalender des Geräts selbst");
+    // Warum vorgewählt, und wann der Haken besser weg ist: Ein Abo in Home Assistant geht mit dem Gerät nicht verloren.
+    expect(dialog).toHaveTextContent(
+      "Eine Kalender-Adresse steckt meist im Kalender des Geräts selbst: Wer es findet, sieht damit weiter eure Ablaufdaten. Steckt sie in Home Assistant oder im Kalender eines anderen Geräts, geht sie mit diesem Gerät nicht verloren; dann den Haken entfernen.",
+    );
     await userEvent.click(within(dialog).getByRole("button", { name: "Abmelden" }));
 
     expect(await screen.findByText("„Handy Küche“ ist abgemeldet; 1 Zugang gelöscht")).toBeInTheDocument();
     expect(core.control.snapshot().devices.find((device) => device.id === DEVICE_IDS.phone)?.revoked_at).not.toBeNull();
     await waitFor(() => expect(names(region)).toEqual(["Home Assistant", "Homepage", "Node-RED"]));
+  });
+
+  it("wählt die Kalender-Adresse auch vor, wenn die Liste erst nach dem Öffnen des Dialogs kommt", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    openWithList(async (list) => {
+      const answer = await list();
+      await held;
+      return answer;
+    });
+    await screen.findByRole("heading", { name: "Einstellungen", level: 1 });
+    await userEvent.click(await screen.findByRole("button", { name: "Abmelden: Handy Küche" }));
+    const dialog = screen.getByRole("dialog", { name: "„Handy Küche“ abmelden?" });
+    // Solange die Liste lädt, sagt der Dialog das.
+    expect(within(dialog).getByText("Zugänge werden geladen …")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+
+    await act(async () => {
+      release();
+    });
+    expect(await within(dialog).findByRole("checkbox", { name: "„Kalender Handy“ (Kalender-Adresse)" })).toBeChecked();
+    expect(within(dialog).getByRole("checkbox", { name: "„Home Assistant“ (Programme (API))" })).not.toBeChecked();
+    expect(within(dialog).queryByText("Zugänge werden geladen …")).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Abmelden" }));
+
+    expect(await screen.findByText("„Handy Küche“ ist abgemeldet; 1 Zugang gelöscht")).toBeInTheDocument();
+    await waitFor(() => expect(names(screen.getByRole("region", { name: TITLE }))).toEqual(["Home Assistant", "Homepage", "Node-RED"]));
+  });
+
+  it("sagt, wenn sich die Zugänge nicht laden ließen, dass die des Geräts weiter gelten", async () => {
+    openWithList(() => Promise.reject(new CoreError("internal", "Etwas ging schief.")));
+    await screen.findByRole("heading", { name: "Einstellungen", level: 1 });
+    await userEvent.click(await screen.findByRole("button", { name: "Abmelden: Handy Küche" }));
+    const dialog = screen.getByRole("dialog", { name: "„Handy Küche“ abmelden?" });
+    expect(await within(dialog).findByText(/ließ sich nicht laden/)).toHaveTextContent(
+      "Ob auf „Handy Küche“ Zugänge für andere Programme angelegt wurden, ließ sich nicht laden. Solche Zugänge gelten auch nach dem Abmelden weiter; löschen lassen sie sich unter „Zugänge für andere Programme“.",
+    );
+    expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Abmelden" }));
+    expect(await screen.findByText("„Handy Küche“ ist abgemeldet")).toBeInTheDocument();
   });
 
   it("löscht auch beide, und meldet, was nicht ging", async () => {

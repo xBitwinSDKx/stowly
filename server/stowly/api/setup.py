@@ -61,9 +61,11 @@ def _learn(request: Request, con: sqlite3.Connection, *, origin: bool) -> None:
 
 
 def _status(request: Request, con: sqlite3.Connection) -> SetupStatus:
-    result: dict[str, Any] = wizard.status(
-        get_settings(request), con, _tls(request), via_https=request.url.scheme == "https"
-    )
+    # Seit 0.8.0 nur direkt: Leitet ein Reverse Proxy auf den HTTPS-Listener weiter, sieht das Gerät das
+    # Zertifikat des Proxy, nicht das von Stowly, und die App darf nicht „Direktdruck geht" versprechen.
+    # „Zuletzt über HTTPS gesehen" zählt die Anfrage trotzdem (_learn); den Port lernt sie nicht.
+    via_https = request.url.scheme == "https" and not wizard.proxied(request.headers)
+    result: dict[str, Any] = wizard.status(get_settings(request), con, _tls(request), via_https=via_https)
     return SetupStatus.model_validate(result)
 
 

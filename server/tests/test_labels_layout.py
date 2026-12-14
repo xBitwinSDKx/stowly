@@ -20,6 +20,7 @@ from stowly.contract.api import (
     LABEL_QR_MODULE_PX_MIN,
     LABEL_QR_MODULES,
     LABEL_QR_QUIET_MODULES,
+    LABEL_QR_STAGE_MM,
     ZONE_LABEL_FIELDS,
     LabelDateStyle,
     LabelField,
@@ -630,6 +631,21 @@ def test_module_px_replaces_the_stage():
     qr = qr_element(template)
     assert qr["size"] < labels.QR_SIZES[PACKAGE][LabelSize.LARGE].size_mm and qr["quiet"] == 3
     assert qr["min_module_px"] == LABEL_QR_MODULE_PX_MIN
+
+
+def test_the_qr_stages_in_mm_are_those_of_the_generator():
+    """Seit 0.8.0 nennt der Vertrag das Feld jeder QR-Stufe samt Ruhezone in mm (``LABEL_QR_STAGE_MM``): Daran
+    sieht die App, ob eine Stufe in eine Lage passt. Es ist genau das Feld, das der Generator ohne ``module_px``
+    druckt."""
+    kinds = {kind.value for kind in labels.QR_SIZES}
+    assert set(LABEL_QR_STAGE_MM) == kinds == {kind.value for kind in LabelKind}
+    for kind, sizes in labels.QR_SIZES.items():
+        stages = LABEL_QR_STAGE_MM[kind.value]
+        assert set(stages) == {size.value for size in sizes} == {size.value for size in LabelSize}, kind
+        for size, qr in sizes.items():
+            assert stages[size.value] == qr.size_mm, (kind, size)
+            design = layout(kind, length_mm=60, fields=[], qr={"side": "left", "size": size.value})
+            assert qr_element(labels.check(kind, "62", design))["size"] == stages[size.value], (kind, size)
 
 
 # --- Ablehnen mit Grund ----------------------------------------------------------------------------

@@ -1184,7 +1184,7 @@ Beim Direktdruck spricht das Gerät den Pi selbst an, an Stowly vorbei (Abschnit
 
 - **Nur Geräte, die direkt drucken,** brauchen das Vertrauen in die CA hinter dem Zertifikat des Pi: nach dem Koppeln die CA von Stowly (20.3), bei einem eigenen Zertifikat am Pi (seit 0.8.0) die CA, die es ausgestellt hat.
 - **Ein Reverse Proxy vor Stowly ändert daran nichts.** Sein Zertifikat gilt für die App, nicht für den Pi.
-- **Hinter einem Reverse Proxy prüft die Einrichtung** unter „Sichere Verbindung“, ob dieses Gerät der CA von Stowly vertraut (seit 0.8.0). Kann der Browser dabei nach der Erlaubnis fürs lokale Netz fragen (Chrome ab Version 142), steht dort „Nicht geprüft …“, und geprüft wird erst auf „Prüfen“. Dann wartet die Prüfung bis zu 15 Sekunden statt 4, damit Zeit bleibt, die Nachfrage zu beantworten.
+- **Hinter einem Reverse Proxy prüft die Einrichtung** unter „Sichere Verbindung“, ob dieses Gerät der CA von Stowly vertraut (seit 0.8.0). Das gilt auch, wenn der Reverse Proxy auf den HTTPS-Port von Stowly weiterleitet, sofern er eine der üblichen Kopfzeilen setzt (etwa `X-Forwarded-For`); sonst hält Stowly die Seite für sein eigenes HTTPS. Kann der Browser dabei nach der Erlaubnis fürs lokale Netz fragen (Chrome ab Version 142), steht dort „Nicht geprüft …“, und geprüft wird erst auf „Prüfen“. Dann wartet die Prüfung bis zu 15 Sekunden statt 4, damit Zeit bleibt, die Nachfrage zu beantworten.
 - **Die http-Adresse des Pi hilft einer App über HTTPS kaum:** Der Browser blockt sie als „Mixed Content“. Ausnahme ist Chrome ab Version 142 mit der Erlaubnis fürs lokale Netz. Sonst bleibt „Über die Seite des Druckers drucken“.
 - **Seit 0.8.0 nennt die Karte des Druckers den Grund** (Abschnitt 11) und nach „Verbindung prüfen“, welches Zertifikat der Pi nutzt und bis wann.
 
@@ -1274,7 +1274,7 @@ Die App dafür über ihre HTTPS-Adresse öffnen: Dann stimmt die angezeigte Adre
 
 - **Je Programm ein eigener Zugang,** bei Homepage je Widget: Dann lässt sich jeder einzeln löschen, und „zuletzt benutzt“ zeigt, welches Programm noch fragt.
 - **Höchstens 60 Abrufe je Minute** und Zugang; darüber antwortet Stowly mit 429 und nennt die Wartezeit. Für eine Übersicht reicht ein Abruf alle fünf Minuten.
-- **Ein abgemeldetes Gerät beendet seine Zugänge nicht.** Beim Abmelden unter „Geräte“ nennt die App die Zugänge, die auf dem Gerät angelegt wurden, und bietet an, sie mitzulöschen. Kalender-Adressen sind dabei vorgewählt, denn sie stecken meist im Kalender des Geräts selbst.
+- **Ein abgemeldetes Gerät beendet seine Zugänge nicht.** Beim Abmelden unter „Geräte“ nennt die App die Zugänge, die auf dem Gerät angelegt wurden, und bietet an, sie mitzulöschen. Kalender-Adressen sind dabei vorgewählt, denn sie stecken meist im Kalender des Geräts selbst. Steckt eine in Home Assistant oder im Kalender eines anderen Geräts, den Haken entfernen: Sie geht mit dem Gerät nicht verloren.
 - **Zurückspielen** und **Rückgängig** lassen die Zugänge, wie sie sind (Abschnitt 8.3).
 - **Kein Browser:** Die Programme holen die Daten von ihrem eigenen Rechner aus. Aus einer Webseite heraus geht es nicht (kein CORS).
 
@@ -1376,7 +1376,7 @@ widget:
 ```
 
 - `name` steht links („2× Joghurt“), `label` rechts („Kühlschrank · heute“).
-- **Für Listen** `expired=exclude` oder `days` nehmen: Sonst stehen die ältesten abgelaufenen Packungen oben.
+- **Für Listen** `expired=exclude` setzen, gern zusammen mit `days` (etwa `?days=7&expired=exclude`): Sonst stehen die ältesten abgelaufenen Packungen oben. `days` allein lässt Abgelaufenes in der Liste (Vorgabe `include`).
 - `refreshInterval` zählt in Millisekunden; ohne die Zeile fragt Homepage alle 10 Sekunden. 300000 sind fünf Minuten.
 - **Eigene CA:** Homepage läuft mit Node.js und vertraut einer eigenen CA nicht von selbst. Node.js liest zusätzliche Zertifizierungsstellen aus der Datei, die die Umgebungsvariable `NODE_EXTRA_CA_CERTS` nennt; für Homepage ist das ungeprüft.
 
@@ -1478,7 +1478,7 @@ Seit 0.8.0 fragt Stowly beim Entnehmen nicht mehr nach dem Grund:
 - Ändern lässt sich der Grund in der Lösch-Historie, auch auf „falsch erfasst“.
 - Beim Scannen bleibt es, wie es war: Die Packung gilt als verbraucht, und der Knopf „Entsorgt“ ändert das gleich.
 
-Für die Statistik zählt falsch Erfasstes deshalb als verbraucht (abgelaufen als entsorgt), bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht.
+Für die Statistik zählt falsch Erfasstes deshalb als verbraucht oder entsorgt, bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht.
 
 ## Prüfliste für die Zielumgebung
 

@@ -204,6 +204,21 @@ describe("Hauptkamera am Namen (seit 0.8.0)", () => {
     expect(backCameras(cameras(["Vordere Kamera", "FaceTime HD Camera", "Webcam"], unknown)).map((camera) => camera.label)).toEqual(["Webcam"]);
   });
 
+  it("verrät die Frontkamera auch auf Französisch, Italienisch und Niederländisch am Namen, wo sie am kürzesten heißt", () => {
+    // Angenommene Namen (nicht am Gerät geprüft), ohne bekannte Blickrichtung wie in Safari vor 17.
+    const unknown = () => "unknown" as const;
+    const french = ["Caméra arrière triple", "Caméra arrière double", "Caméra arrière", "Caméra arrière téléobjectif", "Caméra avant"];
+    const italian = ["Fotocamera posteriore tripla", "Fotocamera posteriore doppia", "Fotocamera posteriore", "Fotocamera anteriore"];
+    const dutch = ["Camera aan achterzijde (drievoudig)", "Camera aan achterzijde", "Camera aan voorzijde"];
+    expect(findMainCamera(cameras(french, unknown))).toMatchObject({ camera: { label: "Caméra arrière" }, rule: "shortest" });
+    expect(findMainCamera(cameras(italian, unknown))).toMatchObject({ camera: { label: "Fotocamera posteriore" }, rule: "shortest" });
+    expect(findMainCamera(cameras(dutch, unknown))).toMatchObject({ camera: { label: "Camera aan achterzijde" }, rule: "shortest" });
+    // Die Rückkameras dieser Sprachen zählen weiter mit.
+    const backs = ["Caméra arrière", "Fotocamera posteriore", "Camera aan achterzijde", "Camera aan achterkant"];
+    const fronts = ["Caméra avant", "Fotocamera anteriore", "Camera aan voorzijde", "Camera aan voorkant"];
+    expect(backCameras(cameras([...backs, ...fronts], unknown)).map((camera) => camera.label)).toEqual(backs);
+  });
+
   it("sagt nichts, wenn die Namen nichts verraten", () => {
     // Android: alle gleich lang
     expect(findMainCamera(cameras(["camera2 0, facing back", "camera2 1, facing front", "camera2 2, facing back"]))).toBeNull();

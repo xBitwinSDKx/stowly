@@ -171,13 +171,15 @@ export function PrintersPage() {
 
   const { printers, zones, settings, data } = printing;
   // Zertifikate der Pi, die bald ablaufen: wie der Pi es beim Prüfen gemeldet hat (seit 0.8.0, auch
-  // ein eigenes), sonst wie der Server die Kopplung kennt (`SetupStatus.paired_printers`).
+  // ein eigenes), sonst wie der Server die Kopplung kennt (`SetupStatus.paired_printers`). Nach dem
+  // Koppeln gilt wieder die Kopplung, bis zum nächsten Prüfen; nur ein eigenes bleibt. Hier gekoppelt,
+  // vergisst PairPi das Gemeldete; anderswo gekoppelt, erkennt reported.ts es am neuen Ablauf der Kopplung.
   const expiring = printers.flatMap((printer) => {
     if (printer.connection !== "direct") {
       return [];
     }
     const entry = paired.paired.find((candidate) => candidate.printer_id === printer.id);
-    const reported = reportedCertificate(printer.id);
+    const reported = reportedCertificate(printer.id, entry?.not_after);
     const notAfter = certificateExpiry(reported, entry?.not_after);
     const days = piCertificateWarning(notAfter, now);
     return days !== null && notAfter !== null ? [{ printer, days, notAfter, own: reported?.origin === "own", hostname: entry?.hostname ?? null }] : [];
@@ -229,9 +231,11 @@ export function PrintersPage() {
    */
   async function probe(printer: Printer) {
     setProbe(printer, { status: "busy" });
+    // Die Kopplung, unter der der Pi gleich meldet: Nennt der Server später eine andere, gilt das Gemeldete nicht mehr.
+    const pairedNow = paired.paired.find((entry) => entry.printer_id === printer.id)?.not_after ?? null;
     try {
       const result = await core.printers.probe(printer.id);
-      rememberCertificate(printer.id, result.health);
+      rememberCertificate(printer.id, result.health, pairedNow);
       setProbe(printer, { status: "done", probe: result });
     } catch (error) {
       setProbe(printer, { status: "failed", message: errorText(error, { not_found: "Diesen Drucker gibt es nicht mehr." }) });

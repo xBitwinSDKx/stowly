@@ -23,9 +23,11 @@ from typing import Any
 import pytest
 from support import TEST_PASSWORD
 
+from stowly import wizard
 from stowly.__main__ import STARTUP_FAILURE, Listeners
 from stowly.app import create_app
 from stowly.config import Settings
+from stowly.contract.api import HTTPS_PORT_DEFAULT
 
 
 def wait_for(condition: Callable[[], bool], timeout_s: float = 15.0) -> None:
@@ -165,7 +167,9 @@ def test_both_listeners_answer_and_only_https_counts_as_https(running):
     https_step = next(step for step in plain["steps"] if step["id"] == "https")
     assert https_step["ready"] is False
 
-    # Proxy-Kopfzeilen zählen nicht: Ob HTTPS, sagt nur der Listener.
+    # Proxy-Kopfzeilen machen aus HTTP nie HTTPS: Ob die Anfrage über den HTTPS-Listener kam, sagt nur er.
+    # Seit 0.8.0 zählen sie dort umgekehrt: Kam sie über einen Reverse Proxy, ist via_https false
+    # (test_behind_a_reverse_proxy_the_https_listener_is_not_via_https).
     status, proxied = once(
         running.plain(), "GET", "/api/setup", token=token, headers={"X-Forwarded-Proto": "https"}
     )
@@ -180,6 +184,46 @@ def test_both_listeners_answer_and_only_https_counts_as_https(running):
     assert (secure["https"]["port"], secure["https"]["port_source"]) == (running.https_port, "learned")
 
     assert running.stop() == 0
+
+
+# Je Kopfzeile eines Reverse Proxy (wizard.PROXY_HEADERS) ein Wert, wie ihn ein Proxy setzt: Das Gerät hat
+# 192.168.1.60, der Proxy den Namen stowly.example.
+PROXY_VALUES = {
+    "forwarded": "for=192.168.1.60;proto=https;host=stowly.example",
+    "x-forwarded-for": "192.168.1.60",
+    "x-forwarded-proto": "https",
+    "x-forwarded-host": "stowly.example",
+    "x-real-ip": "192.168.1.60",
+}
+
+
+def test_behind_a_reverse_proxy_the_https_listener_is_not_via_https(running):
+    """Seit 0.8.0: Leitet ein Reverse Proxy auf den HTTPS-Listener weiter, sieht das Gerät das Zertifikat des
+    Proxy, nicht das von Stowly. Jede seiner Kopfzeilen macht ``via_https`` false; „zuletzt über HTTPS gesehen"
+    zählt die Anfrage weiter, den Port lernt sie wie bisher nicht."""
+    assert set(PROXY_VALUES) == set(wizard.PROXY_HEADERS)
+    token = login(running)
+
+    status, proxied = once(
+        running.secure(), "GET", "/api/setup", token=token, headers={"X-Forwarded-For": "192.168.1.60"}
+    )
+    assert status == 200, proxied
+    https = proxied["https"]
+    assert https["via_https"] is False
+    assert https["seen_at"] is not None
+    assert next(step for step in proxied["steps"] if step["id"] == "https")["ready"] is True
+    assert (https["port"], https["port_source"]) == (HTTPS_PORT_DEFAULT, "default")
+
+    for name, value in PROXY_VALUES.items():
+        for listener, connect in (("https", running.secure), ("http", running.plain)):
+            status, body = once(connect(), "GET", "/api/setup", token=token, headers={name: value})
+            assert (status, body["https"]["via_https"]) == (200, False), (name, listener)
+
+    status, plain = once(running.plain(), "GET", "/api/setup", token=token)
+    assert (status, plain["https"]["via_https"]) == (200, False)
+    status, direct = once(running.secure(), "GET", "/api/setup", token=token)
+    assert (status, direct["https"]["via_https"]) == (200, True)
+    assert (direct["https"]["port"], direct["https"]["port_source"]) == (running.https_port, "learned")
 
 
 def test_a_new_certificate_reaches_new_connections_while_an_open_one_keeps_the_old(running):

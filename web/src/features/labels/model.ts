@@ -11,6 +11,8 @@
  * weg, und schickt sie nur, wenn sie abweichen (`withoutDefaults`). Zwei Gründe: Nach dem Rückweg des
  * Updaters lehnt ein Server 0.7.x sie ab, auch mit dem Vorgabewert, während ein offener Tab noch diese
  * App hält; und nur eine Gestaltung, die der Vorgabe genau gleicht, behält die mitgelieferten Vorlagen.
+ * Steht ein Regler auf dem Wert seiner Stufe, gilt die Stufe; beim QR-Code nur, wo sie passt
+ * (`setQrModulePx`). Wo nicht, lehnt auch ein Server 0.7.x die Gestaltung ab.
  */
 import {
   LABEL_FONT_MM_MAX,
@@ -21,6 +23,7 @@ import {
   LABEL_QR_MODULE_PX_MIN,
   LABEL_QR_MODULES,
   LABEL_QR_QUIET_MODULES,
+  LABEL_QR_STAGE_MM,
   LABEL_QR_STAGE_MODULE_PX,
   type LabelDesign,
   type LabelField,
@@ -182,13 +185,36 @@ function qrFits(size: number, area: LabelArea, stacked: boolean): boolean {
 }
 
 /**
- * Setzt die Punkte je Modul des QR-Codes (ab 6: Kleiner liest die Hauptkamera aus der Nähe nicht
- * sicher). Wie bei der Schrift: Auf dem Wert der Stufe fällt `module_px` weg.
+ * Passt das Feld der QR-Stufe (`LABEL_QR_STAGE_MM`) in diese Lage, wie beim Server ohne `module_px`? Es ist
+ * größer als das Feld mit `module_px` auf denselben Punkten, denn die Stufen haben mehr Ruhezone.
  */
-export function setQrModulePx(layout: LabelLayout, kind: LabelKind, px: number): LabelLayout {
+function stageFits(kind: LabelKind, paper: LabelPaper, layout: Pick<LabelLayout, "length_mm" | "turned" | "qr">): boolean {
+  return qrFits(LABEL_QR_STAGE_MM[kind][layout.qr.size], labelArea(paper, layout), layout.qr.side === "stacked");
+}
+
+/**
+ * Setzt die Punkte je Modul des QR-Codes (ab 6: Kleiner liest die Hauptkamera aus der Nähe nicht
+ * sicher). Wie bei der Schrift fällt `module_px` auf dem Wert der Stufe weg, aber nur, wo das Feld der
+ * Stufe auf diesem Papier in diese Lage passt: Dann gilt die Stufe, und die Vorlage bleibt, wie sie war.
+ * Wo es nicht passt, lehnte der Server die Stufe ab, auch wenn derselbe Wert mit `module_px` passt; dort
+ * bleibt `module_px`. Ohne Papier gilt die Stufe.
+ */
+export function setQrModulePx(layout: LabelLayout, kind: LabelKind, px: number, paper?: LabelPaper): LabelLayout {
   const value = Math.min(LABEL_QR_MODULE_PX_MAX, Math.max(LABEL_QR_MODULE_PX_MIN, Math.round(px)));
   const rest = omit(layout.qr, ["module_px"]);
-  return { ...layout, qr: value === stageModulePx(kind, layout.qr.size) ? rest : { ...rest, module_px: value } };
+  const stage = value === stageModulePx(kind, layout.qr.size) && (paper === undefined || stageFits(kind, paper, layout));
+  return { ...layout, qr: stage ? rest : { ...rest, module_px: value } };
+}
+
+/**
+ * Nach einem anderen Papier, einer anderen Länge, Drehung oder Lage des QR-Codes: Der Regler bleibt, wo er
+ * steht, und es gilt dieselbe Regel wie in `setQrModulePx` mit der neuen Fläche. Wo die Stufe jetzt passt,
+ * fällt `module_px` wieder weg; wo nicht mehr, gelten ihre Punkte als `module_px`. So bedeutet der Regler
+ * immer, was er zeigt. Ist schon alles so, bleibt die Gestaltung dieselbe.
+ */
+export function refitQr(layout: LabelLayout, kind: LabelKind, paper: LabelPaper | undefined): LabelLayout {
+  const next = setQrModulePx(layout, kind, modulePx(kind, layout.qr), paper);
+  return (next.qr.module_px ?? null) === (layout.qr.module_px ?? null) ? layout : next;
 }
 
 /**
@@ -357,7 +383,8 @@ function clampLength(length: number): number {
 
 /**
  * Ein anderes Papier für beide Etikettenarten. Gestanzte Etiketten haben ihre feste Länge
- * (`length_mm: null`); kommt eine Endlosrolle nach gestanzten, behält das Etikett deren Länge.
+ * (`length_mm: null`); kommt eine Endlosrolle nach gestanzten, behält das Etikett deren Länge. Der
+ * QR-Regler bleibt, wo er steht (`refitQr`).
  */
 export function withPaper(design: LabelDesign, paper: LabelPaper, papers: readonly LabelPaper[]): LabelDesign {
   const before = papers.find((candidate) => candidate.id === design.paper);
@@ -367,7 +394,8 @@ export function withPaper(design: LabelDesign, paper: LabelPaper, papers: readon
     }
     return layout.length_mm ?? clampLength(before?.length_mm ?? DEFAULT_LENGTH_MM);
   };
-  return { paper: paper.id, package: { ...design.package, length_mm: length(design.package) }, zone: { ...design.zone, length_mm: length(design.zone) } };
+  const moved = (kind: LabelKind): LabelLayout => refitQr({ ...design[kind], length_mm: length(design[kind]) }, kind, paper);
+  return { paper: paper.id, package: moved("package"), zone: moved("zone") };
 }
 
 /** Länge des Etiketts in Laufrichtung: bei Endlosrollen aus der Gestaltung, bei gestanzten die des Etiketts. */

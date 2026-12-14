@@ -21,6 +21,7 @@ import {
   newField,
   qrEdgeMm,
   qrSplit,
+  refitQr,
   rollFits,
   sameDesign,
   setFieldFontMm,
@@ -41,6 +42,7 @@ const PAPERS: LabelPaper[] = [
   { id: "62", kind: "endless", name: "62 mm endlos", width_mm: 62, length_mm: null, printable_width_px: 696, printable_length_px: null },
   { id: "29x90", kind: "die_cut", name: "29 × 90 mm gestanzt", width_mm: 29, length_mm: 90, printable_width_px: 306, printable_length_px: 991 },
   { id: "62x29", kind: "die_cut", name: "62 × 29 mm gestanzt", width_mm: 62, length_mm: 29, printable_width_px: 696, printable_length_px: 271 },
+  { id: "62x100", kind: "die_cut", name: "62 × 100 mm gestanzt", width_mm: 62, length_mm: 100, printable_width_px: 696, printable_length_px: 1109 },
 ];
 
 const paper = (id: string) => PAPERS.find((candidate) => candidate.id === id) as LabelPaper;
@@ -72,6 +74,9 @@ function filled(layout: LabelLayout): LabelLayout {
 
 /** Übereinander mit dem QR-Code nach dem ersten Feld. */
 const STACKED: LabelLayout = { ...LAYOUT, qr: { side: "stacked", size: "m", split: 1 } };
+
+/** Die QR-Codes der Vorgabe auf 62 mm bei 29 mm Länge: Packung „mittel“ (9 Punkte), Zone „groß“ (8 Punkte). */
+const STANDARD: LabelDesign = { paper: "62", package: { ...LAYOUT, qr: { side: "left", size: "m" } }, zone: DESIGN.zone };
 
 const names = (layout: LabelLayout) => lineOrder(layout).join(" ");
 
@@ -227,6 +232,43 @@ describe("Schrift und QR-Code in mm", () => {
     expect(setQrModulePx(setQrModulePx(LAYOUT, "package", 8), "package", 11)).toEqual(LAYOUT);
   });
 
+  it("lässt module_px auf den Punkten der Stufe nur weg, wo das Feld der Stufe auf das Papier passt", () => {
+    // Die Vorgabe auf 62 mm bei 29 mm Länge: Die Felder der Stufen (24 und 27 mm) passen, es gilt die Stufe.
+    expect(setQrModulePx(setQrModulePx(STANDARD.package, "package", 10, paper("62")), "package", 9, paper("62"))).toEqual(STANDARD.package);
+    expect(setQrModulePx(setQrModulePx(STANDARD.zone, "zone", 7, paper("62")), "zone", 8, paper("62"))).toEqual(STANDARD.zone);
+    // 62 × 29 mm gestanzt ist 22,9 mm hoch: Das Feld der Stufe „mittel“ (24 mm) passt nicht, mit module_px 9 (20,6 mm) schon.
+    const dieCut: LabelLayout = { ...STANDARD.package, length_mm: null };
+    expect(setQrModulePx(dieCut, "package", 9, paper("62x29")).qr).toEqual({ side: "left", size: "m", module_px: 9 });
+    expect(setQrModulePx(setQrModulePx(dieCut, "package", 8, paper("62x29")), "package", 9, paper("62x29")).qr).toEqual({ side: "left", size: "m", module_px: 9 });
+    // Die Zone auf der 29-mm-Rolle bei 50 mm Länge (25,9 mm hoch): Die Stufe „groß“ (27 mm) passt nicht, 8 Punkte (23,7 mm) schon.
+    expect(setQrModulePx({ ...STANDARD.zone, length_mm: 50 }, "zone", 8, paper("29")).qr).toEqual({ side: "left", size: "l", module_px: 8 });
+    // Übereinander braucht das Feld 0,5 mm Rand oben und unten: Bei 25 mm Länge passt die Stufe der Packung (24 mm) gerade
+    // noch, die der Zone (27 mm) nicht.
+    expect(setQrModulePx({ ...STANDARD.package, length_mm: 25, qr: { side: "stacked", size: "m" } }, "package", 9, paper("62")).qr).toEqual({ side: "stacked", size: "m" });
+    expect(setQrModulePx({ ...STANDARD.zone, length_mm: 25, qr: { side: "stacked", size: "l" } }, "zone", 8, paper("62")).qr).toEqual({ side: "stacked", size: "l", module_px: 8 });
+  });
+
+  it("entscheidet nach Länge, Drehung und Lage neu, mit dem Wert, auf dem der Regler steht", () => {
+    const zone = STANDARD.zone;
+    // Schon so, wie es sein soll: dieselbe Gestaltung.
+    expect(refitQr(zone, "zone", paper("62"))).toBe(zone);
+    // 25 mm lang: kürzer als das Feld der Stufe (27 mm). Der Regler bleibt auf 8 Punkten, jetzt als module_px.
+    const short = refitQr({ ...zone, length_mm: 25 }, "zone", paper("62"));
+    expect(short.qr).toEqual({ side: "left", size: "l", module_px: 8 });
+    expect(modulePx("zone", short.qr)).toBe(8);
+    // 28 mm lang (27,9 mm hoch): Die Stufe passt wieder, module_px fällt weg.
+    const fits = refitQr({ ...short, length_mm: 28 }, "zone", paper("62"));
+    expect(fits).toEqual({ ...zone, length_mm: 28 });
+    // Gedreht ist es 27,9 mm breit: Daneben fehlt der Rand an der Seite, übereinander passt die Stufe.
+    const turned = refitQr(setTurned(fits, true), "zone", paper("62"));
+    expect(turned.qr).toEqual({ side: "left", size: "l", module_px: 8 });
+    expect(refitQr(setQrSide(turned, "stacked"), "zone", paper("62")).qr).toEqual({ side: "stacked", size: "l" });
+    // Ein eigener Wert bleibt, wie er ist; ohne Papier gilt die Stufe.
+    const own = setQrModulePx(zone, "zone", 7, paper("62"));
+    expect(refitQr({ ...own, length_mm: 25 }, "zone", paper("62")).qr.module_px).toBe(7);
+    expect(refitQr(short, "zone", undefined).qr).toEqual({ side: "left", size: "l" });
+  });
+
   it("zeigt die Kante des QR-Codes ohne Ruhezone, deutsch mit Komma", () => {
     // Packung auf 62 mm bei 29 mm Länge: 6 bis 12 Punkte je Modul (docs/plan-0.8.md, Teil 3).
     expect([6, 7, 8, 9, 10, 11, 12].map((px) => formatMm(qrEdgeMm("package", px)))).toEqual(["10,7 mm", "12,4 mm", "14,2 mm", "16,0 mm", "17,8 mm", "19,6 mm", "21,3 mm"]);
@@ -242,6 +284,8 @@ describe("Schrift und QR-Code in mm", () => {
     // 62 mm bei 29 mm Länge: 6 bis 12; auf der 29-mm-Rolle bei 50 mm Länge sechs Größen (6 bis 11).
     expect(maxModulePx("package", paper("62"), LAYOUT)).toBe(12);
     expect(maxModulePx("package", paper("29"), { ...LAYOUT, length_mm: 50 })).toBe(11);
+    // Auch die größte geht hinaus: 11 Punkte sind dort module_px, denn das Feld der Stufe „groß“ (28 mm) passt nicht.
+    expect(setQrModulePx({ ...LAYOUT, length_mm: 50 }, "package", 11, paper("29")).qr.module_px).toBe(11);
     expect(maxModulePx("zone", paper("62"), LAYOUT)).toBe(9);
     // Übereinander und gedreht zählt die andere Richtung.
     expect(maxModulePx("package", paper("62"), STACKED)).toBe(12);
@@ -262,9 +306,31 @@ describe("Papier und Drehen", () => {
     expect(tall).toMatchObject({ paper: "29", package: { length_mm: 90 }, zone: { length_mm: 90 } });
     // Zwischen Endlosrollen bleibt die Länge.
     expect(withPaper({ ...DESIGN, package: { ...LAYOUT, length_mm: 50 } }, paper("29"), PAPERS).package.length_mm).toBe(50);
-    // Gedreht bleibt gedreht; neue Angaben kommen nicht dazu.
+    // Gedreht bleibt gedreht. Wo die QR-Stufen auch auf dem neuen Papier passen, kommen keine neuen Angaben dazu.
     expect(withPaper({ ...DESIGN, package: setTurned(LAYOUT, true) }, paper("29"), PAPERS).package.turned).toBe(true);
-    expect(JSON.stringify(withPaper(DESIGN, paper("29"), PAPERS))).not.toMatch(/size_mm|module_px|split|turned/);
+    expect(JSON.stringify(withPaper(DESIGN, paper("62x100"), PAPERS))).not.toMatch(/size_mm|module_px|split|turned/);
+    expect(JSON.stringify(withPaper({ ...STANDARD, paper: "62x100" }, paper("62"), PAPERS))).not.toMatch(/size_mm|module_px|split|turned/);
+  });
+
+  it("lässt den QR-Regler beim Papierwechsel, wo er steht: module_px nur, wo die Stufe nicht passt, zurück wieder ohne", () => {
+    // Auf 62 × 29 mm gestanzt (22,9 mm hoch) passen die Felder der Stufen (24 und 27 mm) nicht: Ihre Punkte gelten als module_px.
+    const dieCut = withPaper(STANDARD, paper("62x29"), PAPERS);
+    expect(dieCut.package.qr).toEqual({ side: "left", size: "m", module_px: 9 });
+    expect(dieCut.zone.qr).toEqual({ side: "left", size: "l", module_px: 8 });
+    expect([modulePx("package", dieCut.package.qr), modulePx("zone", dieCut.zone.qr)]).toEqual([9, 8]);
+    // Zurück auf 62 mm endlos: Die Stufen passen wieder, und es ist dieselbe Gestaltung wie vorher.
+    expect(withPaper(dieCut, paper("62"), PAPERS)).toEqual(STANDARD);
+    expect(sameDesign(withPaper({ ...STANDARD, package: filled(STANDARD.package), zone: filled(STANDARD.zone) }, paper("62x29"), PAPERS), dieCut)).toBe(true);
+    // Auf der 29-mm-Rolle passt nur die Stufe der Packung („mittel“, 24 mm), die der Zone („groß“, 27 mm) nicht.
+    const narrow = withPaper(dieCut, paper("29"), PAPERS);
+    expect([narrow.package.qr, narrow.zone.qr]).toEqual([
+      { side: "left", size: "m" },
+      { side: "left", size: "l", module_px: 8 },
+    ]);
+    // Ein eigener Wert bleibt bei jedem Papier.
+    const own = { ...STANDARD, package: setQrModulePx(STANDARD.package, "package", 7, paper("62")) };
+    expect(withPaper(own, paper("62x29"), PAPERS).package.qr.module_px).toBe(7);
+    expect(withPaper(withPaper(own, paper("62x29"), PAPERS), paper("62"), PAPERS)).toEqual(own);
   });
 
   it("weiß, wann das Papier dreht", () => {

@@ -37,8 +37,12 @@ import { displacedLines, type DisplacedLine } from "./model";
 
 const REASONS: readonly RemovalReason[] = ["consumed", "discarded", "mistake"];
 
-/** Seit 0.8.0 fragt das Entnehmen nicht mehr nach dem Grund: Hier steht, wo er sich ändern lässt. */
-const REASON_TEXT = "Den Grund setzt Stowly beim Entnehmen selbst: Abgelaufenes ist entsorgt, alles andere verbraucht. Hier lässt er sich ändern, auch auf „falsch erfasst“.";
+/**
+ * Seit 0.8.0 fragt das Entnehmen nicht mehr nach dem Grund: Hier steht, wo er sich ändern lässt. Das
+ * Scannen bucht wie schon vor 0.8.0 „verbraucht“, auch Abgelaufenes; „entsorgt“ nur über seinen Knopf.
+ */
+const REASON_TEXT =
+  "Den Grund setzt Stowly beim Entnehmen selbst: Abgelaufenes ist entsorgt, alles andere verbraucht; beim Scannen gilt verbraucht, außer man tippt „Entsorgt“. Hier lässt er sich ändern, auch auf „falsch erfasst“.";
 
 /** So lange nach einem Wiederherstellen sucht die Ansicht ein neues Ziel für den Fokus, wenn er verloren ging. */
 const FOLLOW_MS = 5000;

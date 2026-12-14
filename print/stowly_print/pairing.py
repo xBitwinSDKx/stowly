@@ -70,6 +70,7 @@ from stowly_print import __version__
 from stowly_print.certificate import (
     WARN_DAYS,
     CertificateFacts,
+    Purpose,
     TlsProblem,
     check_pair,
     covers,
@@ -79,6 +80,7 @@ from stowly_print.certificate import (
     hidden_from_service,
     path_text,
     read_facts,
+    read_file,
     read_purpose,
     secure_urls,
 )
@@ -833,12 +835,16 @@ OVERLAY_CMDLINE = re.compile(r"(?:^|\s)(?:overlayroot=(?!disabled(?:\s|$))\S+|bo
 PROTECTED = (
     "Der Schreibschutz ist an: Was {what} jetzt schriebe, wäre nach dem nächsten Neustart fort. Geändert ist "
     "nichts. So geht es:\n"
-    "  sudo bash {overlay} off\n"
+    "  {off}\n"
     "  sudo reboot\n"
     "  danach {again}\n"
     "  sudo bash {overlay} on\n"
     "  sudo reboot"
 )
+# Der erste Schritt in PROTECTED, wenn es overlay.sh unter /opt noch nicht gibt: ein Pi, auf dem Stowly nie
+# installiert war, mit Schreibschutz über raspi-config (das Paket unter /tmp ist nach dem Lauf fort). Dasselbe tut
+# overlay.sh off. „overlay.sh on" am Ende gibt es dann, nach der Installation.
+OVERLAY_OFF = "sudo raspi-config nonint do_overlayfs 1"
 PAIR_AGAIN = (
     "den Befehl aus der App noch einmal ausführen (ist der Code abgelaufen, in Stowly einen neuen erzeugen)"
 )
@@ -880,9 +886,13 @@ def write_protection(root: Path = Path("/")) -> bool:
 
 
 def refuse_when_protected(read_only: Callable[[], bool], *, what: str, again: str) -> None:
-    """``PairingStopped`` mit dem Weg über overlay.sh, wenn der Schreibschutz läuft; vor jedem Schreiben."""
+    """``PairingStopped`` mit dem Weg über overlay.sh, wenn der Schreibschutz läuft; vor jedem Schreiben.
+
+    Ausgeschaltet wird mit overlay.sh unter /opt, ohne das Skript (``OVERLAY_OFF``) mit raspi-config selbst.
+    """
     if read_only():
-        raise PairingStopped(PROTECTED.format(what=what, again=again, overlay=OVERLAY_SCRIPT))
+        off = f"sudo bash {OVERLAY_SCRIPT} off" if Path(OVERLAY_SCRIPT).is_file() else OVERLAY_OFF
+        raise PairingStopped(PROTECTED.format(what=what, again=again, off=off, overlay=OVERLAY_SCRIPT))
 
 
 def read_state(path: Path) -> dict[str, Any] | None:
@@ -959,12 +969,17 @@ def foreign_message(found: ForeignCertificate) -> str:
 
 def installed_knows_cert(run: Run = subprocess.run) -> bool:
     """Kennt das installierte Programm den Befehl ``cert`` schon? Bei einem Update von 0.7.x läuft
-    ``pair --start`` noch vor der Installation, und die Meldung nennte einen Befehl, den es noch nicht gibt."""
+    ``pair --start`` noch vor der Installation, und die Meldung nennte einen Befehl, den es noch nicht gibt.
+
+    Gefragt wird isoliert (``-I``): pi/install.sh startet ``pair --start`` mit PYTHONPATH auf den Druckdienst aus
+    dem Paket, und mit ``-P`` allein lüde auch das installierte Python ihn von dort statt aus seinem venv. ``-I``
+    übergeht PYTHONPATH und die übrigen PYTHON*-Variablen; das site-packages des venv samt den Systempaketen bleibt.
+    """
     if not Path(PROGRAM).is_file():
         return False
     try:
         result = run(
-            [PROGRAM, "-P", "-m", "stowly_print", "cert", "--help"],
+            [PROGRAM, "-I", "-m", "stowly_print", "cert", "--help"],
             capture_output=True,
             timeout=60,
             check=False,
@@ -1955,6 +1970,26 @@ class OwnCertificate:
     notes: tuple[str, ...]  # nicht falsch, aber gut zu wissen
 
 
+def _check_copies(
+    certificate: Path, key: Path, chain: bytes, secret: bytes, *, run: Run
+) -> tuple[CertificateFacts, Purpose]:
+    """``check_pair``, ``read_facts`` und ``read_purpose`` auf Kopien von ``chain`` und ``secret``, in einem eigenen
+    Ordner (0700, wie in ``check_key_pair``): ``load_cert_chain`` und openssl lesen nur Dateien. ``TlsProblem``
+    nennt ``certificate`` und ``key``, nie die Kopien."""
+    with tempfile.TemporaryDirectory(prefix="stowly-cert-") as work:
+        copies = (Path(work) / "pi.crt", Path(work) / "pi.key")
+        copies[0].write_bytes(chain)
+        copies[1].write_bytes(secret)
+        try:
+            check_pair(*copies)
+            return read_facts(copies[0], run=run), read_purpose(copies[0], run=run)
+        except TlsProblem as exc:
+            text = str(exc)
+            for copy, original in zip(copies, (certificate, key), strict=True):
+                text = text.replace(str(copy), str(original))
+            raise TlsProblem(text) from None
+
+
 def check_own_certificate(
     paths: Paths, certificate: Path, key: Path, *, moment: datetime, run: Run = subprocess.run
 ) -> OwnCertificate:
@@ -1964,18 +1999,22 @@ def check_own_certificate(
 
     Braucht weder root noch eine Konfiguration: So prüft pi/install.sh ``--cert`` und ``--key``, bevor es etwas
     installiert (``cert --own … --check``), und legt sie danach mit ``use_own_certificate`` ab.
+
+    Beide Dateien liest es genau einmal; geprüft werden Kopien dieser Bytes (``_check_copies``). Ändert sich eine
+    Datei während der Prüfung, etwa weil eine Erneuerung sie gerade neu ablegt, kommt so trotzdem nur nach
+    ``eigen/``, was geprüft ist. Ein Vergleich vorher und nachher übersähe eine Datei, die hin- und zurückgetauscht
+    wird.
     """
     notes: list[str] = []
     try:
-        check_pair(certificate, key)
-        facts = read_facts(certificate, run=run)
-        purpose = read_purpose(certificate, run=run)
-        chain, secret = certificate.read_bytes(), key.read_bytes()
+        chain, secret = read_file(certificate, "Das Zertifikat"), read_file(key, "Der Schlüssel")
+        facts, purpose = _check_copies(certificate, key, chain, secret, run=run)
     except TlsProblem as exc:
         raise PairingError(f"{exc} Nichts geändert.") from None
     except OSError as exc:
+        # Gelesen ist da schon alles: Nur die Kopien ließen sich nicht ablegen.
         raise PairingError(
-            f"{exc.filename or certificate} ist nicht lesbar ({exc.strerror or exc})."
+            f"Für die Prüfung ließ sich keine Kopie ablegen ({exc.strerror or exc}). Nichts geändert."
         ) from None
     if re.search(rb"-----BEGIN (?:[A-Z0-9]+ )?PRIVATE KEY-----", chain):
         raise PairingError(CERT_KEY_INSIDE.format(certificate=certificate))

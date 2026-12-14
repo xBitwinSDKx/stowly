@@ -10,7 +10,7 @@ import { CopyField } from "@/ui/CopyField";
 import { useHouseholdPaper } from "./paper";
 import { ProbeResult } from "./PrinterCard";
 import styles from "./PrintersPage.module.css";
-import { rememberCertificate } from "./reported";
+import { forgetCertificate, rememberCertificate, reportedCertificate } from "./reported";
 
 /** So oft fragt die App nach, solange der Pi wartet oder sich einrichtet (nur bei sichtbarer Seite). */
 export const PAIRING_POLL_MS = 3_000;
@@ -93,13 +93,20 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
     waiting,
   );
 
-  // Gekoppelt: einmal melden.
+  // Gekoppelt: einmal melden. Das Koppeln stellt ein neues Zertifikat von Stowly aus: Was der Pi vorher
+  // beim Prüfen gemeldet hat, gilt nicht mehr, sonst warnte die Seite weiter mit dem alten Ablauf. Hier
+  // gleich vergessen: bevor die Seite die neue Kopplung geladen hat, und auch, wenn sie beim Prüfen keine
+  // kannte (reported.ts). Ein eigenes Zertifikat lässt das Koppeln stehen (seit 0.8.0), und mit ihm gilt,
+  // was der Pi dazu gemeldet hat.
   const announced = useRef<string | null>(null);
   useEffect(() => {
     if (pairing?.state !== "paired" || announced.current === pairing.id) {
       return;
     }
     announced.current = pairing.id;
+    if (pairing.printer_id && reportedCertificate(pairing.printer_id)?.origin !== "own") {
+      forgetCertificate(pairing.printer_id);
+    }
     onPaired?.(pairing);
   }, [pairing, onPaired]);
 
@@ -138,7 +145,8 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
     setProbe({ status: "busy" });
     try {
       const result = await core.printers.probe(target.id);
-      rememberCertificate(target.id, result.health);
+      // Gemeldet unter eben dieser Kopplung: Ihren Ablauf nennt der Server danach in `paired_printers`.
+      rememberCertificate(target.id, result.health, pairing?.pi?.not_after ?? null);
       setProbe({ status: "done", probe: result });
     } catch (caught) {
       setProbe({ status: "failed", message: errorText(caught, { not_found: "Diesen Drucker gibt es nicht mehr." }) });

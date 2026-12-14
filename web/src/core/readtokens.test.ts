@@ -1,12 +1,13 @@
 /**
  * Zugänge für andere Programme (seit 0.8.0; docs/plan-0.8.md, Teil 6): der echte Kern (src/core/admin.ts,
- * nachgeladen) gegen die Nachbildung des Servers, mit Höchstzahl, „gibt es nicht mehr“, offline und einem
- * Server vor 0.8.0.
+ * nachgeladen) gegen die Nachbildung des Servers, mit Höchstzahl, „gibt es nicht mehr“, einem gesperrten
+ * Gerät, offline und einem Server vor 0.8.0.
  */
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ENDPOINTS, LIMITS, READ_TOKEN_TEXTS, readTokensFull } from "@/contract";
 
+import { FAKE_PASSWORD } from "./testing/fake-api";
 import { disposeAll, expectCoreError, signedIn, start } from "./testing/harness";
 
 afterEach(disposeAll);
@@ -82,7 +83,7 @@ describe("Zugänge für andere Programme", () => {
     await expectCoreError(core.readTokens.remove(""), "not_found");
   });
 
-  it("nennt das Gerät mit seinem heutigen Namen; ein gesperrtes Gerät beendet seine Zugänge nicht", async () => {
+  it("nennt das Gerät mit seinem heutigen Namen", async () => {
     const { core } = await signedIn();
     const created = await core.readTokens.create({ name: "Home Assistant", kind: "api" });
     const self = (await core.devices.list()).find((device) => device.current);
@@ -92,6 +93,24 @@ describe("Zugänge für andere Programme", () => {
     await core.devices.rename(self.id, "Laptop");
     expect((await core.readTokens.list()).tokens[0]).toMatchObject({ created_by: "Laptop", created_by_id: self.id });
     expect(created.token.created_by_id).toBe(self.id);
+  });
+
+  it("ein gesperrtes Gerät beendet seine Zugänge nicht", async () => {
+    const { core, server, another, dbName } = await signedIn();
+    // Ein zweites Gerät legt eine Kalender-Adresse an; dieses Gerät sperrt es danach.
+    const phone = await another({ dbName: `${dbName}-handy` });
+    await phone.session.login(FAKE_PASSWORD, "Handy");
+    const calendar = await phone.readTokens.create({ name: "Kalender", kind: "calendar" });
+    const phoneId = calendar.token.created_by_id ?? "";
+    const self = (await core.devices.list()).find((device) => device.current);
+    expect(phoneId).not.toBe("");
+    expect(phoneId).not.toBe(self?.id);
+    await core.devices.revoke(phoneId);
+    expect((await core.devices.list()).find((device) => device.id === phoneId)?.revoked_at).not.toBeNull();
+
+    // Der Schlüssel gilt weiter, und der Zugang steht in der Liste, mit dem gesperrten Gerät als Herkunft.
+    expect(server.useReadToken(calendar.secret, "calendar")).toBe(true);
+    expect((await core.readTokens.list()).tokens.find((token) => token.id === calendar.token.id)).toMatchObject({ created_by: "Handy", created_by_id: phoneId });
   });
 
   it("braucht den Server und eine Anmeldung", async () => {

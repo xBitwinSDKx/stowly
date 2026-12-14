@@ -713,7 +713,13 @@ class HttpsStatus(Model):
     addresses: list[SetupAddress] = Field(description="Höchstens 10, gelernte zuerst.")
     origins: list[str] = Field(description="HTTPS-Ursprünge der App, etwa https://192.168.1.10:8443.")
     seen_at: Timestamp | None = Field(description="Letzte angemeldete Anfrage über den HTTPS-Listener.")
-    via_https: bool = Field(description="Diese Anfrage kam über den HTTPS-Listener von Stowly.")
+    via_https: bool = Field(
+        description=(
+            "Diese Anfrage kam direkt über den HTTPS-Listener von Stowly. Seit 0.8.0 false, wenn sie Kopfzeilen "
+            "eines Reverse Proxy trägt (Forwarded, X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host, "
+            "X-Real-IP): Dann sieht das Gerät das Zertifikat des Proxy, nicht das von Stowly."
+        )
+    )
     ca: CaInfo | None = Field(description="null = keine nutzbare CA (problem sagt warum).")
     certificate: CertificateInfo | None
 
@@ -1248,6 +1254,13 @@ LABEL_QR_STAGE_MODULE_PX: dict[str, dict[str, int]] = {
     "package": {"s": 6, "m": 9, "l": 11},
     "zone": {"s": 6, "m": 7, "l": 8},
 }
+# Seit 0.8.0: das Feld des QR-Codes einer Stufe in mm, samt Ruhezone, wie der Generator es ohne module_px
+# druckt. Es ist größer als das Feld mit module_px gleich LABEL_QR_STAGE_MODULE_PX, denn die Stufen haben
+# mehr Ruhezone. Die App sieht daran, ob die Stufe in eine Lage passt.
+LABEL_QR_STAGE_MM: dict[str, dict[str, float]] = {
+    "package": {"s": 14.0, "m": 24.0, "l": 28.0},
+    "zone": {"s": 18.5, "m": 23.0, "l": 27.0},
+}
 # Vorschau: Die App wartet so lange nach der letzten Änderung, bevor sie fragt; mehr Vorschauen
 # zugleich lehnt der Server mit 429 (rate_limited) ab.
 LABEL_PREVIEW_DEBOUNCE_MS = 300
@@ -1333,7 +1346,7 @@ class LabelQr(Model):
             "Seit 0.8.0: Punkte je Modul bei 300 dpi; gilt statt size. Die Kante ohne Ruhezone ist "
             "Module × module_px (LABEL_QR_MODULES), dazu je Seite LABEL_QR_QUIET_MODULES Module Ruhezone. "
             "Passt das nicht aufs Etikett, lehnt der Server die Gestaltung ab (loc qr.module_px). null = "
-            "size gilt; LABEL_QR_STAGE_MODULE_PX nennt die Punkte der Stufen."
+            "size gilt; LABEL_QR_STAGE_MODULE_PX nennt die Punkte der Stufen, LABEL_QR_STAGE_MM ihr Feld."
         ),
     )
     split: int | None = Field(

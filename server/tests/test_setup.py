@@ -306,6 +306,33 @@ def test_behind_a_reverse_proxy_the_ports_are_not_learned(secure):
         assert [entry["address"] for entry in https["addresses"]] == ["nas.local"]
 
 
+def test_behind_a_reverse_proxy_on_the_https_listener_only_via_https_changes(secure):
+    """Seit 0.8.0: Leitet ein Reverse Proxy auf den HTTPS-Listener weiter, sieht das Gerät das Zertifikat des
+    Proxy; ``via_https`` ist dann false. Sonst lernt der Server wie bisher: „zuletzt über HTTPS gesehen", die
+    Adresse aus Host und den Ursprung aus Origin, nur keinen Port."""
+    proxy = {"X-Forwarded-For": "192.168.1.60"}
+    with TestClient(create_app(secure), base_url="https://nas.local:8444") as client:
+        device = Device(client, "Handy")
+        result = status(client, device, **proxy)
+        https = result["https"]
+        assert https["via_https"] is False and timeutil.is_timestamp(https["seen_at"])
+        assert next(step for step in result["steps"] if step["id"] == "https")["ready"] is True
+        assert (https["port"], https["port_source"], https["http_port"]) == (8443, "default", None)
+        assert https["addresses"] == [{"address": "nas.local", "source": "learned", "in_certificate": True}]
+
+        with_origin = {**proxy, "Origin": "https://stowly.example"}
+        changed = change(client, device, headers=with_origin, finished=False)
+        assert changed.status_code == 200, changed.text
+        https = changed.json()["https"]
+        assert https["via_https"] is False
+        assert https["origins"] == ["https://nas.local:8443", "https://stowly.example"]
+
+        # Dieselbe Anfrage ohne die Kopfzeilen kommt direkt: Erst sie lernt den Port.
+        https = status(client, device)["https"]
+        assert https["via_https"] is True
+        assert (https["port"], https["port_source"]) == (8444, "learned")
+
+
 @pytest.mark.parametrize(
     "host", ["localhost:8010", "127.0.0.1:8010", "[::1]:8010", "diskstation:8010", "8.8.8.8", "evil.example"]
 )

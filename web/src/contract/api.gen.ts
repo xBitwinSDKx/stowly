@@ -72,6 +72,8 @@ export const LABEL_QR_QUIET_MODULES = 3;
 export const LABEL_FONT_MM_STAGES = {"package": {"title": {"s": 3.4, "m": 4.2, "l": 5.2}, "subtitle": {"s": 2.4, "m": 2.8, "l": 3.4}, "quantity": {"s": 2.4, "m": 2.8, "l": 3.4}, "brand": {"s": 2.4, "m": 2.8, "l": 3.4}, "best_before": {"s": 3.2, "m": 4.2, "l": 5.2}, "stored": {"s": 2.4, "m": 2.8, "l": 3.4}, "id": {"s": 4.8, "m": 6.0, "l": 7.2}, "zone": {"s": 2.4, "m": 2.8, "l": 3.4}, "text": {"s": 2.4, "m": 2.8, "l": 3.4}}, "zone": {"title": {"s": 4.2, "m": 5.6, "l": 7.0}, "subtitle": {"s": 2.6, "m": 3.2, "l": 4.0}, "text": {"s": 2.6, "m": 3.2, "l": 4.0}}};
 /** Etiketten: Punkte je Modul des QR-Codes je Art und Stufe (LabelSize) bei 300 dpi. */
 export const LABEL_QR_STAGE_MODULE_PX = {"package": {"s": 6, "m": 9, "l": 11}, "zone": {"s": 6, "m": 7, "l": 8}};
+/** Etiketten: Feld des QR-Codes samt Ruhezone in mm je Art und Stufe (LabelSize), wie der Server es ohne module_px druckt. */
+export const LABEL_QR_STAGE_MM = {"package": {"s": 14.0, "m": 24.0, "l": 28.0}, "zone": {"s": 18.5, "m": 23.0, "l": 27.0}};
 /**
  * Eingabegrenzen des Vertrags: Zeichen bei Texten, Anzahl bei Listen, Tage bei Fristen.
  * Kern und Attrappe prüfen damit, bevor ein Befehl entsteht (src/contract/input.ts).
@@ -1129,7 +1131,7 @@ export interface HttpsStatus {
   origins: string[];
   /** Letzte angemeldete Anfrage über den HTTPS-Listener. */
   seen_at: string | null;
-  /** Diese Anfrage kam über den HTTPS-Listener von Stowly. */
+  /** Diese Anfrage kam direkt über den HTTPS-Listener von Stowly. Seit 0.8.0 false, wenn sie Kopfzeilen eines Reverse Proxy trägt (Forwarded, X-Forwarded-For, X-Forwarded-Proto, X-Forwarded-Host, X-Real-IP): Dann sieht das Gerät das Zertifikat des Proxy, nicht das von Stowly. */
   via_https: boolean;
   /** null = keine nutzbare CA (problem sagt warum). */
   ca: CaInfo | null;
@@ -1278,7 +1280,7 @@ export interface LabelQr {
   side: LabelQrSide;
   /** Die kleinste Stufe scannt noch sicher (mindestens 6 Pixel je Modul). */
   size: LabelSize;
-  /** Seit 0.8.0: Punkte je Modul bei 300 dpi; gilt statt size. Die Kante ohne Ruhezone ist Module × module_px (LABEL_QR_MODULES), dazu je Seite LABEL_QR_QUIET_MODULES Module Ruhezone. Passt das nicht aufs Etikett, lehnt der Server die Gestaltung ab (loc qr.module_px). null = size gilt; LABEL_QR_STAGE_MODULE_PX nennt die Punkte der Stufen. */
+  /** Seit 0.8.0: Punkte je Modul bei 300 dpi; gilt statt size. Die Kante ohne Ruhezone ist Module × module_px (LABEL_QR_MODULES), dazu je Seite LABEL_QR_QUIET_MODULES Module Ruhezone. Passt das nicht aufs Etikett, lehnt der Server die Gestaltung ab (loc qr.module_px). null = size gilt; LABEL_QR_STAGE_MODULE_PX nennt die Punkte der Stufen, LABEL_QR_STAGE_MM ihr Feld. */
   module_px?: number | null;
   /** Seit 0.8.0, nur bei side = stacked: so viele der Felder (fields, von oben) stehen über dem QR-Code, die übrigen darunter. null = 0; mehr, als Felder da sind, zählt wie alle. Bei left und right verwirft der Server den Wert (null): Dieselbe Gestaltung ergibt so dieselbe Vorlage. */
   split?: number | null;

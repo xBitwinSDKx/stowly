@@ -202,8 +202,11 @@ describe("Lösch-Historie", () => {
   it("sagt, dass Stowly den Grund beim Entnehmen setzt und er sich hier ändern lässt, auch auf „falsch erfasst“ (seit 0.8.0)", async () => {
     const core = renderApp({}, ROUTES.history);
     await ready();
+    // Beim Scannen bleibt auch Abgelaufenes „verbraucht“, außer man tippt dort „Entsorgt“: Das sagt der Satz mit.
     expect(
-      screen.getByText(/Den Grund setzt Stowly beim Entnehmen selbst: Abgelaufenes ist entsorgt, alles andere verbraucht\. Hier lässt er sich ändern, auch auf „falsch erfasst“\./),
+      screen.getByText(
+        /Den Grund setzt Stowly beim Entnehmen selbst: Abgelaufenes ist entsorgt, alles andere verbraucht; beim Scannen gilt verbraucht, außer man tippt „Entsorgt“\. Hier lässt er sich ändern, auch auf „falsch erfasst“\./,
+      ),
     ).toBeInTheDocument();
 
     const target = value(core.data.removedPackages).find((pkg) => pkg.removal_reason === "consumed");

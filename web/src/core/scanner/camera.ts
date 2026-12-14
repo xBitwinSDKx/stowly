@@ -7,6 +7,9 @@
  *   es der eindeutig kürzeste Name unter den Rückkameras, denn die übrigen Linsen tragen einen
  *   Zusatz („Triple", „Dual Wide", „Ultraweitwinkel", „Tele"). Nach Fähigkeiten sehen Haupt- und
  *   Dual-Kamera gleich aus; bis 0.7 gewann am Pro-iPhone die zuerst genannte Dual-Kamera.
+ * - Nennt die Liste keine Blickrichtung (Safari vor 17), zählt als Rückkamera, was nicht nach
+ *   vorderer klingt (`FRONT_NAME`). Blickt die am kürzesten Namen erkannte Kamera nach dem Öffnen
+ *   doch nach vorn, gilt sie nicht: Dann wählt der Scanner wie ohne brauchbare Namen.
  * - iPhone: Die Mehrfachkamera („Triple", „Dual Wide") wechselt selbstständig die Linse
  *   (WebKit 262416). Gemieden wird sie, weil sie nicht die Hauptkamera ist; die Wahl merkt sich
  *   die App (`prefs.scan_camera_id`) und prüft beim Start nur noch den Namen.
@@ -193,8 +196,13 @@ export async function listCameras(): Promise<CameraInfo[]> {
  */
 export const MAIN_CAMERA_NAMES: readonly string[] = ["Back Camera", "Rückkamera", "Kamera auf der Rückseite", "Rückseitige Kamera"];
 
-/** Namen, die eine Kamera ohne bekannte Blickrichtung als vordere verraten. */
-const FRONT_NAME = /front|vorder|user|selfie|facetime|truedepth/i;
+/**
+ * Namen, die eine Kamera ohne bekannte Blickrichtung als vordere verraten. Französisch („avant"),
+ * Italienisch („anteriore") und Niederländisch („voorzijde", „voorkant") stehen dabei, weil die
+ * Frontkamera dort kürzer heißt als die Hauptkamera; in den Namen der Rückkameras („arrière",
+ * „posteriore", „achterzijde", „achterkant") kommt keiner dieser Wortteile vor.
+ */
+const FRONT_NAME = /front|vorder|user|selfie|facetime|truedepth|avant|anterior|voorzijde|voorkant/i;
 
 function nameKey(label: string): string {
   return label.trim().replace(/\s+/g, " ").toLowerCase();

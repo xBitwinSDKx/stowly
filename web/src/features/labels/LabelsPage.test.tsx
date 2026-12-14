@@ -421,17 +421,19 @@ describe("Etiketten gestalten", () => {
   it("zeigt beim Papierwechsel, was nicht passt, und wechselt beim Speichern zur betroffenen Etikettenart", async () => {
     const core = renderApp({}, ROUTES.labels);
     await ready();
-    // Mit der Vorgabe passt der QR-Code nicht auf 62 × 29 mm gestanzt (dort sind knapp 23 mm bedruckbar).
+    // Auf 62 × 29 mm gestanzt sind knapp 23 mm bedruckbar: Das Feld der QR-Stufe der Vorgabe (24 mm) passt nicht. Der
+    // Regler bleibt auf 16,0 mm, jetzt als module_px, und so passt der QR-Code; zu viel sind nur die Felder.
     await userEvent.selectOptions(screen.getByLabelText("Papier für alle Drucker"), "62 × 29 mm gestanzt");
-    const qrSentence = "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder ein größeres Papier nehmen.";
-    expect(await screen.findByText(qrSentence, {}, { timeout: 2000 })).toBeInTheDocument();
+    expect(slider("Größe des QR-Codes")).toHaveAttribute("aria-valuetext", "16,0 mm");
+    const fieldsSentence = "Für so viele Felder ist das Etikett zu klein: ein Feld weglassen oder kleiner wählen.";
+    expect(await screen.findByText(fieldsSentence, {}, { timeout: 2000 })).toBeInTheDocument();
     // Das alte Bild passt nicht mehr dazu: Es steht nicht mehr da.
     expect(screen.queryByRole("img", { name: "Vorschau des Packungs-Etiketts" })).not.toBeInTheDocument();
 
-    slide("Größe des QR-Codes", 6);
     await userEvent.click(screen.getByRole("switch", { name: "Größe · Marke" }));
     expect(await screen.findByRole("img", { name: "Vorschau des Packungs-Etiketts" }, { timeout: 2000 })).toBeInTheDocument();
-    // Gespeichert wird beides: Am Zonen-Etikett ist der QR-Code noch zu groß. Die Seite wechselt dorthin.
+    // Gespeichert wird beides: Am Zonen-Etikett ist der QR-Code auch mit den Punkten der Stufe zu groß. Die Seite wechselt dorthin.
+    const qrSentence = "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder ein größeres Papier nehmen.";
     await userEvent.click(button("Speichern"));
     expect(await screen.findByRole("alert")).toHaveTextContent(`Zonen-Etikett: ${qrSentence}`);
     expect(within(screen.getByRole("radiogroup", { name: "Etikettenart" })).getByRole("radio", { name: "Zone" })).toHaveAttribute("aria-checked", "true");
@@ -439,7 +441,62 @@ describe("Etiketten gestalten", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     await userEvent.click(button("Speichern"));
     expect(await screen.findByText(/Gestaltung gespeichert/)).toBeInTheDocument();
-    expect((await core.labels.design()).design).toMatchObject({ paper: "62x29", package: { length_mm: null, qr: { module_px: 6 } }, zone: { qr: { module_px: 6 } } });
+    expect((await core.labels.design()).design).toMatchObject({ paper: "62x29", package: { length_mm: null, qr: { size: "m", module_px: 9 } }, zone: { qr: { module_px: 6 } } });
+  });
+
+  it("lässt den QR-Regler beim Papierwechsel stehen: Hin und zurück ändert nichts, auf 62 × 29 mm gilt 16,0 mm als module_px", async () => {
+    const { core, asked } = recording(mock());
+    const save = vi.spyOn(core.labels, "save");
+    renderWith(core);
+    await ready();
+    await waitFor(() => expect(asked).toHaveLength(1));
+    const paperSelect = screen.getByLabelText("Papier für alle Drucker");
+    // Hin und zurück: Auf 62 mm endlos passt die Stufe wieder, es ist wieder die Vorgabe.
+    await userEvent.selectOptions(paperSelect, "62 × 29 mm gestanzt");
+    await userEvent.selectOptions(paperSelect, "62 mm endlos");
+    expect(isLocked(button("Speichern"))).toBe(true);
+    await waitFor(() => expect(asked.length).toBeGreaterThan(1), { timeout: 2000 });
+    expect(asked.filter((input) => input.paper === "62").map((input) => JSON.stringify(input.layout)).filter((layout) => SINCE_080.test(layout))).toEqual([]);
+
+    // Auf 62 × 29 mm: Der Regler auf 8 und zurück auf 9 Punkte (16,0 mm) bleibt module_px; die Stufe passt dort nicht.
+    await userEvent.selectOptions(paperSelect, "62 × 29 mm gestanzt");
+    await userEvent.click(screen.getByRole("switch", { name: "Größe · Marke" }));
+    slide("Größe des QR-Codes", 8);
+    slide("Größe des QR-Codes", 9);
+    expect(slider("Größe des QR-Codes")).toHaveAttribute("aria-valuetext", "16,0 mm");
+    expect(await screen.findByRole("img", { name: "Vorschau des Packungs-Etiketts" }, { timeout: 2000 })).toBeInTheDocument();
+    expect(screen.queryByText(/^Der QR-Code ist für dieses Etikett zu groß/)).not.toBeInTheDocument();
+    await userEvent.click(button("Speichern"));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    expect(save.mock.calls[0]?.[0].package.qr).toEqual({ side: "left", size: "m", module_px: 9 });
+  });
+
+  it("entscheidet nach Länge, Drehung und Lage neu, ob der QR-Regler die Stufe oder module_px meint", async () => {
+    const { core, asked } = recording(mock());
+    renderWith(core);
+    await ready();
+    await choose("Etikettenart", "Zone");
+    await waitFor(() => expect(asked.at(-1)?.kind).toBe("zone"));
+    const lastZoneQr = () => asked.filter((input) => input.kind === "zone").at(-1)?.layout.qr;
+    const length = screen.getByLabelText("Länge in mm");
+    // 25 mm lang: kürzer als das Feld der Stufe „groß“ (27 mm). Der Regler bleibt auf 19,6 mm, als module_px.
+    await userEvent.clear(length);
+    await userEvent.type(length, "25");
+    await userEvent.tab();
+    expect(slider("Größe des QR-Codes")).toHaveAttribute("aria-valuetext", formatEdge(29 * 8));
+    await waitFor(() => expect(lastZoneQr()).toEqual({ side: "left", size: "l", module_px: 8 }), { timeout: 2000 });
+    expect(await screen.findByRole("img", { name: "Vorschau des Zonen-Etiketts" }, { timeout: 2000 })).toBeInTheDocument();
+    // 28 mm lang: Die Stufe passt wieder.
+    await userEvent.clear(length);
+    await userEvent.type(length, "28");
+    await userEvent.tab();
+    await waitFor(() => expect(lastZoneQr()).toEqual({ side: "left", size: "l" }), { timeout: 2000 });
+    // Gedreht ist es 27,9 mm breit: Daneben fehlt der Rand an der Seite, übereinander passt die Stufe.
+    await userEvent.click(screen.getByRole("switch", { name: "Um 90° drehen" }));
+    await waitFor(() => expect(lastZoneQr()).toEqual({ side: "left", size: "l", module_px: 8 }), { timeout: 2000 });
+    await choose("Lage des QR-Codes", "übereinander");
+    await waitFor(() => expect(lastZoneQr()).toEqual({ side: "stacked", size: "l" }), { timeout: 2000 });
+    expect(slider("Größe des QR-Codes")).toHaveAttribute("aria-valuetext", formatEdge(29 * 8));
   });
 
   it("bleibt ohne Server lesbar; Vorschau und Speichern brauchen ihn", async () => {

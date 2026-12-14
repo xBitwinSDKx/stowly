@@ -60,12 +60,13 @@ describe("Statistik", () => {
     expect(card("Anteil entsorgt")).toHaveTextContent(`(${String(stats.discarded)} von ${String(stats.consumed + stats.discarded)})`);
 
     // Säulen mit Beschreibung; „falsch erfasst" zählt nicht, das steht dabei. Seit 0.8.0 fragt das
-    // Löschen nicht mehr nach dem Grund: Falsch Erfasstes zählt, bis der Grund geändert ist.
+    // Löschen nicht mehr nach dem Grund: Falsch Erfasstes zählt, bis der Grund geändert ist. Ob als
+    // verbraucht oder entsorgt, hängt am Weg (beim Scannen auch Abgelaufenes als verbraucht).
     expect(screen.getByRole("img", { name: chartSummary(stats) })).toBeInTheDocument();
     expect(screen.getByRole("list", { name: "Legende" })).toHaveTextContent("VerbrauchtEntsorgt");
     expect(
       screen.getByText(
-        /Der Server zählt alle Packungen über die ganze Zeit\. Falsch Erfasstes zählt als verbraucht \(abgelaufen als entsorgt\), bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht\./,
+        /Der Server zählt alle Packungen über die ganze Zeit\. Falsch Erfasstes zählt als verbraucht oder entsorgt, bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht\./,
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Zur Lösch-Historie" })).toHaveAttribute("href", ROUTES.history);
@@ -145,7 +146,7 @@ describe("Statistik", () => {
     await ready();
     expect(await screen.findByRole("heading", { name: "Nichts verbraucht oder entsorgt" })).toBeInTheDocument();
     expect(screen.getByText(/wurde keine Packung als verbraucht oder entsorgt entnommen/)).toHaveTextContent(
-      /Sobald das geschieht, steht es hier\. Falsch Erfasstes zählt als verbraucht \(abgelaufen als entsorgt\), bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht\.$/,
+      /Sobald das geschieht, steht es hier\. Falsch Erfasstes zählt als verbraucht oder entsorgt, bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht\.$/,
     );
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Je Zone" })).not.toBeInTheDocument();
