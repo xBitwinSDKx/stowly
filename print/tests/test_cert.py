@@ -9,7 +9,9 @@ import dataclasses
 import json
 import logging
 import os
+import shutil
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -212,6 +214,104 @@ def test_a_second_own_certificate_keeps_the_first_and_copies_stay_one_per_conten
 def test_without_a_restart_cert_own_says_how(pi):
     pi.restarts.works = False
     assert "Jetzt den Dienst neu starten: sudo systemctl restart stowly-print" in pi.own()
+
+
+# --- Für pi/install.sh --cert (seit 0.8.0) -------------------------------------------------------
+
+
+def test_the_check_alone_changes_nothing_and_needs_no_root(pi, monkeypatch):
+    monkeypatch.setattr(pairing, "_root_or_windows", lambda: False)
+    before = unchanged(pi)
+    lines = pairing.own_certificate_check(
+        pi.paths, pi.home / "pi.crt", pi.home / "pi.key", run=openssl_says(SERVER_ONLY)
+    )
+    assert lines[0].startswith(
+        f"{pi.home / 'pi.crt'} und {pi.home / 'pi.key'} taugen für HTTPS (Aussteller Meine Heim-CA, gültig bis "
+    )
+    assert lines[-1] == (
+        f"Geprüft, geändert ist nichts. Einspielen: {pairing.CERT_COMMAND} --own {pi.home / 'pi.crt'} "
+        f"{pi.home / 'pi.key'}"
+    )
+    assert unchanged(pi) == before and not pi.paths.own.exists() and pi.restarts.calls == 0
+
+
+@pytest.mark.skipif(shutil.which("openssl") is None, reason="openssl fehlt hier")
+def test_the_check_alone_needs_only_the_standard_library(pi):
+    """pi/install.sh prüft --cert mit dem python3 des Systems, bevor ein Paket da ist (``cert --own … --check``).
+    Darum hier ohne site-packages (``-S``), das Paket aus seinem Ordner, wie in test_pairing.py für
+    ``pair --start``; openssl ist das echte."""
+    before = unchanged(pi)
+    own = ["--own", str(pi.home / "pi.crt"), str(pi.home / "pi.key"), "--check"]
+    result = subprocess.run(
+        [sys.executable, "-S", "-m", "stowly_print", "cert", *own]
+        + ["--config", str(pi.paths.config), "--tls-dir", str(pi.paths.tls)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+        cwd=Path(pairing.__file__).resolve().parents[1],
+        env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "taugen für HTTPS (Aussteller Meine Heim-CA" in result.stdout
+    assert "    Geprüft, geändert ist nichts. Einspielen: " in result.stdout
+    assert unchanged(pi) == before and not pi.paths.own.exists()
+
+
+def test_the_check_alone_refuses_like_cert_own_and_needs_no_configuration(pi):
+    pi.paths.config.unlink()
+    with_password(pi)
+    with pytest.raises(pairing.PairingError, match="Der Schlüssel ist mit Kennwort geschützt"):
+        pairing.own_certificate_check(pi.paths, pi.home / "pi.crt", pi.home / "pi.key")
+    uncovered(pi)
+    with pytest.raises(pairing.PairingError, match="Das Zertifikat deckt keine Adresse der App"):
+        pairing.own_certificate_check(
+            pi.paths, pi.home / "pi.crt", pi.home / "pi.key", run=openssl_says(SERVER_ONLY)
+        )
+    assert not pi.paths.config.exists() and not pi.paths.own.exists()
+
+
+def test_without_restart_cert_own_leaves_the_service_to_install_sh(pi):
+    lines = pi.own(restart=False)
+    assert pi.restarts.calls == 0
+    assert "Es gilt ab dem nächsten Start des Dienstes." in lines
+    assert pi.config().https.certificate == pi.paths.own / "pi.crt"
+
+
+def test_a_configuration_that_already_names_eigen_stays_as_it_is(pi):
+    """So legt pi/install.sh --cert eine neue Konfiguration an: [https] gleich auf eigen/, mit Kommentaren."""
+    config = dataclasses.replace(
+        pi.config(), https=Listener("0.0.0.0", 8443, pi.paths.own / "pi.crt", pi.paths.own / "pi.key")
+    )
+    text = "# angelegt von pi/install.sh\n" + dump_config(config)
+    pi.paths.config.write_text(text, encoding="utf-8")
+    lines = pi.own(restart=False)
+    assert pi.paths.config.read_text(encoding="utf-8") == text
+    assert not pi.paths.config.with_name("stowly-print.toml.bak").exists()
+    assert lines[1] == f"[https] in {pi.paths.config} nutzt es schon."
+    assert (pi.paths.own / "pi.key").read_bytes() == (pi.home / "pi.key").read_bytes()
+
+
+def test_check_and_no_restart_on_the_command_line(pi, monkeypatch, capsys):
+    monkeypatch.setattr(pairing, "read_purpose", lambda path, run=None: Purpose(True, False))
+    monkeypatch.setattr(pairing, "write_protection", lambda: False)
+    restarts: list[str] = []
+    monkeypatch.setattr(pairing.ServiceControl, "restart", lambda self: restarts.append("neu") or True)
+    where = ["--config", str(pi.paths.config), "--tls-dir", str(pi.paths.tls)]
+    own = ["--own", str(pi.home / "pi.crt"), str(pi.home / "pi.key")]
+    before = unchanged(pi)
+    assert main(["cert", *where, *own, "--check"]) == 0
+    assert "taugen für HTTPS" in capsys.readouterr().out and unchanged(pi) == before
+    assert main(["cert", *where, *own, "--no-restart"]) == 0
+    assert "    Es gilt ab dem nächsten Start des Dienstes.\n" in capsys.readouterr().out
+    assert restarts == [] and pi.config().https.certificate == pi.paths.own / "pi.crt"
+    with_password(pi)
+    assert main(["cert", *where, *own, "--check"]) == 1
+    assert capsys.readouterr().err.startswith("cert: Der Schlüssel ist mit Kennwort geschützt")
+    for wrong in (["--check"], ["--no-restart"], ["--stowly", "--check"], [*own, "--check", "--no-restart"]):
+        with pytest.raises(SystemExit):
+            main(["cert", *where, *wrong])
 
 
 def expired(pi: Pi) -> None:

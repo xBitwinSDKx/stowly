@@ -21,6 +21,7 @@ import {
   olderPackage,
   parseQr,
   stockCount,
+  type HouseholdSettings,
   type Package,
   type Product,
   type ScanResult,
@@ -159,11 +160,20 @@ export function wasLastPackage(removed: Pick<Package, "id" | "product_id">, stoc
  * der Satz, dass das Produkt schon darauf steht)? Nur nach der letzten Packung eines bekannten
  * Produkts ohne Mindestbestand. Für ein Produkt mit Mindestbestand legt der Server den Eintrag
  * selbst an (docs/sync-protokoll.md, 7.6); die Bestandsansicht hält es ebenso
- * (features/stock/RemoveDialog.tsx). Nach einem Entnehmen als „falsch erfasst" fragt die Ansicht
- * gar nicht erst: Was es nie gab, fehlt auch nicht.
+ * (features/stock/removal.ts). Nach einem Entnehmen als „falsch erfasst" fragt die Ansicht
+ * gar nicht erst: Was es nie gab, fehlt auch nicht. Ob die Einkaufsliste überhaupt eingeschaltet
+ * ist, sagt `shoppingEnabled`.
  */
 export function offersShoppingList(removed: Pick<Package, "id" | "product_id">, product: Pick<Product, "min_stock"> | undefined, stock: readonly Package[]): boolean {
   return product !== undefined && product.min_stock === null && wasLastPackage(removed, stock);
+}
+
+/**
+ * Ist die Einkaufsliste eingeschaltet (seit 0.8.0)? Ein fehlender Schalter zählt als an, wie bei
+ * `featuresOf` in app/features.ts; die Scan-Ansicht darf von dort nichts holen (Importgrenzen).
+ */
+export function shoppingEnabled(settings: Pick<HouseholdSettings, "shopping_enabled"> | undefined): boolean {
+  return settings?.shopping_enabled !== false;
 }
 
 /** Steht das Produkt offen auf der Einkaufsliste (eigener oder automatischer Eintrag)? */

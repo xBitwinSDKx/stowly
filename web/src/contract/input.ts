@@ -9,7 +9,7 @@
  * Die Sätze sind für die Anzeige gedacht: Bei "invalid" zeigt die Oberfläche `message`.
  * Texte werden an den Rändern gekürzt (trim); geprüft wird die gekürzte Fassung.
  */
-import { LIMITS, type DirectPrinterConfig, type ServerPrinterConfig } from "./api.gen";
+import { LIMITS, type DirectPrinterConfig, type ReadTokenCreate, type ServerPrinterConfig } from "./api.gen";
 import { isValidBarcode } from "./barcode";
 import { MAX_STORE_COUNT } from "./core";
 import { CoreError } from "./errors";
@@ -56,6 +56,37 @@ export function checkDeviceName(value: unknown): string {
     throw invalidInput(`Der Name des Geräts ist zu lang (höchstens ${LIMITS.device_name} Zeichen).`);
   }
   return name;
+}
+
+/** Die Schalter der Funktionen in den Einstellungen des Haushalts (seit 0.8.0, `settings.update`). */
+export const FEATURE_SWITCHES = ["cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled"] as const;
+
+/** Ein Schalter der Funktionen (seit 0.8.0): nur an oder aus, nie leer. */
+export function checkFeatureSwitch(value: unknown): boolean {
+  if (typeof value !== "boolean") {
+    throw invalidInput("Ein Schalter ist an oder aus.");
+  }
+  return value;
+}
+
+/**
+ * Ein neuer Zugang für andere Programme (seit 0.8.0, `ReadTokenCreate`): der Name gekürzt, nicht leer
+ * und höchstens `LIMITS.read_token_name` Zeichen, die Art `api` oder `calendar`. Liefert die Angaben,
+ * wie sie zum Server gehen (er selbst kürzt nicht).
+ */
+export function checkReadTokenCreate(input: unknown): ReadTokenCreate {
+  const value = (typeof input === "object" && input !== null ? input : {}) as Partial<Record<keyof ReadTokenCreate, unknown>>;
+  const name = cleanText(value.name);
+  if (name === "") {
+    throw invalidInput("Der Zugang braucht einen Namen, etwa „Homepage“.");
+  }
+  if (name.length > LIMITS.read_token_name) {
+    throw invalidInput(`Der Name ist zu lang (höchstens ${LIMITS.read_token_name} Zeichen).`);
+  }
+  if (value.kind !== "api" && value.kind !== "calendar") {
+    throw invalidInput("Unbekannte Art des Zugangs.");
+  }
+  return { name, kind: value.kind };
 }
 
 /**

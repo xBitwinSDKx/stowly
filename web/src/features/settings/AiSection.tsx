@@ -1,14 +1,15 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useLocation } from "react-router";
 
-import { formatTimestamp, isCoreError, useCore, type AiCheck, type AiConfig, type AiModel } from "@/contract";
+import { formatTimestamp, isCoreError, ROUTES, useCore, type AiCheck, type AiConfig, type AiModel } from "@/contract";
 import { checkAiKey } from "@/contract/ai";
-import { AI_MODEL_OPTIONS, modelName } from "@/features/cook/texts";
-import { ConfirmDialog, errorText, List, ListRow, Notice, Section, Select, type NoticeTone } from "@/ui";
+import { useFeatures } from "@/app/features";
+import { AI_MODEL_OPTIONS, AI_SWITCHED_OFF, aiOffText, modelName } from "@/features/cook/texts";
+import { ConfirmDialog, errorText, List, ListRow, Notice, Section, Select, TextLink, type NoticeTone } from "@/ui";
 import { Button, Spinner, TextField, useToast } from "@/ui/base";
 import { CircleCheckIcon, ExternalLinkIcon, KeyIcon, PlugIcon, ShieldCheckIcon, TrashIcon, WarningIcon } from "@/ui/icons";
 
-import type { LoadedResource } from "./loaded";
+import { loadedValue, type LoadedResource } from "./loaded";
 import styles from "./SettingsPage.module.css";
 
 /** Was an Anthropic geht und was nicht (docs/plan-0.6.md, „Einstellungen"): immer sichtbar. */
@@ -23,6 +24,12 @@ const OFFLINE = "Dafür braucht es den Server, und der ist gerade nicht erreichb
 /** Die Sprungziele dieses Abschnitts: der Abschnitt selbst und der Hinweis zum Datenschutz. */
 const ANCHORS: ReadonlySet<string> = new Set(["ki", "ki-datenschutz"]);
 
+/** Seit 0.8.0: wo die Vorschläge ein- und ausgeschaltet werden. */
+const FEATURES = { pathname: ROUTES.settings, hash: "#funktionen" };
+
+/** Was „Entfernen“ vorher sagt. */
+const REMOVE_TEXT = "Stowly vergisst den Schlüssel. Vorschläge von Claude gibt es erst wieder mit einem neuen; die Such-Links zu Cookidoo und Chefkoch bleiben.";
+
 /** Der Ton des Ergebnisses von „Prüfen" (`AiCheck.state`). */
 export function aiCheckTone(check: Pick<AiCheck, "state">): NoticeTone {
   return check.state === "ok" ? "success" : check.state === "busy" || check.state === "unreachable" ? "warn" : "danger";
@@ -34,7 +41,7 @@ function checkFailure(caught: unknown): string {
     return "Gerade erst geprüft. Bitte ein paar Sekunden warten.";
   }
   if (isCoreError(caught, "not_configured")) {
-    return "Erst einen API-Schlüssel eintragen, dann lässt er sich prüfen.";
+    return caught.details.reason === "disabled" ? AI_SWITCHED_OFF : "Erst einen API-Schlüssel eintragen, dann lässt er sich prüfen.";
   }
   return errorText(caught, { offline: OFFLINE });
 }
@@ -138,7 +145,10 @@ function AiForm({ config, onSaved }: AiFormProps) {
           hint={
             config.configured
               ? "Auf „Was koche ich?“ schlägt Claude auf Knopfdruck Gerichte aus dem Vorrat vor."
-              : "Ohne API-Schlüssel gibt es auf „Was koche ich?“ nur die Such-Links zu Cookidoo und Chefkoch."
+              : config.key_set
+                ? // Ein Schlüssel ist da, eingerichtet ist trotzdem nichts: Am Server ist der Schalter aus (seit 0.8.0).
+                  AI_SWITCHED_OFF
+                : "Ohne API-Schlüssel gibt es auf „Was koche ich?“ nur die Such-Links zu Cookidoo und Chefkoch."
           }
           inline
         >
@@ -236,7 +246,52 @@ function AiForm({ config, onSaved }: AiFormProps) {
         }}
         errorText={(caught) => errorText(caught, { offline: OFFLINE })}
       >
-        <p>Stowly vergisst den Schlüssel. Vorschläge von Claude gibt es erst wieder mit einem neuen; die Such-Links zu Cookidoo und Chefkoch bleiben.</p>
+        <p>{REMOVE_TEXT}</p>
+      </ConfirmDialog>
+    </div>
+  );
+}
+
+/**
+ * Seit 0.8.0: Die Vorschläge sind unter „Funktionen“ aus. Dann gibt es nichts einzurichten oder zu
+ * prüfen; der Schlüssel bleibt gespeichert und lässt sich nur entfernen.
+ */
+function AiOff({ config, onSaved }: { config: AiConfig | null; onSaved: (config: AiConfig) => void }) {
+  const core = useCore();
+  const toast = useToast();
+  const [removing, setRemoving] = useState(false);
+  const keySet = config?.key_set === true;
+  return (
+    <div className={styles.push}>
+      <Notice tone="info" title="Ausgeschaltet" role="status">
+        {aiOffText(keySet)} <TextLink to={FEATURES}>Zu den Funktionen</TextLink>
+      </Notice>
+      {keySet ? (
+        <List>
+          <ListRow
+            label="API-Schlüssel"
+            hint={`${config?.key_set_at ? `Gespeichert am ${formatTimestamp(config.key_set_at)}.` : "Gespeichert."} Er liegt nur auf dem Server und in keiner Sicherung.`}
+          >
+            <Button size="sm" variant="ghost" icon={<TrashIcon />} onClick={() => setRemoving(true)}>
+              Entfernen
+            </Button>
+          </ListRow>
+        </List>
+      ) : null}
+      <ConfirmDialog
+        open={removing}
+        onClose={() => setRemoving(false)}
+        title="API-Schlüssel entfernen?"
+        confirmLabel="Entfernen"
+        tone="danger"
+        onConfirm={async () => {
+          onSaved(await core.ai.update({ key: null }));
+          setRemoving(false);
+          toast.show({ message: "API-Schlüssel entfernt.", tone: "success" });
+        }}
+        errorText={(caught) => errorText(caught, { offline: OFFLINE })}
+      >
+        <p>{REMOVE_TEXT}</p>
       </ConfirmDialog>
     </div>
   );
@@ -251,9 +306,14 @@ export interface AiSectionProps {
  * „KI-Vorschläge" (seit 0.6.0; docs/plan-0.6.md, 3): API-Schlüssel von Anthropic, Prüfen, Modell,
  * Tageszähler und der Hinweis zum Datenschutz, der immer zu sehen ist. Nachgeladen: Das Formular
  * gehört nicht in den Teil der Einstellungen, den jeder Aufruf braucht.
+ *
+ * Seit 0.8.0 richtet er sich nach dem Schalter unter „Funktionen“ (`useFeatures().ai`), wie er auf
+ * diesem Gerät steht: Aus sagt er das, ohne Formular; der Schlüssel bleibt gespeichert. Ganz ohne
+ * „Was koche ich?“ zeigen die Einstellungen den Abschnitt gar nicht.
  */
 export function AiSection({ config }: AiSectionProps) {
   const { hash } = useLocation();
+  const features = useFeatures();
 
   // Verweise wie /einstellungen#ki-datenschutz („Was genau?" bei den Vorschlägen): dorthin, sobald der Abschnitt steht.
   useEffect(() => {
@@ -267,7 +327,10 @@ export function AiSection({ config }: AiSectionProps) {
   const state = config.state;
   return (
     <Section title="KI-Vorschläge" id="ki" description="Rezeptideen von Claude für „Was koche ich?“, mit einem eigenen API-Schlüssel von Anthropic.">
-      {state.status === "loading" ? (
+      {!features.ai ? (
+        // Der Schalter gilt hier sofort, auch ohne Server; vom Schlüssel weiß der Abschnitt nur mit ihm.
+        <AiOff config={loadedValue(state)} onSaved={config.set} />
+      ) : state.status === "loading" ? (
         <List>
           <ListRow label={<span className={styles.muted}>Einrichtung der KI-Vorschläge wird geladen …</span>}>
             <Spinner label="Einrichtung der KI-Vorschläge wird geladen" />

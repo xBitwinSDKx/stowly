@@ -14,6 +14,7 @@ import {
   type Product,
   type ProductChanges,
 } from "@/contract";
+import { useFeatures } from "@/app/features";
 import { ConfirmDialog, errorText, FieldGroup, focusFirstInvalid, Notice, packagesText, Select } from "@/ui";
 import { Button, Dialog, dialogFocus, IconButton, Spinner, TextField, useToast } from "@/ui/base";
 import { BarcodeIcon, CircleCheckIcon, CloseIcon, CloudIcon, InfoIcon, MergeIcon, PlusIcon } from "@/ui/icons";
@@ -129,12 +130,16 @@ interface MergeOffer {
  * „Online abfragen" (seit 0.5.0) fragt Open Food Facts über den Server neu und stellt die Angaben
  * je Feld gegenüber (`LookupCompare`, nachgeladen). „Übernehmen" trägt sie ins Formular und merkt
  * das Bild vor; „Speichern" speichert die Felder wie bisher und danach das Bild.
+ *
+ * Seit 0.8.0 fehlt der Mindestbestand, solange die Einkaufsliste ausgeschaltet ist: Er setzt
+ * Produkte auf sie, und sie ruht. Sein Wert bleibt, und „Speichern" ändert ihn dann nicht.
  */
 export function ProductDialog({ stock, productId, onClose }: ProductDialogProps) {
   const core = useCore();
   const toast = useToast();
   const formId = useId();
   const status = useLive(core.sync.status);
+  const features = useFeatures();
   const product = stock.products.find((candidate) => candidate.id === productId);
 
   const [name, setName] = useState(product?.name ?? "");
@@ -173,7 +178,8 @@ export function ProductDialog({ stock, productId, onClose }: ProductDialogProps)
   const parsedDays = warnDays.trim() === "" ? null : Number(warnDays);
   const daysError =
     parsedDays !== null && (!/^\d+$/.test(warnDays.trim()) || parsedDays > 3650) ? "Bitte eine ganze Zahl von 0 bis 3650 eingeben oder das Feld leer lassen." : null;
-  const parsedMin = readMinStock(minStock);
+  // Ohne Einkaufsliste steht das Feld nicht da: Dann prüft und sendet der Dialog es auch nicht.
+  const parsedMin = features.shopping ? readMinStock(minStock) : { value: current.min_stock, error: null };
   const inStock = stock.entries.filter((entry) => entry.pkg.product_id === current.id).length;
 
   // „Online abfragen": nur mit Barcodes, die Open Food Facts kennen kann (ladeninterne nicht).
@@ -441,18 +447,20 @@ export function ProductDialog({ stock, productId, onClose }: ProductDialogProps)
             hint={`Leer = Wert des Haushalts${householdDays === undefined ? "" : ` (${String(householdDays)} Tage)`}. So viele Tage vor dem MHD gilt eine Packung als „läuft bald ab“.`}
             error={tried ? daysError : null}
           />
-          <TextField
-            label="Mindestbestand"
-            value={minStock}
-            onChange={(event) => setMinStock(event.target.value)}
-            inputMode="numeric"
-            autoComplete="off"
-            maxLength={3}
-            placeholder="keiner"
-            trailing={<span className={styles.unit}>Packungen</span>}
-            hint={minStockHint(inStock)}
-            error={tried ? parsedMin.error : null}
-          />
+          {features.shopping ? (
+            <TextField
+              label="Mindestbestand"
+              value={minStock}
+              onChange={(event) => setMinStock(event.target.value)}
+              inputMode="numeric"
+              autoComplete="off"
+              maxLength={3}
+              placeholder="keiner"
+              trailing={<span className={styles.unit}>Packungen</span>}
+              hint={minStockHint(inStock)}
+              error={tried ? parsedMin.error : null}
+            />
+          ) : null}
 
           <FieldGroup label="Barcodes" hint="Ein Produkt kann mehrere Barcodes haben, etwa für verschiedene Marken derselben Zutat.">
             {barcodes.length === 0 ? (

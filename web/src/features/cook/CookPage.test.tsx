@@ -6,7 +6,7 @@
  * Beispieldaten (src/mock/sample.ts): bald fällig sind Butter (4 Tage), Passierte Tomaten (9) und
  * Weizenmehl (12), abgelaufen Haferflocken; die Vorwahl nimmt die ersten drei.
  */
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -15,7 +15,7 @@ import { renderApp } from "@/app/render.test-setup";
 import { AI_KEY_LOST, sampleUuid, type MockCore, type MockScenario } from "@/mock";
 import { setTestViewport } from "@/ui/testing";
 
-import { failureNotice, modelName, startNotice, waitText } from "./texts";
+import { AI_SWITCHED_OFF, failureNotice, modelName, startNotice, waitText } from "./texts";
 
 /** Kennungen der Beispielprodukte (src/mock/sample.ts). */
 const IDS = {
@@ -420,6 +420,81 @@ describe("Wenn es nicht geht", () => {
   });
 });
 
+describe("Ausgeschaltet (seit 0.8.0)", () => {
+  it("zeigt ohne „Was koche ich?“ nur den Weg zum Schalter", async () => {
+    open(["features-off"]);
+    await ready();
+    expect(screen.getByText("„Was koche ich?“ ist ausgeschaltet")).toBeInTheDocument();
+    expect(screen.getByText(/Der Schalter steht in den Einstellungen unter „Funktionen“ und gilt für alle Geräte./)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Zu den Einstellungen" })).toHaveAttribute("href", `${ROUTES.settings}#funktionen`);
+    expect(screen.queryByRole("region", { name: "Zutaten" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Cookidoo/ })).not.toBeInTheDocument();
+  });
+
+  it("behält ohne Vorschläge von Claude Zutaten und Such-Links", async () => {
+    open(["ai-off"]);
+    await ready();
+    expect(chips()).toHaveLength(3);
+    expect(screen.getByRole("region", { name: "Rezepte suchen" })).toBeInTheDocument();
+    expect(link("Bei Cookidoo suchen")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Vorschläge von Claude" })).not.toBeInTheDocument();
+  });
+
+  it("sagt beim Fragen, dass der Server sie ausgeschaltet hat, statt „Kein API-Schlüssel“ (503, Grund disabled)", async () => {
+    const core = open(["ai-ready"]);
+    await ready();
+    vi.spyOn(core.ai, "start").mockRejectedValue(
+      new CoreError("not_configured", "Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet; der API-Schlüssel bleibt gespeichert.", {
+        status: 503,
+        reason: "disabled",
+      }),
+    );
+    await ask();
+    const alert = await within(claude()).findByRole("alert");
+    expect(alert).toHaveTextContent("Ausgeschaltet");
+    expect(alert).toHaveTextContent(AI_SWITCHED_OFF);
+    expect(alert).not.toHaveTextContent("Kein API-Schlüssel");
+    expect(within(alert).getByRole("link", { name: "Zu den Funktionen" })).toHaveAttribute("href", `${ROUTES.settings}#funktionen`);
+  });
+
+  it("sagt, wenn der Server sie noch für aus hält, und lädt nach dem nächsten Abgleich neu", async () => {
+    let ms = NOW;
+    const core = renderApp({ scenarios: ["ai-ready"], now: () => new Date(ms) }, ROUTES.stock);
+    await screen.findByRole("heading", { name: "Bestand" });
+    const config = await core.ai.load();
+    const load = vi.spyOn(core.ai, "load").mockResolvedValue({
+      ...config,
+      configured: false,
+      problem: "Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet; der API-Schlüssel bleibt gespeichert.",
+    });
+    await userEvent.click(within(screen.getByRole("navigation", { name: "Hauptnavigation" })).getByRole("link", { name: "Was koche ich?" }));
+    await ready();
+    expect(await within(claude()).findByText(AI_SWITCHED_OFF)).toBeInTheDocument();
+    expect(within(claude()).getByText("Ausgeschaltet")).toBeInTheDocument();
+    expect(within(claude()).getByRole("link", { name: "Zu den Funktionen" })).toHaveAttribute("href", `${ROUTES.settings}#funktionen`);
+    expect(within(claude()).queryByRole("button", { name: "Vorschläge von Claude" })).not.toBeInTheDocument();
+
+    // Der Abgleich bringt beide zusammen: Danach ist die KI auch am Server an.
+    load.mockRestore();
+    ms += 60_000;
+    await act(() => core.sync.now());
+    expect(await within(claude()).findByRole("button", { name: "Vorschläge von Claude" })).toBeInTheDocument();
+  });
+
+  it("zeigt auf den Karten ohne Einkaufsliste nur, was fehlt", async () => {
+    const core = open(["ai-ready"]);
+    await ready();
+    await act(() => core.settings.update({ shopping_enabled: false }));
+    await ask();
+    await within(claude()).findAllByRole("article");
+    const card = within(claude()).getByRole("heading", { name: "Lachs mit Erbsenreis" }).closest("article") as HTMLElement;
+    expect(card).toHaveTextContent("Zitrone");
+    expect(card).toHaveTextContent("Dill");
+    expect(within(card).queryAllByRole("checkbox")).toHaveLength(0);
+    expect(within(card).queryByRole("button", { name: "Fehlendes auf die Einkaufsliste" })).not.toBeInTheDocument();
+  });
+});
+
 describe("Sätze", () => {
   it("nennen Modelle beim Namen, auch unbekannte Ersatzmodelle", () => {
     expect(modelName("claude-opus-5-5")).toBe("Claude Opus 5.5");
@@ -457,6 +532,14 @@ describe("Sätze", () => {
     expect(startNotice(limited("too_soon"), 20).text).toContain("Noch einmal gleich.");
     expect(startNotice(new CoreError("not_configured", "x", { reason: "lost" }), 20)).toMatchObject({ title: "API-Schlüssel fehlt", settings: true });
     expect(startNotice(new CoreError("not_configured", "x", { reason: "missing" }), 20)).toMatchObject({ title: "Kein API-Schlüssel", settings: true });
+    // Seit 0.8.0: unter „Funktionen“ ausgeschaltet; der Weg führt zum Schalter, nicht zum Schlüssel.
+    expect(startNotice(new CoreError("not_configured", "x", { reason: "disabled" }), 20)).toEqual({
+      title: "Ausgeschaltet",
+      text: AI_SWITCHED_OFF,
+      settings: false,
+      features: true,
+      later: false,
+    });
     expect(startNotice(new CoreError("conflict", "x"), 20).title).toBe("Nichts im Vorrat");
     expect(startNotice(new CoreError("offline", "x"), 20).text).toContain("Die Such-Links gehen trotzdem.");
     expect(startNotice(new CoreError("not_supported", "Noch nicht umgesetzt."), 20).text).toBe("Dieser Server kennt noch keine Vorschläge von Claude. Erst Stowly aktualisieren.");

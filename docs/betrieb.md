@@ -313,15 +313,22 @@ Auf jedem Handy einmal. Danach meldet sich das Gerät mit dem Haushalts-Passwort
 1. Die Adresse in **Safari** öffnen (nicht in einem anderen Browser).
 2. Teilen-Symbol → „Zum Home-Bildschirm" → Hinzufügen.
 3. Stowly **vom Home-Bildschirm** öffnen und dort anmelden. Die installierte App hat einen eigenen Speicher: Eine Anmeldung in Safari gilt für sie nicht.
-4. Beim ersten Scannen den Zugriff auf die Kamera erlauben.
+4. Beim Scannen den Zugriff auf die Kamera erlauben. Die App fragt danach bei jedem Start einmal (unten).
 
 Auf dem iPhone ist die Installation nötig: Safari löscht die lokalen Daten einer Webseite, die sieben Tage lang nicht besucht wurde. Apps auf dem Home-Bildschirm sind davon ausgenommen.
+
+**Die Kamera am iPhone:**
+
+- **Eine Frage je Start:** Die App vom Home-Bildschirm fragt bei jedem Start einmal nach der Kamera. Ein „Erlauben“ gilt, bis die App ganz geschlossen ist. Ein dauerhaftes „Erlauben“ wie für eine Webseite in Safari bietet iOS dort nicht an (WebKit-Fehler 327237, [`recherche.md`](recherche.md), Abschnitt 1).
+- **Aus Versehen abgelehnt:** In Stowly „Kamera erneut versuchen“ tippen, dann „Erlauben“. Hilft das nicht, Stowly ganz schließen und neu öffnen.
+- **Ganz ohne Frage** geht es nur im Browser: Stowly in Safari öffnen, oder beim Hinzufügen zum Home-Bildschirm „Als Web-App öffnen“ ausschalten. Dann in Safari für die Adresse von Stowly unter „Website-Einstellungen“ die Kamera auf „Erlauben“ stellen. Der Preis: keine Benachrichtigungen (Abschnitt 15), eine eigene Anmeldung, und Safari löscht die lokale Kopie nach sieben Tagen ohne Besuch (oben).
+- **Immer die Hauptkamera:** Seit 0.8.0 öffnet der Scanner immer die Hauptkamera, nicht die Mehrfach-, Ultraweitwinkel- oder Telekamera; die Mehrfachkamera wechselt am iPhone von selbst die Linse (WebKit-Fehler 262416). „Kamera wechseln“ gilt nur, bis der Scanner verlassen wird. Welche Kamera läuft und nach welcher Regel, zeigt `/scan?diagnose`.
 
 ## 8. Sicherung
 
 Seit 0.4.0 richtet man die Sicherung in der App ein: unter Einstellungen → „Sicherung" oder im Assistenten (Abschnitt 19.2). Es gibt nur noch die **verschlüsselte Sicherung** im Ordner auf dem Server, jede Nacht von selbst und auf Knopfdruck („Jetzt sichern"). Genau diese Dateien lassen sich auch herunterladen. Die unverschlüsselte Sicherung zum Herunterladen aus 0.3.x gibt es nicht mehr.
 
-Eine Sicherung ist eine vollständige, in sich stimmige Kopie der Datenbank, gezogen bei laufendem Betrieb: Bestand, Lösch-Historie, Einkaufsliste, Ereignisprotokoll, Produktbilder, die Liste der Geräte (ohne deren Tokens, nur Prüfsummen), der Hash des Haushalts-Passworts, die Zugangsdaten eingerichteter Drucker, der Schlüssel des Servers für Benachrichtigungen und die Einstellungen aus der App. Nicht darin ist, was daneben im Datenordner liegt (Abschnitt 10): die Zertifizierungsstelle, die Tokens für Home Assistant und den Sensor, der Druckdienst.
+Eine Sicherung ist eine vollständige, in sich stimmige Kopie der Datenbank, gezogen bei laufendem Betrieb: Bestand, Lösch-Historie, Einkaufsliste, Ereignisprotokoll, Produktbilder, die Liste der Geräte (ohne deren Tokens, nur Prüfsummen), seit 0.8.0 die Zugänge für andere Programme (ebenso nur Prüfsummen), der Hash des Haushalts-Passworts, die Zugangsdaten eingerichteter Drucker, der Schlüssel des Servers für Benachrichtigungen und die Einstellungen aus der App. Nicht darin ist, was daneben im Datenordner liegt (Abschnitt 10): die Zertifizierungsstelle, die Tokens für Home Assistant und den Sensor, der Druckdienst.
 
 ### 8.1 Automatische, verschlüsselte Sicherung
 
@@ -385,7 +392,7 @@ Stowly nimmt seine verschlüsselten Sicherungen (`.sqlite3.gz.age`), dazu gepack
 
 Stowly startet dann neu und tauscht die Datenbank, bevor etwas sie öffnet. Das dauert meist unter einer Minute; danach lädt die Seite neu. Die geprüfte Sicherung gilt 30 Minuten, danach braucht es ein neues Hochladen. Was danach gilt:
 
-- **Der Bestand kommt aus der Sicherung.** Aus dem laufenden Stowly bleiben die Geräte samt Anmeldungen und Sperren, das Haushalts-Passwort, für Benachrichtigungen der Schlüssel des Servers und die Abos, die Einstellungen aus der App und die Läufe der Aufgaben. Niemand wird abgemeldet, und gesperrte Geräte bleiben gesperrt.
+- **Der Bestand kommt aus der Sicherung.** Aus dem laufenden Stowly bleiben die Geräte samt Anmeldungen und Sperren, seit 0.8.0 die Zugänge für andere Programme (Abschnitt 23; die aus der Sicherung gelten nicht), das Haushalts-Passwort, für Benachrichtigungen der Schlüssel des Servers und die Abos, die Einstellungen aus der App und die Läufe der Aufgaben. Niemand wird abgemeldet, und gesperrte Geräte bleiben gesperrt.
 - **Alle Geräte holen den Bestand beim nächsten Abgleich vollständig neu** (neue Kennung des Datenbestands). Auf den Handys ist nichts zu tun. Änderungen, die ein Gerät noch nicht abgeglichen hatte, sendet es erneut; was schon in der Sicherung steckt, erkennt der Server und führt es nicht doppelt aus.
 - Was nach der Sicherung geschah und schon abgeglichen war, ist weg: Das ist der Sinn des Zurückspielens.
 - **Kennungen:** Packungen, die erst nach der Sicherung entstanden, behalten ihre Kennungen als reserviert. So bekommt kein schon gedrucktes Etikett eine Kennung ein zweites Mal.
@@ -396,7 +403,7 @@ Stowly startet dann neu und tauscht die Datenbank, bevor etwas sie öffnet. Das 
 **Erster Start auf einem neuen Rechner** (Umzug, Plattenausfall): „Willkommen bei Stowly" bietet neben dem ersten Passwort **Aus einer Sicherung wiederherstellen**:
 
 1. **Sicherung wählen**, dann wie oben Schlüssel und Vorschau.
-2. Das **Passwort aus der Sicherung** eingeben; das zeigt zugleich, dass die Sicherung echt ist. Enthält sie keins, legt man ein neues fest (mindestens 8 Zeichen); die Geräte aus der Sicherung gelten dann nicht mehr.
+2. Das **Passwort aus der Sicherung** eingeben; das zeigt zugleich, dass die Sicherung echt ist. Enthält sie keins, legt man ein neues fest (mindestens 8 Zeichen); die Geräte aus der Sicherung gelten dann nicht mehr, seit 0.8.0 ebenso ihre Zugänge für andere Programme.
 3. Den **Namen dieses Geräts** eingeben, **Wiederherstellen**.
 
 Stowly startet neu, und dieses Gerät ist danach angemeldet. Weil die Zertifizierungsstelle auf dem neuen Rechner neu ist, beginnt der Assistent mit der sicheren Verbindung (Abschnitt 19.2). Die Tokens für Home Assistant und den Sensor stehen in keiner Sicherung und sind neu einzutragen (20.4). Das alles geht nur, solange es kein Passwort gibt, und nur im Heimnetz, wie das erste Passwort. Ein erstes Passwort und dieses Zurückspielen schließen sich aus; wer zuerst kommt, gewinnt. Ein Rückgängig gibt es beim ersten Start nicht.
@@ -618,6 +625,15 @@ Im Log des Servers (`docker compose logs stowly`) stehen Zugriffe und Hinweise, 
 | „Claude lehnt diese Anfrage ab. …“ | Der Wunsch oder ein Produktname führte zur Ablehnung. Bei Opus und Sonnet antwortet sonst meist schon ein Ersatzmodell; den Wunsch umformulieren. |
 | Mit Opus und Sonnet scheitert jede Anfrage mit „Anthropic hat die Anfrage nicht angenommen …“, mit Haiku nicht | Vermutlich nimmt Anthropic den Kopf für das Ersatzmodell (`server-side-fallback-2026-07-01`) für dieses Konto nicht an; im Log steht der Satz von Anthropic mit der Kennung der Anfrage. Bis zu einem Update Haiku wählen. |
 | „Heute sind schon 20 Anfragen an Claude gegangen …“ | Das Tageslimit des Haushalts ist erreicht; um Mitternacht (`STOWLY_TIMEZONE`) geht es wieder. Die Such-Links gehen weiter. |
+| Die Karte eines Druckers am Pi meldet „Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.“ (seit 0.8.0) | Die https-Adresse des Pi scheiterte sofort. Meist fehlt diesem Gerät das Vertrauen in die CA hinter dem Zertifikat des Pi (Abschnitt 20.5), oder das Zertifikat ist abgelaufen. Probe und Abhilfe: [`../pi/README.md`](../pi/README.md), Fehlersuche. |
+| Die Karte eines Druckers am Pi meldet „Der Browser sperrt die http-Adresse des Pi.“ (seit 0.8.0) | Stowly läuft über HTTPS, und daraus lässt der Browser keine Anfrage an eine http-Adresse zu (Mixed Content, Abschnitt 20.5). Fehlt beim Drucker unter „Bearbeiten“ die https-Adresse des Pi: neu koppeln. Bis dahin „Über die Seite des Druckers drucken“. |
+| Karte oder Editor meldet „… kann noch keine gedrehten Etiketten.“ (seit 0.8.0) | Die Gestaltung ist gedreht (Abschnitt 14.6), der Druckdienst auf dem Pi ist älter als 0.8.0. Den Pi neu koppeln („Raspberry Pi koppeln“, dann „Vorhandenen Drucker übernehmen“). Bis dahin bleiben seine Etiketten ausstehend; falsch gedruckt wird nichts. |
+| Das WLAN des Pi lässt sich nicht umschalten, oder der Pi ist danach nicht zu finden (seit 0.8.0) | [`../pi/README.md`](../pi/README.md), Fehlersuche (Zeilen zum WLAN) und Abschnitt 6. |
+| „Was koche ich?“, die Einkaufsliste oder die Statistik fehlt im Menü (seit 0.8.0) | Sie ist unter Einstellungen → „Funktionen“ ausgeschaltet, für alle Geräte (Abschnitt 22). Über ihre Adresse geöffnet, zeigt die Seite den Weg dorthin. |
+| Unter „KI-Vorschläge“ steht „Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet …“ | Der Schalter unter „Funktionen“ ist aus (Abschnitt 22). Der Schlüssel bleibt gespeichert und gilt nach dem Einschalten wieder. |
+| „Die Schalter braucht Stowly 0.8.0 am Server. …“ | Die App ist neuer als der Server, etwa nach einem Rückweg auf 0.7.x. Der Schalter springt zurück; erst den Server aktualisieren (Abschnitt 9). |
+| Ein Programm bekommt von `/api/read/v1/expiring` 401, ein Kalender 404 (seit 0.8.0) | Der Schlüssel stimmt nicht, ist von der anderen Art oder der Zugang ist gelöscht: neu anlegen (Abschnitt 23.1). Bei 401 auch prüfen, ob `Bearer` und ein Leerzeichen vor dem Schlüssel stehen. |
+| „Zu viele Abrufe mit diesem Zugang. …“ (429) | Mehr als 60 Abrufe in einer Minute mit einem Zugang, meist ein zu kurzes Intervall; bei Homepage zählt `refreshInterval` in Millisekunden. Je Programm einen eigenen Zugang nehmen (Abschnitt 23.1). |
 
 ## 12. Selbst bauen
 
@@ -713,10 +729,25 @@ Danach den Drucker neu einstecken. In der App: Treiber „Brother QL", Modell `Q
 
 Seit 0.3.0 koppelt man den Pi mit einem Befehl, den die App zeigt: im Einrichtungsassistenten (Abschnitt 19.2) oder unter Drucker → „Raspberry Pi koppeln". Der Pi lädt alles von Stowly, bekommt ein Zertifikat der CA von Stowly (Abschnitt 20), und der Drucker erscheint von selbst in der App. Für den Befehl muss Port 8010 im Heimnetz erreichbar sein. Eigene Anleitung samt Prüfliste und dem Weg von Hand: [`../pi/README.md`](../pi/README.md).
 
+**WLAN des Pi umschalten** (seit 0.8.0): Hat der Pi ein eigenes WLAN für den Keller (eingerichtet mit `access-point.sh`), schaltet ihn die App um: auf der Karte des Druckers „WLAN des Pi …“, dann „Heim-WLAN“ oder „Eigenes WLAN“, im eigenen WLAN dazu die „Reichweite“. Danach erreicht ihn nur ein Gerät im gewählten WLAN; bei fester Adresse im Heim-WLAN hat er im eigenen dieselbe. Kommt das eigene WLAN nicht hoch, kehrt der Pi von selbst ins Heim-WLAN zurück. Einrichten, Umschalten von Hand, Reichweite und Fehlersuche: [`../pi/README.md`](../pi/README.md), Abschnitt 6 und „Reichweite“. Eigenes WLAN und Reichweite sind am Gerät noch nicht geprüft.
+
 ### 14.5 Schriften und Brother-Bibliothek
 
 - Die Etiketten werden mit DejaVu gesetzt. Die drei Schriftdateien liefert Stowly selbst mit (Paket `stowly_print`, Ordner `fonts`: DejaVu 2.37 samt Lizenztext `DejaVu-LICENSE.txt`); so sehen die Etiketten am Server und am Pi gleich aus. Das Image enthält sie zusätzlich als Systempaket `fonts-dejavu-core`, als Rückfall. Beim Start nennt der Druckdienst im Log, welche Schrift er nimmt („Schriften der Etiketten: regular: …/stowly_print/fonts/DejaVuSans.ttf, …“). Fehlt die Schrift an beiden Stellen, druckt Stowly mit einer Ersatzschrift ohne Umlaute („ü“ wird „ue“) und meldet das im Log. Die Lizenz von DejaVu erlaubt das Weitergeben, solange ihr Text dabei bleibt.
 - Die Brother-Bibliothek `brother_ql_next` steht unter der GPL-3.0. Sie gehört nicht zum Quelltext von Stowly: Das Image lädt sie beim Bau auf Version und Prüfsumme festgelegt von PyPI nach (`print/requirements-brother.txt`; `packbits` gibt es nur als Quellpaket und wird mit dem setuptools aus der Sperrdatei gebaut, Abschnitt 9.1), und nur der Brother-Treiber lädt sie, erst beim Benutzen. Wer ein Image mit ihr an andere weitergibt, muss deren GPL-Bedingungen einhalten. Das fertige Image (Abschnitt 9.4) entsteht deshalb ohne sie (`--build-arg STOWLY_BROTHER=0`): Ein Brother-Drucker am Server meldet dort `config`, im Heimnetz wie am USB. Wer einen braucht, baut das Image selbst (Abschnitt 12); ohne Angabe ist die Bibliothek dabei. Der Raspberry Pi installiert sie für sich selbst.
+
+### 14.6 Etiketten gestalten (seit 0.8.0)
+
+Die Gestaltung unter Drucker → Abschnitt „Etiketten“ → „Etiketten gestalten“ gilt für alle Drucker des Haushalts. Seit 0.8.0 gibt es dort:
+
+- **„Um 90° drehen“** unter „Länge in mm“: Der Inhalt des Etiketts dreht sich um 90°. Der Satz darunter sagt, wie es dann steht, mit Breite und Höhe.
+- **„QR-Code“** mit „Lage“ (links, rechts oder übereinander) und dem Regler „Größe“ für die Kantenlänge in mm. Übereinander steht der QR-Code als eigene Zeile zwischen den Feldern und wandert mit deren Pfeilen.
+- **„Schrift“** je Feld als Regler in mm, statt der Stufen bis 0.7.x.
+
+Kleiner als die bisherige Stufe „klein“ wird der QR-Code absichtlich nicht (beim Packungs-Etikett etwa 10,7 mm, beim Zonen-Etikett 14,7 mm): Aus der Nähe, die ein kleinerer Code bräuchte, stellt die Hauptkamera nicht scharf. Was nicht passt, sagt die Vorschau; Packungs-ID, MHD und Einlagerdatum kürzt Stowly nie. Die Regeln stehen in [`etiketten.md`](etiketten.md), 3.1 und 3.2.
+
+- **Gedrehte Etiketten druckt erst der Druckdienst 0.8.0.** Ein älterer auf dem Pi meldet auf der Karte des Druckers und im Editor „… kann noch keine gedrehten Etiketten.“ mit „Neu koppeln“. Bis dahin bleiben seine Etiketten ausstehend; falsch gedruckt wird nichts. Der Druckdienst im Server kommt mit dem Update von Stowly.
+- **Ein Server vor 0.8.0** kennt Drehen, „übereinander“ und Größen in mm nicht und lehnt eine solche Gestaltung ab; die App sagt es.
 
 ## 15. Benachrichtigungen (Web-Push)
 
@@ -754,7 +785,7 @@ Sommer- und Winterzeit brauchen nichts: Fällt die Uhrzeit einer Aufgabe in die 
 
 ## 17. Einkaufsliste nach Bring! über Home Assistant
 
-Die Einkaufsliste von Stowly erscheint über eine To-do-Liste von Home Assistant (HA) in Bring!, und was in Bring! abgehakt oder gelöscht wird, ist in Stowly erledigt. Stowly kennt dafür nur einen Token von HA, nie Zugangsdaten für Bring!. Ohne HA funktioniert die Einkaufsliste genauso, nur ohne Bring!.
+Die Einkaufsliste von Stowly erscheint über eine To-do-Liste von Home Assistant (HA) in Bring!, und was in Bring! abgehakt oder gelöscht wird, ist in Stowly erledigt. Stowly kennt dafür nur einen Token von HA, nie Zugangsdaten für Bring!. Ohne HA funktioniert die Einkaufsliste genauso, nur ohne Bring!. Ist die Einkaufsliste unter „Funktionen“ ausgeschaltet (seit 0.8.0, Abschnitt 22), ruht auch der Abgleich: Bring! bekommt nichts, bis sie wieder an ist.
 
 ### 17.1 Was Stowly tut
 
@@ -849,7 +880,7 @@ Als Adresse von HA (in der App) gilt der Name, auf den das Zertifikat ausgestell
 
 ## 18. Sensor für Home Assistant
 
-HA liest über seine `rest`-Integration eine Zusammenfassung: Zustand des Sensors ist die Zahl der Packungen, die bald ablaufen (heute eingeschlossen); dazu abgelaufene, alle, das nächste ablaufende Produkt, die Länge der Einkaufsliste, kurze Listen und ein fertiger Satz zum Vorlesen wie „Heute laufen 2 Packungen ab: Joghurt. 1 Packung ist abgelaufen. Auf der Einkaufsliste stehen 4 Einträge." „Heute" ist der Tag in `STOWLY_TIMEZONE`. Der Endpunkt `/api/ha/summary` liest nur und hat einen eigenen Token, der nirgends sonst gilt; ein Geräte-Token gilt dort nicht. Ansagen und Lichter baut ihr in HA als Automation; Stowly schickt keinen Webhook.
+HA liest über seine `rest`-Integration eine Zusammenfassung: Zustand des Sensors ist die Zahl der Packungen, die bald ablaufen (heute eingeschlossen); dazu abgelaufene, alle, das nächste ablaufende Produkt, die Länge der Einkaufsliste, kurze Listen und ein fertiger Satz zum Vorlesen wie „Heute laufen 2 Packungen ab: Joghurt. 1 Packung ist abgelaufen. Auf der Einkaufsliste stehen 4 Einträge." „Heute" ist der Tag in `STOWLY_TIMEZONE`. Der Endpunkt `/api/ha/summary` liest nur und hat einen eigenen Token, der nirgends sonst gilt; ein Geräte-Token gilt dort nicht. Ansagen und Lichter baut ihr in HA als Automation; Stowly schickt keinen Webhook. Ist die Einkaufsliste unter „Funktionen“ ausgeschaltet (seit 0.8.0, Abschnitt 22), meldet der Sensor sie leer: `shopping` ist 0, und der Satz nennt sie nicht. Wer mehr lesen will, etwa für Homepage oder einen Kalender, nimmt einen eigenen Zugang (Abschnitt 23).
 
 ### 18.1 Token
 
@@ -1119,7 +1150,7 @@ Seit 0.3.0 kann Stowly HTTPS ohne Reverse Proxy: Es hat eine eigene Zertifizieru
 
 - **CA:** beim ersten Start eine neue, 10 Jahre gültig, in `/data/tls`. Sie beglaubigt nur Adressen im Heimnetz (private IP-Adressen, Namen wie `.local`, `.home.arpa`, `.fritz.box`). Liegen schon `ca.crt` und `ca.key` in `/data/tls`, nimmt Stowly diese.
 - **Zertifikat:** für die Adressen, unter denen die App aufgerufen wird; Stowly lernt sie beim Einrichten. Weitere lassen sich im Assistenten unter „Erweitert" eintragen. Es gilt 397 Tage und wird 60 Tage vor Ablauf ohne Neustart erneuert.
-- **Die Geräte vertrauen der CA einmal;** danach gilt jedes neue Zertifikat von selbst, auch das eines gekoppelten Pi.
+- **Die Geräte vertrauen der CA einmal;** danach gilt jedes neue Zertifikat von selbst, auch das eines gekoppelten Pi. Für den Pi brauchen das nur Geräte, die direkt drucken (20.5).
 
 ### 20.2 Freigeben
 
@@ -1147,9 +1178,20 @@ Den Fingerabdruck der CA zeigt die App unter Einstellungen → „Einrichtung un
 
 Geht das nicht, etwa nach einem Plattenausfall, bleibt die Sicherung: beim ersten Start „Aus einer Sicherung wiederherstellen" (8.3). Dann entsteht eine neue CA: Jedes Gerät muss ihr neu vertrauen und jeder Pi neu gekoppelt werden; der Assistent beginnt mit der sicheren Verbindung. Die Tokens für Home Assistant und den Sensor fehlen und sind neu einzutragen bzw. neu zu erzeugen (17.2, 18.1), ebenso der API-Schlüssel für Anthropic (21.2); die App sagt es.
 
+### 20.5 Direktdruck: wer dem Pi vertrauen muss
+
+Beim Direktdruck spricht das Gerät den Pi selbst an, an Stowly vorbei (Abschnitt 14.4). Daraus folgt:
+
+- **Nur Geräte, die direkt drucken,** brauchen das Vertrauen in die CA hinter dem Zertifikat des Pi: nach dem Koppeln die CA von Stowly (20.3), bei einem eigenen Zertifikat am Pi (seit 0.8.0) die CA, die es ausgestellt hat.
+- **Ein Reverse Proxy vor Stowly ändert daran nichts.** Sein Zertifikat gilt für die App, nicht für den Pi.
+- **Die http-Adresse des Pi hilft einer App über HTTPS kaum:** Der Browser blockt sie als „Mixed Content“. Ausnahme ist Chrome ab Version 142 mit der Erlaubnis fürs lokale Netz. Sonst bleibt „Über die Seite des Druckers drucken“.
+- **Seit 0.8.0 nennt die Karte des Druckers den Grund** (Abschnitt 11) und nach „Verbindung prüfen“, welches Zertifikat der Pi nutzt und bis wann.
+
+Einzelheiten und das eigene Zertifikat am Pi: [`../pi/README.md`](../pi/README.md), Abschnitte „Wer wem vertrauen muss“ und „Eigenes Zertifikat“.
+
 ## 21. Was koche ich? Vorschläge von Claude
 
-Die Seite „Was koche ich?“ steht in der Hauptnavigation gleich hinter der Einkaufsliste, in der Seitenleiste und oben im Menü am Handy (seit 0.6.1; in 0.6.0 unter „Weitere Bereiche“). Sie sucht mit Zutaten aus dem Vorrat bei Cookidoo und Chefkoch; das geht ohne Einrichtung, auch offline. Vorschläge von Claude brauchen einen API-Schlüssel von Anthropic. Die Regeln stehen in [`integrationen.md`](integrationen.md), Abschnitt 13.
+Die Seite „Was koche ich?“ steht in der Hauptnavigation gleich hinter der Einkaufsliste, in der Seitenleiste und oben im Menü am Handy (seit 0.6.1; in 0.6.0 unter „Weitere Bereiche“). Sie sucht mit Zutaten aus dem Vorrat bei Cookidoo und Chefkoch; das geht ohne Einrichtung, auch offline. Vorschläge von Claude brauchen einen API-Schlüssel von Anthropic. Die Regeln stehen in [`integrationen.md`](integrationen.md), Abschnitt 13. Seit 0.8.0 lassen sich die Seite und die Vorschläge unter Einstellungen → „Funktionen“ ausschalten (Abschnitt 22); dann geht nichts an Anthropic, und ein gespeicherter Schlüssel bleibt.
 
 ### 21.1 Schlüssel anlegen
 
@@ -1188,6 +1230,254 @@ docker compose exec stowly python -c "import httpx2; print(httpx2.get('https://a
 Sie zeigt `401`: erreichbar, nur ohne Schlüssel abgelehnt. Beim Container per Mausklick heißt es `docker exec <container> python …`.
 
 Ein Proxy aus der Umgebung des Containers (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, Ausnahmen in `NO_PROXY`) gilt auch für diese Verbindung; TLS bleibt dabei bis zu Anthropic geschlossen. `SSL_CERT_FILE` und `SSL_CERT_DIR` ersetzen die Zertifizierungsstellen, denen Stowly vertraut. Diese Variablen setzt nur, wer die Verbindung bewusst umlenken will.
+
+## 22. Funktionen ein- und ausschalten
+
+Seit 0.8.0 lassen sich vier Teile von Stowly für den ganzen Haushalt ausblenden: in der App unter Einstellungen → „Funktionen“. Gelöscht wird dabei nichts; wieder eingeschaltet, ist alles wie vorher da.
+
+| Schalter | Ausgeschaltet |
+|---|---|
+| „Was koche ich?“ | Es fehlen der Menüpunkt, der Knopf „Was koche ich daraus?“ bei den Warnungen und in den Einstellungen der Abschnitt „KI-Vorschläge“. Die Seite `/kochen` zeigt nur den Weg zum Schalter. Die Vorschläge von Claude sind damit ebenfalls aus. |
+| „Vorschläge von Claude“ | Auf „Was koche ich?“ bleiben Zutaten und Such-Links; nichts geht an Anthropic. Ein gespeicherter API-Schlüssel bleibt. Bedienen lässt sich der Schalter nur, wenn „Was koche ich?“ an ist. |
+| „Einkaufsliste“ | Es fehlen die Liste im Menü samt Zahl, ihre Kachel im Bestand, alle Knöpfe „Auf die Einkaufsliste“ und das Feld „Mindestbestand“; dessen Wert bleibt, und der Bestand zeigt weiter, was zum Mindestbestand fehlt („fehlt …“, „Unter Mindestbestand“). Die Seite `/einkaufsliste` zeigt den Weg zum Schalter. Die Einträge bleiben. |
+| „Statistik“ | Es fehlen Symbol und Menüeintrag; die Seite `/statistik` zeigt den Weg zum Schalter. Wieder an, zählt sie auch die Zeit dazwischen. |
+
+**Wann es wirkt:**
+
+- Auf dem Gerät, an dem der Schalter umgelegt wird, sofort, auch ohne Verbindung.
+- Auf den anderen Geräten beim nächsten Abgleich, meist beim Öffnen der App.
+- Eine ältere App, die noch im Speicher eines Handys liegt, kennt die Schalter nicht und zeigt alles, bis sie sich aktualisiert hat (Abschnitt 9).
+- Ein Server vor 0.8.0 lehnt die Änderung ab. Die App sagt es („Die Schalter braucht Stowly 0.8.0 am Server. …“), und der Schalter springt zurück.
+
+**Was der Server dazu tut:**
+
+- **Vorschläge von Claude aus** (auch mit „Was koche ich?“ aus): Der Server lehnt jede Anfrage nach Vorschlägen und jedes „Prüfen“ des Schlüssels ab, auch von einer älteren App; an Anthropic geht nichts. Ist „Was koche ich?“ an, steht unter „KI-Vorschläge“ dann „Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet; der API-Schlüssel bleibt gespeichert.“ Der Schlüssel bleibt in `/data/secrets` und gilt nach dem Einschalten wieder.
+- **Einkaufsliste aus:** Sie ruht. Einträge zum Mindestbestand führt der Server still weiter. Bring! bekommt nichts, auch kein Abhaken; was in Bring! abgehakt wird, übernimmt Stowly erst nach dem Einschalten (Abschnitt 17). Die Zusammenfassung für Home Assistant meldet die Liste leer (Abschnitt 18). Unter „Home Assistant und Bring!“ sagt die App, dass die Einkaufsliste aus ist.
+- **Statistik aus:** nur in der App.
+
+Die Schalter gehören zum Haushalt wie die übrigen Einstellungen und kommen mit jeder Sicherung. Technisch: [`sync-protokoll.md`](sync-protokoll.md), 3.4, und [`integrationen.md`](integrationen.md), Abschnitt 12.
+
+## 23. Zugänge für andere Programme
+
+Seit 0.8.0 lesen andere Programme, was bald abläuft und wo es liegt: Homepage, Home Assistant, Node-RED, Skripte und Kalender. Sie lesen nur; ändern können sie nichts. Jedes Programm bekommt einen eigenen Zugang mit eigenem Schlüssel. Die Schnittstelle als Vertrag: [`integrationen.md`](integrationen.md), Abschnitt 14.
+
+### 23.1 Zugang anlegen
+
+1. In der App unter Einstellungen → „Zugänge für andere Programme“ → „Neuer Zugang“.
+2. Einen **Namen** eintragen, wofür er ist (etwa „Homepage“), und die **Art** wählen:
+   - „Programme (API)“ für Homepage, Home Assistant, Node-RED oder curl. Der Schlüssel geht in die Kopfzeile `Authorization: Bearer <SCHLÜSSEL>`.
+   - „Kalender-Adresse“ für ein Kalender-Abo. Der Schlüssel steckt in der Adresse.
+3. Schlüssel und Adresse **gleich kopieren.** Stowly zeigt den Schlüssel nur dieses eine Mal; danach lässt sich der Zugang nur löschen und neu anlegen.
+
+Die App dafür über ihre HTTPS-Adresse öffnen: Dann stimmt die angezeigte Adresse, und der Schlüssel geht nicht unverschlüsselt durchs Netz. Die Liste zeigt je Zugang, wann und auf welchem Gerät er angelegt und wann er zuletzt benutzt wurde. Ein Haushalt hat höchstens 20 Zugänge. „Löschen“ beendet einen Zugang sofort.
+
+- **Je Programm ein eigener Zugang,** bei Homepage je Widget: Dann lässt sich jeder einzeln löschen, und „zuletzt benutzt“ zeigt, welches Programm noch fragt.
+- **Höchstens 60 Abrufe je Minute** und Zugang; darüber antwortet Stowly mit 429 und nennt die Wartezeit. Für eine Übersicht reicht ein Abruf alle fünf Minuten.
+- **Ein abgemeldetes Gerät beendet seine Zugänge nicht.** Beim Abmelden unter „Geräte“ nennt die App die Zugänge, die auf dem Gerät angelegt wurden, und bietet an, sie mitzulöschen. Kalender-Adressen sind dabei vorgewählt, denn sie stecken meist im Kalender des Geräts selbst.
+- **Zurückspielen** lässt die Zugänge, wie sie sind (Abschnitt 8.3).
+- **Kein Browser:** Die Programme holen die Daten von ihrem eigenen Rechner aus. Aus einer Webseite heraus geht es nicht (kein CORS).
+
+### 23.2 Was die Programme bekommen
+
+`GET /api/read/v1/expiring` mit dem Schlüssel in der Kopfzeile. Antwort, gekürzt auf zwei Einträge:
+
+```json
+{
+  "today": "2026-12-14",
+  "timezone": "Europe/Berlin",
+  "expired": 1,
+  "soon": 2,
+  "ok": 0,
+  "count": 2,
+  "truncated": false,
+  "updated_at": "2026-12-14T06:30:00.000Z",
+  "items": [
+    {
+      "name": "Quark",
+      "label": "Kühlschrank · seit gestern abgelaufen",
+      "product_id": "0b6f3c2a-1d4e-4f5a-9c8b-7e6d5c4b3a21",
+      "product": "Quark",
+      "brand": "",
+      "quantity": "500 g",
+      "count": 1,
+      "best_before": "2026-12-13",
+      "days": -1,
+      "state": "expired",
+      "zone_id": "5e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b",
+      "zone": "Kühlschrank",
+      "packages": ["7K3QM"]
+    },
+    {
+      "name": "2× Joghurt",
+      "label": "Kühlschrank · heute",
+      "product_id": "9a1b2c3d-4e5f-4a6b-8c7d-0e1f2a3b4c5d",
+      "product": "Joghurt",
+      "brand": "",
+      "quantity": "150 g",
+      "count": 2,
+      "best_before": "2026-12-14",
+      "days": 0,
+      "state": "soon",
+      "zone_id": "5e2d1c0b-9a8f-4e7d-8c6b-5a4f3e2d1c0b",
+      "zone": "Kühlschrank",
+      "packages": ["7K3QN", "8B2XT"]
+    }
+  ]
+}
+```
+
+- **Je Eintrag** ein Produkt mit einem MHD in einer Zone. `name` und `label` sind fertig zum Anzeigen, `packages` nennt die Packungs-IDs, älteste zuerst. Oben stehen die Zahlen der Packungen (`expired`, `soon`, `ok`) und der Einträge (`count`).
+- **Reihenfolge:** frühestes MHD zuerst. Höchstens 500 Einträge; mehr zeigt `truncated`, die Zahlen oben zählen trotzdem alles.
+- **Ohne Parameter** kommt, was auf der Seite Warnungen steht: bald Ablaufendes nach der Vorlaufzeit je Produkt und alles Abgelaufene.
+- **Parameter**, an die Adresse angehängt (etwa `?days=7&expired=exclude`):
+  - `days` (0 bis 3650): alles, was in höchstens so vielen Tagen abläuft; `0` heißt nur heute.
+  - `expired`: `include` (Vorgabe: Abgelaufenes dazu, gleich wie alt), `exclude` (ohne Abgelaufenes) oder `only` (nur Abgelaufenes).
+  - `zone`: nur eine Zone, mit ihrem Namen (`zone=Keller`) oder ihrer Kennung. Groß und klein zählt beim Namen nicht; Umlaute und Leerzeichen gehören URL-kodiert in die Adresse.
+- **Neue Felder** können mit späteren Versionen dazukommen; vorhandene bleiben.
+
+In den Beispielen steht `https://stowly.example` für die HTTPS-Adresse von Stowly und `<SCHLÜSSEL>` für den kopierten Schlüssel.
+
+### 23.3 Homepage
+
+In der Konfiguration von Homepage beim Dienst ein Widget `customapi`. Als Kachel mit den Zahlen:
+
+```yaml
+widget:
+  type: customapi
+  url: https://stowly.example/api/read/v1/expiring
+  refreshInterval: 300000
+  headers:
+    Authorization: Bearer <SCHLÜSSEL>
+  mappings:
+    - field: soon
+      label: Bald
+      format: number
+    - field: expired
+      label: Abgelaufen
+      format: number
+```
+
+Als Liste, mit einem zweiten Zugang:
+
+```yaml
+widget:
+  type: customapi
+  url: https://stowly.example/api/read/v1/expiring?expired=exclude
+  refreshInterval: 300000
+  headers:
+    Authorization: Bearer <SCHLÜSSEL>
+  display: dynamic-list
+  mappings:
+    items: items
+    name: name
+    label: label
+    limit: 8
+```
+
+- `name` steht links („2× Joghurt“), `label` rechts („Kühlschrank · heute“).
+- **Für Listen** `expired=exclude` oder `days` nehmen: Sonst stehen die ältesten abgelaufenen Packungen oben.
+- `refreshInterval` zählt in Millisekunden; ohne die Zeile fragt Homepage alle 10 Sekunden. 300000 sind fünf Minuten.
+- **Eigene CA:** Homepage läuft mit Node.js und vertraut einer eigenen CA nicht von selbst. Node.js liest zusätzliche Zertifizierungsstellen aus der Datei, die die Umgebungsvariable `NODE_EXTRA_CA_CERTS` nennt; für Homepage ist das ungeprüft.
+
+### 23.4 Home Assistant
+
+Den Schlüssel mit `Bearer ` davor in die `secrets.yaml` von HA, unter einem eigenen Namen:
+
+```yaml
+# secrets.yaml, Zugang für Home Assistant
+stowly_read_auth: "Bearer <SCHLÜSSEL>"
+```
+
+In die `configuration.yaml`, als weiterer Eintrag unter dem vorhandenen Abschnitt `rest:` (18.2):
+
+```yaml
+rest:
+  - resource: https://stowly.example/api/read/v1/expiring?days=3&expired=exclude
+    headers:
+      Authorization: !secret stowly_read_auth
+    scan_interval: 300
+    timeout: 10
+    sensor:
+      - name: Stowly Ablauf
+        unique_id: stowly_read_expiring
+        value_template: "{{ value_json.soon + value_json.ok }}"
+        unit_of_measurement: Packungen
+        json_attributes:
+          - count
+          - truncated
+          - items
+```
+
+- Der Zustand ist die Zahl der Packungen, die in den nächsten drei Tagen ablaufen; `items` ist die Liste dazu.
+- **Nur Zahlen:** ohne `?days=…` und ohne `items` unter `json_attributes`, mit `value_json.soon` als Zustand. Dann gilt die Vorlaufzeit je Produkt wie auf der Seite Warnungen.
+- **Größe:** Der Recorder von HA speichert keine Attribute über 16 KiB. Mit `days=3` bleibt `items` meist darunter; sonst `items` weglassen oder den Sensor wie in 18.4 vom Recorder ausschließen.
+- **Eigene CA:** für `verify_ssl` gilt dasselbe wie in 18.3.
+- Danach die Konfiguration prüfen und HA neu starten.
+
+Als Markdown-Karte, wie in 18.4:
+
+```yaml
+type: markdown
+title: Läuft bald ab
+content: |
+  {%- for i in state_attr('sensor.stowly_ablauf', 'items') or [] %}
+  - {{ i.name }}: {{ i.label }}
+  {%- endfor %}
+```
+
+### 23.5 Node-RED
+
+1. Ein Knoten **function** setzt die Kopfzeile:
+
+   ```
+   msg.headers = {};
+   msg.headers["Authorization"] = "Bearer <SCHLÜSSEL>";
+   return msg;
+   ```
+
+2. Dahinter ein Knoten **http request** mit der Methode GET und der Adresse `https://stowly.example/api/read/v1/expiring?expired=exclude`; die Antwort als JSON-Objekt zurückgeben lassen.
+3. Danach steht die Antwort in `msg.payload`, etwa die Liste in `msg.payload.items`, und der Status in `msg.statusCode`: 401 heißt falscher Schlüssel, 429 zu viele Abrufe.
+
+Im Knoten **http request** selbst keine Kopfzeile `Authorization` eintragen: Kopfzeilen im Knoten überschreiben die aus `msg.headers`. Den Takt gibt ein Knoten **inject** vor, für eine Übersicht alle fünf Minuten. Mit einer eigenen CA braucht der Knoten **http request** eine TLS-Konfiguration, die ihr vertraut; ungeprüft.
+
+### 23.6 curl und jq
+
+```
+curl -s -H "Authorization: Bearer <SCHLÜSSEL>" "https://stowly.example/api/read/v1/expiring?days=7" \
+  | jq -r '.items[] | "\(.name): \(.label)"'
+```
+
+zeigt etwa:
+
+```
+Quark: Kühlschrank · seit gestern abgelaufen
+2× Joghurt: Kühlschrank · heute
+```
+
+Eine Zone mit Umlaut im Namen kodiert curl selbst: `curl -s -G -H "Authorization: Bearer <SCHLÜSSEL>" --data-urlencode "zone=Kühlschrank" https://stowly.example/api/read/v1/expiring`. Mit einer eigenen CA, die der Rechner nicht kennt, `--cacert` mit ihrem Wurzelzertifikat (20.3) angeben. Ohne gültigen Schlüssel antwortet Stowly mit 401.
+
+### 23.7 Kalender
+
+Ein Zugang der Art „Kalender-Adresse“ liefert eine Adresse wie `https://stowly.example/api/read/v1/calendar/<SCHLÜSSEL>.ics`. Darin steht je Produkt und MHD ein ganztägiger Termin, etwa „MHD: Joghurt (2×)“, mit den Zonen als Ort und den Packungs-IDs in der Beschreibung, ohne Erinnerung. Abgelaufenes steht darin, solange es im Bestand ist; bei mehr als 1000 Terminen fallen die spätesten weg.
+
+- **iPhone:** in den Einstellungen unter Kalender ein Kalenderabo hinzufügen und die Adresse einfügen (die Namen der Menüs wechseln mit der Version von iOS). Läuft Stowly mit seiner eigenen CA, muss das iPhone ihr voll vertrauen (20.3).
+- **Thunderbird:** einen neuen Kalender im Netzwerk anlegen und die Adresse einfügen. Thunderbird führt eine eigene Liste von Zertifizierungsstellen; eine eigene CA gehört dort hinein. Ungeprüft.
+- **Home Assistant:** Einstellungen → Geräte & Dienste → Integration hinzufügen → „Remote Calendar“ (seit HA 2025.4), mit einem Namen und der Adresse. HA holt den Kalender beim Start und danach alle 24 Stunden. Vertraut HA der eigenen CA nicht (18.3), dort die Prüfung des Zertifikats ausschalten.
+- **Google Kalender** holt Abos von Googles Servern aus, und die erreichen das Heimnetz nicht.
+
+**Wer die Adresse kennt, sieht eure Ablaufdaten.** Nicht weitergeben; bei Verdacht den Zugang löschen und neu anlegen. Das Log von Stowly zeigt statt der Adresse nur `/api/read/v1/calendar/…`. Im Log eines Reverse Proxy davor steht sie samt Schlüssel.
+
+## 24. Entnehmen ohne Rückfrage
+
+Seit 0.8.0 fragt Stowly beim Entnehmen nicht mehr nach dem Grund:
+
+- „Löschen“ an der Produktzeile, „Entnehmen“ unter „Details“ und bei den Warnungen: Eine einzelne Packung ist mit einem Tipp weg. Stehen mehrere zur Wahl, fragt ein Blatt nur noch, welche.
+- Den Grund setzt die App selbst: Abgelaufenes ist „entsorgt“, alles andere „verbraucht“.
+- Danach bietet eine Meldung 8 Sekunden lang „Rückgängig“ an.
+- Ändern lässt sich der Grund in der Lösch-Historie, auch auf „falsch erfasst“.
+- Beim Scannen bleibt es, wie es war: Die Packung gilt als verbraucht, und der Knopf „Entsorgt“ ändert das gleich.
+
+Für die Statistik zählt falsch Erfasstes deshalb als verbraucht (abgelaufen als entsorgt), bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht.
 
 ## Prüfliste für die Zielumgebung
 
@@ -1303,7 +1593,7 @@ Die Abläufe in der App prüft N; hier geht es um die Dateien auf dem Server, de
 
 ### G. Raspberry Pi
 
-Die eigene Prüfliste in [`../pi/README.md`](../pi/README.md#prüfliste-am-gerät) (P bis V): Installation, Drucker, Access Point, Zertifikat auf Android und iPhone, Direktdruck über HTTPS und HTTP, Seite des Druckdienstes, Schreibschutz.
+Die eigene Prüfliste in [`../pi/README.md`](../pi/README.md#prüfliste-am-gerät) (P bis V): Installation, Drucker, eigenes WLAN mit Umschalten und Reichweite, Zertifikat auf Android und iPhone, Direktdruck über HTTPS und HTTP, Seite des Druckdienstes, Schreibschutz.
 
 ### H. Content-Security-Policy
 
@@ -1435,7 +1725,7 @@ Erst in einem Testcontainer (19.1) mit einem Drucker am Server mit Bild-Treiber,
 | # | Schritt | Erwartet |
 |---|---|---|
 | O1 | Drucker → Abschnitt „Etiketten" → „Etiketten gestalten", ohne etwas zu ändern | Papier „62 mm endlos"; die Vorschau zeigt die Etiketten wie bisher; „Speichern" und „Verwerfen" gehen erst nach einer Änderung |
-| O2 | Reiter „Packung": Länge 40 mm, QR-Code rechts und groß, ein Feld mit den Pfeilen verschieben, „Zone" an | Die Vorschau folgt kurz nach jeder Änderung; passt etwas nur verkleinert oder gekürzt, steht es darunter |
+| O2 | Reiter „Packung": Länge 40 mm, QR-Code rechts und groß (seit 0.8.0: „Lage“ rechts, „Größe“ weit nach oben), ein Feld mit den Pfeilen verschieben, „Zone" an | Die Vorschau folgt kurz nach jeder Änderung; passt etwas nur verkleinert oder gekürzt, steht es darunter |
 | O3 | Felder anschalten und vergrößern, bis es nicht mehr passt; „Speichern" | Ein Satz wie „Für so viele Felder ist das Etikett zu kurz: ein Feld weglassen, kleiner wählen oder länger machen."; gespeichert ist nichts |
 | O4 | Eine passende Gestaltung „Speichern", dann an einem zweiten Gerät abgleichen und dort ein Etikett drucken | Beide Geräte drucken die neue Gestaltung; ein Etikett, das vorher schon unterwegs war, bleibt, wie es war |
 | O5 | „Probedruck" mit einer Packung aus dem Bestand | Das Etikett entspricht der Vorschau; am Testcontainer liegt das PNG des Bild-Treibers in der Größe des Papiers |

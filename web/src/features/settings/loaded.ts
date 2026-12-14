@@ -62,6 +62,49 @@ export function useLoaded<T>(load: () => Promise<T>, offlineText: string): Loade
   return { state, reload, set };
 }
 
+/**
+ * Seit 0.8.0: lädt neu, sobald `on` umspringt und der Server davon weiß (nichts mehr ungesendet). So
+ * folgt etwa die Einrichtung der KI-Vorschläge dem Schalter unter „Funktionen“: Der Server richtet sich
+ * nach ihm, erfährt ihn aber erst mit dem Abgleich, auch von einem anderen Gerät.
+ */
+export function useReloadAfterSwitch(reload: () => void, on: boolean): void {
+  const core = useCore();
+  const pending = useLive(core.sync.status)?.pending ?? 0;
+  const seen = useRef(on);
+  const [stale, setStale] = useState(false);
+  useEffect(() => {
+    if (seen.current !== on) {
+      seen.current = on;
+      setStale(true);
+    }
+  }, [on]);
+  useEffect(() => {
+    if (stale && pending === 0) {
+      setStale(false);
+      reload();
+    }
+  }, [stale, pending, reload]);
+}
+
+/**
+ * Seit 0.8.0: lädt nach jedem Abgleich neu, solange `active` gilt. Für den Augenblick, in dem der Server
+ * einen Schalter anders sieht als dieses Gerät: Ein Abgleich bringt beide zusammen.
+ */
+export function useReloadOnSync(reload: () => void, active: boolean): void {
+  const core = useCore();
+  const synced = useLive(core.sync.status)?.last_synced_at ?? null;
+  const seen = useRef(synced);
+  useEffect(() => {
+    if (seen.current === synced) {
+      return;
+    }
+    seen.current = synced;
+    if (active) {
+      reload();
+    }
+  }, [synced, active, reload]);
+}
+
 /** Der Wert, wenn er geladen ist; sonst null. */
 export function loadedValue<T>(state: Loaded<T>): T | null {
   return state.status === "ready" ? state.value : null;

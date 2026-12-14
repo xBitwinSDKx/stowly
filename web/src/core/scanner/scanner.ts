@@ -24,6 +24,8 @@ import { Signal } from "../live";
 import {
   CameraError,
   findBestBackCamera,
+  findMainCamera,
+  isMainCameraName,
   listCameras,
   openCamera,
   setTorch,
@@ -70,6 +72,19 @@ export const STALL_RESTART_SPACING_MS = 15_000;
 const DIAGNOSTIC_SAMPLES = 20;
 
 /**
+ * Wie die laufende Kamera gewählt wurde (seit 0.8.0, für `/scan?diagnose`):
+ *
+ *   main_name      Hauptkamera, erkannt an einem Namen aus `MAIN_CAMERA_NAMES`
+ *   shortest_name  Hauptkamera, erkannt am eindeutig kürzesten Namen der Rückkameras
+ *   remembered     die gemerkte Kamera; die Namen verraten keine Hauptkamera
+ *   capabilities   nach Fähigkeiten gesucht (`findBestBackCamera`); die Namen verraten keine
+ *   browser        die Wahl des Browsers (`facingMode: "environment"`); es gab nichts zu suchen
+ *   main_failed    die Wahl des Browsers, weil sich die erkannte Hauptkamera nicht öffnen ließ
+ *   switched       über „Kamera wechseln" gewählt; gilt bis zum Verlassen und wird nicht gemerkt
+ */
+export type CameraChoice = "main_name" | "shortest_name" | "remembered" | "capabilities" | "browser" | "main_failed" | "switched";
+
+/**
  * Was die Scan-Ansicht mit `?diagnose` in der Adresse anzeigt: Kamera, Zoom und Erkennung, so wie
  * der Browser sie meldet. Nur zum Nachsehen am Gerät; nichts davon steuert den Scanner.
  */
@@ -79,6 +94,8 @@ export interface ScannerDiagnostics {
   engine: DetectorKind | null;
   /** Name der laufenden Kamera, wie der Browser ihn nennt. */
   camera: string | null;
+  /** Nach welcher Regel sie gewählt wurde; null, solange noch keine lief. */
+  camera_choice: CameraChoice | null;
   /** Alle Kameras, zwischen denen sich umschalten lässt. */
   cameras: string[];
   /** `getCapabilities()` und `getSettings()` der laufenden Kamera, unverändert; null, wo der Browser nichts sagt. */
@@ -187,9 +204,22 @@ export interface ScannerOptions {
   cameraId: string | null;
   /** Wird für jeden neu erkannten Code gerufen, schon eingeordnet. */
   onScan: (result: ScanResult) => void;
-  /** Der Scanner hat eine Kamera gewählt (selbst oder durch Umschalten): merken. */
+  /**
+   * Der Scanner hat selbst eine Kamera gewählt: merken. Seit 0.8.0 nicht mehr nach „Kamera
+   * wechseln" (`switchCamera`); das gilt nur, bis die Scan-Ansicht verlassen wird.
+   */
   onCameraChosen?: (deviceId: string) => void;
   deps?: Partial<ScannerDeps>;
+}
+
+/**
+ * Blickt die geöffnete Kamera nach vorn, und gibt es eine nach hinten? Nur dann taugt sie nicht als
+ * gemerkte Kamera: Ein Laptop mit nur einer Kamera bleibt bei ihr.
+ */
+function facesFront(camera: OpenCamera, cameras: readonly CameraInfo[]): boolean {
+  const listed = cameras.find((candidate) => candidate.deviceId === camera.deviceId);
+  const front = listed?.facing === "front" || camera.capabilities.facingMode?.includes("user") === true;
+  return front && cameras.some((candidate) => candidate.facing === "back");
 }
 
 function sleep(ms: number): Promise<void> {
@@ -210,6 +240,10 @@ export class Scanner {
   private canvas: HTMLCanvasElement | null = null;
   private context: CanvasRenderingContext2D | null = null;
   private cameraId: string | null;
+  /** Über „Kamera wechseln" gewählt: geht vor, bis der Scanner verworfen wird, und wird nicht gemerkt. */
+  private switchedId: string | null = null;
+  /** Nach welcher Regel die zuletzt geöffnete Kamera gewählt wurde (`diagnostics`). */
+  private choice: CameraChoice | null = null;
   /** Der Aufrufer will scannen; bleibt auch wahr, während die App im Hintergrund ist. */
   private wanted = false;
   private paused = false;
@@ -325,6 +359,7 @@ export class Scanner {
       apple_mobile: this.deps.appleMobile(),
       engine: state.engine,
       camera: track?.label || null,
+      camera_choice: this.choice,
       cameras: state.cameras.map((camera) => camera.label),
       capabilities: track && typeof track.getCapabilities === "function" ? read(() => track.getCapabilities()) : null,
       settings: track ? read(() => track.getSettings()) : null,
@@ -372,7 +407,10 @@ export class Scanner {
     }
   }
 
-  /** Schaltet auf die nächste Kamera um und merkt die Wahl. */
+  /**
+   * Schaltet auf die nächste Kamera um. Seit 0.8.0 gilt das nur, bis die Scan-Ansicht verlassen
+   * wird: Gemerkt bleibt die Hauptkamera, sonst bliebe ein Versuch mit der Frontkamera hängen.
+   */
   async switchCamera(): Promise<void> {
     const { cameras, cameraId } = this.state.get();
     if (cameras.length < 2) {
@@ -385,8 +423,7 @@ export class Scanner {
     if (!next || next.deviceId === cameraId) {
       return;
     }
-    this.cameraId = next.deviceId;
-    this.options.onCameraChosen?.(next.deviceId);
+    this.switchedId = next.deviceId;
     if (this.wanted) {
       this.halt();
       await this.begin();
@@ -624,33 +661,98 @@ export class Scanner {
     this.video.srcObject = null;
   }
 
-  /** Öffnet die gemerkte Kamera; gibt es sie nicht mehr oder gab es noch keine Wahl, sucht der Scanner selbst. */
+  /**
+   * Öffnet die Kamera zum Scannen (seit 0.8.0):
+   *
+   * 1. Nach „Kamera wechseln" die gewechselte, ohne Prüfung.
+   * 2. Die gemerkte Kamera. Trägt sie den Namen der Hauptkamera, bleibt es dabei: ohne Liste und
+   *    ohne weiteres Öffnen, das am iPhone nach der Kamera fragen kann.
+   * 3. Sonst (oder ohne gemerkte) die Liste der Kameras: Verrät ein Name die Hauptkamera
+   *    (`findMainCamera`), wird sie geöffnet und gemerkt. So ersetzt der erste Start eine früher
+   *    gemerkte Mehrfach- oder Ultraweitwinkel-Kamera.
+   * 4. Verraten die Namen nichts (Android), bleibt die gemerkte Kamera, außer sie blickt nach vorn
+   *    (bis 0.7 merkte „Kamera wechseln" auch die Frontkamera). Ohne sie wählt der Browser, und ist
+   *    seine Kamera erkennbar ungeeignet, wird nach Fähigkeiten gesucht.
+   */
   private async openPreferred(stillWanted: () => boolean): Promise<OpenCamera> {
-    const { openCamera: open, findBestBackCamera: findBest } = this.deps;
+    const { openCamera: open, listCameras: list, findBestBackCamera: findBest } = this.deps;
+    if (this.switchedId !== null) {
+      const switched = await this.tryOpen(this.switchedId);
+      if (switched !== null) {
+        this.choice = "switched";
+        return switched;
+      }
+      this.switchedId = null;
+    }
     let camera: OpenCamera | null = null;
     if (this.cameraId !== null) {
-      try {
-        camera = await open(this.cameraId);
-      } catch (error) {
-        const kind = error instanceof CameraError ? error.kind : "failed";
-        if (kind === "denied" || kind === "insecure" || kind === "unsupported") {
-          throw error;
-        }
+      camera = await this.tryOpen(this.cameraId);
+      if (camera === null) {
         // Die gemerkte Kamera gibt es nicht mehr (anderes Gerät, neue Kennungen): neu wählen.
         this.cameraId = null;
+      } else if (isMainCameraName(camera.track.label)) {
+        this.choice = "main_name";
+        return camera;
       }
     }
-    if (camera === null) {
-      camera = await open(null);
+    camera ??= await open(null);
+    if (!stillWanted()) {
+      return camera;
+    }
+    const cameras = await list();
+    const main = findMainCamera(cameras);
+    const remembered = camera.deviceId !== null && camera.deviceId === this.cameraId;
+    if (main !== null) {
+      this.choice = main.rule === "name" ? "main_name" : "shortest_name";
+      if (main.camera.deviceId !== camera.deviceId && stillWanted()) {
+        // Am iPhone läuft immer nur eine Kamera: erst schließen, dann die Hauptkamera öffnen.
+        stopStream(camera.stream);
+        const opened = await this.tryOpen(main.camera.deviceId);
+        if (opened === null) {
+          this.choice = "main_failed";
+        }
+        camera = opened ?? (await open(null));
+      }
+    } else if (remembered && !facesFront(camera, cameras)) {
+      this.choice = "remembered";
+    } else {
+      if (remembered && stillWanted()) {
+        stopStream(camera.stream);
+        camera = await open(null);
+      }
       if (stillWanted() && shouldLookForBetterCamera(camera.capabilities)) {
-        camera = await findBest(camera, stillWanted, open, this.deps.listCameras);
+        camera = await findBest(camera, stillWanted, open, () => Promise.resolve(cameras));
+        this.choice = "capabilities";
+      } else {
+        this.choice = "browser";
       }
     }
+    this.remember(camera, stillWanted);
+    return camera;
+  }
+
+  /**
+   * Öffnet eine bestimmte Kamera; null, wenn es sie nicht (mehr) gibt oder sie nicht will. Was
+   * auch keine andere Kamera öffnen ließe (verweigert, unsicher), bricht ab.
+   */
+  private async tryOpen(deviceId: string): Promise<OpenCamera | null> {
+    try {
+      return await this.deps.openCamera(deviceId);
+    } catch (error) {
+      const kind = error instanceof CameraError ? error.kind : "failed";
+      if (kind === "denied" || kind === "insecure" || kind === "unsupported") {
+        throw error;
+      }
+      return null;
+    }
+  }
+
+  /** Merkt die Kamera, wenn sie eine andere ist als die gemerkte. */
+  private remember(camera: OpenCamera, stillWanted: () => boolean): void {
     if (stillWanted() && camera.deviceId !== null && camera.deviceId !== this.cameraId) {
       this.cameraId = camera.deviceId;
       this.options.onCameraChosen?.(camera.deviceId);
     }
-    return camera;
   }
 
   private async attach(camera: OpenCamera): Promise<void> {

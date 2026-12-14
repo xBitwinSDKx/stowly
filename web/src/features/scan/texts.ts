@@ -2,7 +2,7 @@
  * Texte der Scan-Ansicht, die mehr als eine Zeile brauchen: Warum läuft die Kamera nicht,
  * und was hilft?
  */
-import type { ScannerErrorKind } from "@/core/scanner";
+import type { CameraChoice, ScannerErrorKind } from "@/core/scanner";
 
 export interface CameraProblem {
   title: string;
@@ -22,9 +22,13 @@ export const CAMERA_PROBLEMS: Record<ScannerErrorKind, CameraProblem> = {
     text: "Der Browser bietet Webseiten hier keinen Zugriff auf die Kamera.",
     retry: false,
   },
+  // Seit 0.8.0 für die iPhone-App: Vom Home-Bildschirm fragt iOS einmal je App-Start und merkt sich
+  // die Antwort nur, solange die App läuft (WebKit 327237). Ein „Nein“ gilt also bis zum Neustart.
   denied: {
     title: "Stowly darf die Kamera nicht benutzen",
-    text: "Erlaube den Kamerazugriff für diese Seite in den Einstellungen des Browsers und versuche es dann erneut.",
+    text:
+      "Tippe auf „Kamera erneut versuchen“ und dann auf „Erlauben“. Hilft das nicht, schließe Stowly ganz und öffne es neu. " +
+      "Im Browser lässt sich die Kamera auch in den Einstellungen der Website erlauben.",
     retry: true,
   },
   not_found: {
@@ -96,3 +100,17 @@ export const LABEL_STATUS_TEXTS = {
   printed: ["Etikett gedruckt", "Etiketten gedruckt"],
   problem: ["Etikett nicht gedruckt", "Nicht alle Etiketten gedruckt"],
 } as const;
+
+/**
+ * Nach welcher Regel die laufende Kamera gewählt wurde, für `/scan?diagnose` (seit 0.8.0): So lässt
+ * sich am Gerät ablesen, ob die Namen die Hauptkamera verraten haben.
+ */
+export const CAMERA_CHOICE_TEXTS: Record<CameraChoice, string> = {
+  main_name: "Hauptkamera, erkannt am Namen",
+  shortest_name: "Hauptkamera, erkannt am kürzesten Namen der Rückkameras",
+  remembered: "gemerkte Kamera; die Namen verraten keine Hauptkamera",
+  capabilities: "nach Fähigkeiten; die Namen verraten keine Hauptkamera",
+  browser: "durch den Browser; die Namen verraten keine Hauptkamera",
+  main_failed: "durch den Browser; die Hauptkamera ließ sich nicht öffnen",
+  switched: "über „Kamera wechseln“, gilt bis zum Verlassen des Scanners",
+};

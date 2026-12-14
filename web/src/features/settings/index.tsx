@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { formatBuild, isTimeOfDay, ROUTES, setupPath, useCore, useLive, type AiConfig, type DevicePrefs, type SettingsChanges } from "@/contract";
+import { useFeatures, type Features } from "@/app/features";
 import { Page, PageLoading } from "@/app/Page";
 import { useLogout } from "@/features/auth/logout";
 import { modelName } from "@/features/cook/texts";
@@ -11,12 +12,14 @@ import { ACCENTS, setAccent, setTheme, useTheme, type AccentKey, type ThemeChoic
 
 import { BackupSection } from "./BackupSection";
 import { DevicesSection } from "./DevicesSection";
+import { FeaturesSection } from "./FeaturesSection";
 import { HomeAssistantSection } from "./HomeAssistantSection";
 import { useIntegrations } from "./integrations";
 import { IosInstallSteps } from "./IosInstallSteps";
-import { loadedValue, useLoaded, type LoadedResource } from "./loaded";
+import { loadedValue, useLoaded, useReloadAfterSwitch, type LoadedResource } from "./loaded";
 import { DEFAULT_NOTIFY_TIME, NotifyTimeSetting } from "./NotifyTimeSetting";
 import { PushSetting } from "./PushSetting";
+import { READ_TOKENS_OFFLINE, ReadAccessSection } from "./ReadAccessSection";
 import { SetupSection } from "./SetupSection";
 import styles from "./SettingsPage.module.css";
 import { UpdateSection } from "./UpdateSection";
@@ -233,8 +236,17 @@ function AiSectionSlot({ config }: { config: LoadedResource<AiConfig> }) {
   );
 }
 
-/** Die Zeile „KI-Vorschläge" unter „Über": wie die Produktdaten, nach der Einrichtung beim Server (`ai.load`). */
-export function describeAi(config: Pick<AiConfig, "configured" | "model"> | null): RowText {
+/**
+ * Die Zeile „KI-Vorschläge" unter „Über": wie die Produktdaten, nach der Einrichtung beim Server (`ai.load`).
+ * Seit 0.8.0 zuerst nach den Schaltern unter „Funktionen“, wie sie auf diesem Gerät stehen.
+ */
+export function describeAi(config: Pick<AiConfig, "configured" | "model"> | null, features: Pick<Features, "cook" | "ai"> = { cook: true, ai: true }): RowText {
+  if (!features.cook) {
+    return { value: "ausgeschaltet", hint: "„Was koche ich?“ ist unter „Funktionen“ ausgeschaltet, mit ihm die Vorschläge von Claude. Ein gespeicherter API-Schlüssel bleibt." };
+  }
+  if (!features.ai) {
+    return { value: "ausgeschaltet", hint: "Vorschläge von Claude sind unter „Funktionen“ ausgeschaltet; „Was koche ich?“ bietet nur die Such-Links. Ein gespeicherter API-Schlüssel bleibt." };
+  }
   if (config === null) {
     return { value: "unbekannt", hint: "Ob Vorschläge von Claude eingerichtet sind, weiß nur der Server." };
   }
@@ -264,10 +276,11 @@ export function describeLookup(enabled: boolean | null | undefined): RowText {
 /**
  * Einstellungen nach dem Entwurf: eine Liste aus Zeilen mit dem Bedienelement rechts,
  * gegliedert in Darstellung, dieses Gerät (samt Benachrichtigungen), Haushalt (samt der Uhrzeit
- * der Tagesnachricht), Geräte, Einrichtung und Zugang, Sicherung, Home Assistant und Bring!,
- * KI-Vorschläge (nachgeladen), Aktualisierung, diese App und Über. Solange die Ansicht offen ist, lädt sie den Zustand der
- * Integrationen (Sicherung, Home Assistant, Push, Updates) und die Einstellungen des Servers
- * (Kontakt für Push, Schalter für Updates).
+ * der Tagesnachricht), Funktionen (seit 0.8.0), Geräte, Zugänge für andere Programme (seit 0.8.0),
+ * Einrichtung und Zugang, Sicherung, Home Assistant und Bring!, KI-Vorschläge (nachgeladen; ohne
+ * „Was koche ich?“ gar nicht), Aktualisierung, diese App und Über. Solange die Ansicht offen ist, lädt
+ * sie den Zustand der Integrationen (Sicherung, Home Assistant, Push, Updates), die Einstellungen des
+ * Servers (Kontakt für Push, Schalter für Updates) und die Zugänge für andere Programme.
  */
 export function SettingsPage() {
   const core = useCore();
@@ -284,6 +297,10 @@ export function SettingsPage() {
   const integrations = useIntegrations();
   const serverConfig = useLoaded(() => core.serverConfig.load(), "Die Einstellungen des Servers kennt nur er, und er ist gerade nicht erreichbar.");
   const ai = useLoaded(() => core.ai.load(), AI_OFFLINE);
+  const readTokens = useLoaded(() => core.readTokens.list(), READ_TOKENS_OFFLINE);
+  const features = useFeatures();
+  // Der Server richtet die KI nach dem Schalter, erfährt ihn aber erst mit dem Abgleich.
+  useReloadAfterSwitch(ai.reload, features.ai);
   const [installing, setInstalling] = useState(false);
   const [persisting, setPersisting] = useState(false);
 
@@ -337,7 +354,7 @@ export function SettingsPage() {
 
   const connection = describeConnection(window.location, app?.secure_context);
   const lookup = describeLookup(sync?.lookup_enabled);
-  const aiRow = describeAi(loadedValue(ai.state));
+  const aiRow = describeAi(loadedValue(ai.state), features);
   const multiZone = zones.length > 1;
   const primaryZone = zones.find((zone) => zone.id === settings.primary_zone_id) ?? zones[0];
   const deviceName = session?.status === "signed_in" ? session.device.name : "";
@@ -437,7 +454,11 @@ export function SettingsPage() {
         </List>
       </Section>
 
-      <DevicesSection />
+      <FeaturesSection settings={settings} onChange={updateSettings} />
+
+      <DevicesSection readTokens={readTokens} />
+
+      <ReadAccessSection tokens={readTokens} />
 
       <SetupSection serverConfig={serverConfig} />
 
@@ -445,7 +466,7 @@ export function SettingsPage() {
 
       <HomeAssistantSection integrations={integrations.state} onReload={integrations.reload} />
 
-      <AiSectionSlot config={ai} />
+      {features.cook ? <AiSectionSlot config={ai} /> : null}
 
       <UpdateSection integrations={integrations.state} onReload={integrations.reload} serverConfig={serverConfig} />
 

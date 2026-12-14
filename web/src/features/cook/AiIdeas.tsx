@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { LIMITS, ROUTES, useCore, useLive, type CookJob } from "@/contract";
-import { useLoaded } from "@/features/settings/loaded";
+import { useLoaded, useReloadOnSync } from "@/features/settings/loaded";
 import type { ProductGroup } from "@/features/stock/model";
 import { Notice, TextLink, useNow } from "@/ui";
 import { Button, ButtonLink, Spinner, TextField } from "@/ui/base";
@@ -10,12 +10,23 @@ import { ChefHatIcon, CloudOffIcon, SettingsIcon, WarningIcon } from "@/ui/icons
 import styles from "./CookPage.module.css";
 import { IdeaCard } from "./IdeaCard";
 import { focusIds, type Ingredient } from "./model";
-import { failureNotice, modelName, startNotice, type CookNotice } from "./texts";
+import { AI_SWITCHED_OFF, failureNotice, modelName, startNotice, type CookNotice } from "./texts";
 import { startedAt, useCookJob } from "./useCookJob";
 
 /** Wo es in den Einstellungen um die KI-Vorschläge geht, und wo der Hinweis zum Datenschutz steht. */
 const SETTINGS = { pathname: ROUTES.settings, hash: "#ki" };
 const PRIVACY = { pathname: ROUTES.settings, hash: "#ki-datenschutz" };
+/** Seit 0.8.0: wo die Vorschläge ein- und ausgeschaltet werden. */
+const FEATURES = { pathname: ROUTES.settings, hash: "#funktionen" };
+
+/** Seit 0.8.0: der Weg zum Schalter unter „Funktionen“. */
+function FeaturesLink() {
+  return (
+    <ButtonLink size="sm" to={FEATURES} icon={<SettingsIcon />}>
+      Zu den Funktionen
+    </ButtonLink>
+  );
+}
 
 const OFFLINE = "Ob Vorschläge von Claude eingerichtet sind, weiß nur der Server, und der ist gerade nicht erreichbar.";
 
@@ -28,7 +39,9 @@ function Problem({ notice }: { notice: CookNotice }) {
       title={notice.title}
       role="alert"
       action={
-        notice.settings ? (
+        notice.features ? (
+          <FeaturesLink />
+        ) : notice.settings ? (
           <ButtonLink size="sm" to={SETTINGS} icon={<SettingsIcon />}>
             Zu den Einstellungen
           </ButtonLink>
@@ -93,6 +106,10 @@ export interface AiIdeasProps {
  * Zähler für heute; während des Auftrags der Fortschritt, danach drei Karten oder der Grund, warum es
  * nicht ging. Ohne Schlüssel führt ein Hinweis in die Einstellungen; ohne Server geht es nicht, die
  * Such-Links darüber schon.
+ *
+ * Seit 0.8.0 zeigt die Seite das nur, solange die Vorschläge unter „Funktionen“ an sind. Hält der
+ * Server sie noch für aus (der Schalter ist eben erst umgelegt), sagt ein Hinweis das, und die
+ * Einrichtung lädt nach jedem Abgleich neu, bis beide übereinstimmen.
  */
 export function AiIdeas({ ingredients, groups }: AiIdeasProps) {
   const core = useCore();
@@ -104,6 +121,9 @@ export function AiIdeas({ ingredients, groups }: AiIdeasProps) {
   const phase = view.phase;
   const job = view.phase === "running" || view.phase === "finished" ? view.job : null;
   const settings = config.state.status === "ready" ? config.state.value : null;
+  // Ein Schlüssel ist da, eingerichtet ist trotzdem nichts: Am Server ist der Schalter aus (seit 0.8.0).
+  const serverOff = settings !== null && !settings.configured && settings.key_set;
+  useReloadOnSync(config.reload, serverOff);
 
   // Nach einem Auftrag stimmt der Zähler für heute wieder mit dem Server überein.
   const reload = config.reload;
@@ -157,6 +177,12 @@ export function AiIdeas({ ingredients, groups }: AiIdeasProps) {
           {config.state.message}
         </Notice>
       );
+  } else if (serverOff) {
+    setup = (
+      <Notice tone="info" title="Ausgeschaltet" role="status" action={<FeaturesLink />}>
+        {AI_SWITCHED_OFF}
+      </Notice>
+    );
   } else if (settings && !settings.configured) {
     setup = (
       <Notice

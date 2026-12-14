@@ -137,3 +137,21 @@ describe("Nach dem Dialog zum Einlagern", () => {
     expect(screen.getByText(/Barcode zum Einlagern/)).toBeInTheDocument();
   });
 });
+
+describe("Verweigerte Kamera (seit 0.8.0)", () => {
+  it("sagt, was am iPhone hilft: erneut versuchen und „Erlauben“, sonst Stowly ganz schließen", async () => {
+    const { user } = setup();
+    const fake = await scanner();
+    act(() => fake.set({ status: "error", error: "denied" }));
+    expect(screen.getByRole("heading", { name: "Stowly darf die Kamera nicht benutzen" })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /^Tippe auf „Kamera erneut versuchen“ und dann auf „Erlauben“\. Hilft das nicht, schließe Stowly ganz und öffne es neu\. Im Browser lässt sich die Kamera auch in den Einstellungen der Website erlauben\./,
+      ),
+    ).toBeInTheDocument();
+
+    const starts = fake.calls.filter((call) => call === "start").length;
+    await user.click(screen.getByRole("button", { name: "Kamera erneut versuchen" }));
+    expect(fake.calls.filter((call) => call === "start")).toHaveLength(starts + 1);
+  });
+});

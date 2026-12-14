@@ -6,6 +6,7 @@ import type { ProductChanges, SettingsChanges, ZoneChanges } from "@/contract/ap
 import type { DevicePrefs, NewProduct, NewZone, PrefsApi, ProductsApi, SettingsApi, ZonesApi } from "@/contract/core";
 import { CoreError } from "@/contract/errors";
 import { newUuid } from "@/contract/ids";
+import { checkFeatureSwitch, FEATURE_SWITCHES } from "@/contract/input";
 
 import { barcodeOwner } from "../commands/apply";
 import type { CoreRuntime } from "./runtime";
@@ -236,6 +237,11 @@ export function createSettingsApi(runtime: CoreRuntime): SettingsApi {
         if (changes.notify_time !== undefined) {
           checkNotifyTime(changes.notify_time);
           wanted.notify_time = changes.notify_time;
+        }
+        for (const key of FEATURE_SWITCHES) {
+          if (changes[key] !== undefined) {
+            wanted[key] = checkFeatureSwitch(changes[key]);
+          }
         }
         if (Object.keys(wanted).length === 0) {
           return;

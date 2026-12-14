@@ -1,10 +1,11 @@
 import { useMemo } from "react";
 
 import { formatTimestamp, productSubtitle, ROUTES, useCore, useLive, type Stats, type StatsMonth, type Zone } from "@/contract";
+import { useFeatures } from "@/app/features";
 import { Page, PageLoading } from "@/app/Page";
 import { EmptyState, Notice, otherTimeZone, plural, Section, StatCard, TextLink, useMediaQuery, ZoneLabel } from "@/ui";
-import { Button, cx, DEFAULT_ZONE_ICON, SegmentedControl, Spinner } from "@/ui/base";
-import { CloudOffIcon, PackageMinusIcon, RefreshIcon, StatsIcon, TrashIcon } from "@/ui/icons";
+import { Button, ButtonLink, cx, DEFAULT_ZONE_ICON, SegmentedControl, Spinner } from "@/ui/base";
+import { CloudOffIcon, PackageMinusIcon, RefreshIcon, SettingsIcon, StatsIcon, TrashIcon } from "@/ui/icons";
 import table from "@/ui/Table.module.css";
 
 import { MonthChart, Swatch } from "./MonthChart";
@@ -122,6 +123,15 @@ function ZoneTable({ stats }: { stats: Stats }) {
   );
 }
 
+/** Wo die Statistik ein- und ausgeschaltet wird: Einstellungen, Abschnitt „Funktionen“. */
+const FEATURES = { pathname: ROUTES.settings, hash: "#funktionen" };
+
+/**
+ * Seit 0.8.0 zählt, was ohne Frage gelöscht wird, als verbraucht oder (abgelaufen) als entsorgt.
+ * Erst ein anderer Grund in der Lösch-Historie nimmt es heraus.
+ */
+const MISTAKE_TEXT = "Falsch Erfasstes zählt als verbraucht (abgelaufen als entsorgt), bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht.";
+
 /** Ab dieser Breite steht „Packungen" neben der Zahl der Kennzahl-Karten; am schmalen Handy bräche es um. */
 const UNIT_QUERY = "(min-width: 30rem)";
 
@@ -134,8 +144,7 @@ function StatsContent({ stats }: { stats: Stats }) {
   if (isEmpty(stats)) {
     return (
       <EmptyState icon={<StatsIcon size={26} />} title="Nichts verbraucht oder entsorgt">
-        Von {periodText(stats)} wurde keine Packung als verbraucht oder entsorgt entnommen. Sobald das geschieht, steht es hier. Was als „falsch erfasst“ gelöscht
-        wird, zählt nicht mit.
+        Von {periodText(stats)} wurde keine Packung als verbraucht oder entsorgt entnommen. Sobald das geschieht, steht es hier. {MISTAKE_TEXT}
       </EmptyState>
     );
   }
@@ -184,9 +193,38 @@ function StatsContent({ stats }: { stats: Stats }) {
  *
  * Der Server rechnet aus allen Packungen der ganzen Zeit; dieses Gerät behält Entnommenes nur für die
  * Aufbewahrungsdauer der Lösch-Historie. Ohne Verbindung gibt es deshalb keine Statistik, und die Ansicht
- * sagt das. Was als „falsch erfasst“ gelöscht wurde, zählt nicht mit.
+ * sagt das. Was in der Lösch-Historie als „falsch erfasst“ steht, zählt nicht mit; seit 0.8.0 setzt das
+ * Löschen aber „verbraucht“ oder „entsorgt“ (`MISTAKE_TEXT`).
+ *
+ * Seit 0.8.0 lässt sich die Statistik für alle Geräte ausschalten (`useFeatures`). Dann zeigt die
+ * Adresse nur den Weg zum Schalter und fragt den Server nicht.
  */
 export function StatsPage() {
+  const features = useFeatures();
+  return features.stats ? <StatsView /> : <StatsOff />;
+}
+
+/** Die ausgeschaltete Statistik: wo sie wieder angeht. */
+function StatsOff() {
+  return (
+    <Page title="Statistik">
+      <EmptyState
+        icon={<StatsIcon size={26} />}
+        title="Die Statistik ist ausgeschaltet"
+        actions={
+          <ButtonLink to={FEATURES} icon={<SettingsIcon />}>
+            Zu den Einstellungen
+          </ButtonLink>
+        }
+      >
+        Der Schalter steht in den Einstellungen unter „Funktionen“ und gilt für alle Geräte. Verloren geht dabei nichts: Wieder eingeschaltet zählt sie alles, auch aus der Zeit dazwischen.
+      </EmptyState>
+    </Page>
+  );
+}
+
+/** Die Statistik selbst, solange sie eingeschaltet ist. */
+function StatsView() {
   const core = useCore();
   const online = useLive(core.sync.status)?.online;
   const { state, choose, reload } = useStats();
@@ -215,8 +253,8 @@ export function StatsPage() {
       title="Statistik"
       description={
         <>
-          Verbraucht und entsorgt je Monat, je Produkt und je Zone. Der Server zählt alle Packungen über die ganze Zeit; was als „falsch erfasst“ gelöscht wurde,
-          zählt nicht mit. <TextLink to={ROUTES.history}>Zur Lösch-Historie</TextLink>
+          Verbraucht und entsorgt je Monat, je Produkt und je Zone. Der Server zählt alle Packungen über die ganze Zeit. {MISTAKE_TEXT}{" "}
+          <TextLink to={ROUTES.history}>Zur Lösch-Historie</TextLink>
         </>
       }
       actions={actions}

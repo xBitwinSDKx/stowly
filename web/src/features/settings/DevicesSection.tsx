@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 
-import { formatTimestamp, isCoreError, useCore, useLive, type Device } from "@/contract";
+import { formatTimestamp, isCoreError, useCore, useLive, type Device, type ReadToken, type ReadTokenList } from "@/contract";
 import { useLogout } from "@/features/auth/logout";
-import { ConfirmDialog, errorText, List, ListRow, Notice, Section, timeAgo, useNow } from "@/ui";
+import { Checkbox, ConfirmDialog, errorText, List, ListRow, Notice, plural, Section, timeAgo, useNow } from "@/ui";
 import { Badge, Button, Dialog, dialogFocus, Spinner, TextField, useToast } from "@/ui/base";
 import { CloudOffIcon, RefreshIcon } from "@/ui/icons";
 
+import type { LoadedResource } from "./loaded";
+import { READ_TOKEN_KINDS } from "./ReadAccessSection";
 import styles from "./SettingsPage.module.css";
 
 type State = { status: "loading" } | { status: "ready"; devices: Device[] } | { status: "error"; offline: boolean; message: string };
@@ -72,10 +74,50 @@ function RenameDialog({ device, onClose, onRenamed }: { device: Device; onClose:
 }
 
 /**
+ * Seit 0.8.0: die Zugänge für andere Programme, die ein Gerät angelegt hat (`created_by_id`). Sie gelten
+ * weiter, wenn es abgemeldet wird; der Dialog zum Abmelden nennt sie deshalb.
+ */
+export function tokensOf(device: Pick<Device, "id">, tokens: LoadedResource<ReadTokenList> | undefined): ReadToken[] {
+  return tokens?.state.status === "ready" ? tokens.state.value.tokens.filter((token) => token.created_by_id === device.id) : [];
+}
+
+/** Was der Dialog zum Abmelden über die Zugänge des Geräts sagt. */
+function OwnTokens({ device, tokens, chosen, onChoose }: { device: Device; tokens: readonly ReadToken[]; chosen: ReadonlySet<string>; onChoose: (id: string, on: boolean) => void }) {
+  const calendar = tokens.some((token) => token.kind === "calendar");
+  return (
+    <>
+      <p>
+        Auf „{device.name}“ {tokens.length === 1 ? "wurde ein Zugang" : `wurden ${plural(tokens.length, "Zugang", "Zugänge")}`} für andere Programme angelegt. Zugänge gelten
+        weiter, auch wenn das Gerät abgemeldet ist. Angekreuzte löscht Stowly gleich mit.
+      </p>
+      <div>
+        {tokens.map((token) => (
+          <Checkbox key={token.id} checked={chosen.has(token.id)} onChange={(on) => onChoose(token.id, on)}>
+            „{token.name}“ ({READ_TOKEN_KINDS[token.kind]})
+          </Checkbox>
+        ))}
+      </div>
+      {calendar ? (
+        <p className={styles.muted}>Eine Kalender-Adresse steckt meist im Kalender des Geräts selbst: Wer es findet, sieht damit weiter eure Ablaufdaten.</p>
+      ) : null}
+    </>
+  );
+}
+
+export interface DevicesSectionProps {
+  /**
+   * Seit 0.8.0: die Zugänge für andere Programme (`core.readTokens.list`), wie der Abschnitt darunter sie
+   * lädt. Beim Abmelden eines Geräts nennt der Dialog die, die es angelegt hat, und bietet an, sie mit zu
+   * löschen; Kalender-Adressen sind vorgewählt.
+   */
+  readTokens?: LoadedResource<ReadTokenList>;
+}
+
+/**
  * Die Geräte des Haushalts: Liste mit „zuletzt gesehen", umbenennen, einzeln abmelden.
  * Braucht den Server; ohne ihn sagt der Abschnitt das und bietet einen neuen Versuch an.
  */
-export function DevicesSection() {
+export function DevicesSection({ readTokens }: DevicesSectionProps = {}) {
   const core = useCore();
   const toast = useToast();
   const logout = useLogout();
@@ -84,6 +126,8 @@ export function DevicesSection() {
   const [state, setState] = useState<State>({ status: "loading" });
   const [renaming, setRenaming] = useState<Device | null>(null);
   const [revoking, setRevoking] = useState<Device | null>(null);
+  const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
+  const revokingTokens = revoking ? tokensOf(revoking, readTokens) : [];
 
   const load = useCallback(async () => {
     setState((current) => (current.status === "ready" ? current : { status: "loading" }));
@@ -103,10 +147,40 @@ export function DevicesSection() {
     void load();
   }, [load, online]);
 
+  function askRevoke(device: Device) {
+    // Kalender-Adressen vorwählen: Sie stecken meist im Gerät selbst.
+    setChosen(new Set(tokensOf(device, readTokens).filter((token) => token.kind === "calendar").map((token) => token.id)));
+    setRevoking(device);
+  }
+
   async function revoke(device: Device) {
     await core.devices.revoke(device.id);
-    toast.show({ message: `„${device.name}“ ist abgemeldet`, tone: "success" });
+    // Erst das Gerät, dann seine Zugänge: Ist es abgemeldet, zählt das; ein Zugang lässt sich auch später löschen.
+    const doomed = tokensOf(device, readTokens).filter((token) => chosen.has(token.id));
+    let removed = 0;
+    for (const token of doomed) {
+      try {
+        await core.readTokens.remove(token.id);
+        removed += 1;
+      } catch (caught) {
+        if (isCoreError(caught, "not_found")) {
+          removed += 1;
+        }
+      }
+    }
+    const failed = doomed.length - removed;
+    toast.show(
+      failed > 0
+        ? {
+            message: `„${device.name}“ ist abgemeldet. ${plural(failed, "Zugang ließ", "Zugänge ließen")} sich nicht löschen; das geht unter „Zugänge für andere Programme“.`,
+            tone: "warn",
+          }
+        : { message: removed > 0 ? `„${device.name}“ ist abgemeldet; ${plural(removed, "Zugang", "Zugänge")} gelöscht` : `„${device.name}“ ist abgemeldet`, tone: "success" },
+    );
     setRevoking(null);
+    if (doomed.length > 0) {
+      readTokens?.reload();
+    }
     await load();
   }
 
@@ -173,7 +247,7 @@ export function DevicesSection() {
                       size="sm"
                       aria-label={`Abmelden: ${device.name}`}
                       // Das eigene Gerät geht den Weg mit der Rückfrage zu ungesendeten Änderungen.
-                      onClick={() => (device.current ? logout() : setRevoking(device))}
+                      onClick={() => (device.current ? logout() : askRevoke(device))}
                     >
                       Abmelden
                     </Button>
@@ -207,6 +281,24 @@ export function DevicesSection() {
         errorText={(caught) => errorText(caught, { offline: "Zum Abmelden braucht es den Server, und der ist gerade nicht erreichbar.", not_found: "Dieses Gerät gibt es nicht mehr." })}
       >
         <p>Das Gerät verliert seinen Zugang und muss sich mit dem Haushalts-Passwort neu anmelden. Was es noch nicht gesendet hat, reicht es danach nach.</p>
+        {revoking && revokingTokens.length > 0 ? (
+          <OwnTokens
+            device={revoking}
+            tokens={revokingTokens}
+            chosen={chosen}
+            onChoose={(id, on) =>
+              setChosen((current) => {
+                const next = new Set(current);
+                if (on) {
+                  next.add(id);
+                } else {
+                  next.delete(id);
+                }
+                return next;
+              })
+            }
+          />
+        ) : null}
       </ConfirmDialog>
     </Section>
   );

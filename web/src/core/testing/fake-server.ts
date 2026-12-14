@@ -106,6 +106,19 @@
  *   ab (kein `COOK_JOB_TTL_S`, nur `expireCookJobs()`). Der Zähler liegt im Arbeitsspeicher; einen
  *   Neustart gibt es hier nicht. Die Form des Schlüssels prüft die Nachbildung wie der Server, die
  *   Sätze bei 422 sind eigene.
+ * - Schalter der Funktionen (seit 0.8.0, `settings.update`): Ist die KI aus (`ai_enabled` oder
+ *   `cook_enabled` false), meldet `GET /api/server-config/ai` „nicht eingerichtet" mit dem Satz des
+ *   Servers in `problem`; Prüfen und Starten antworten nach der Prüfung der Form 503 `not_configured`
+ *   mit `details.reason` "disabled". Danach prüft „Prüfen" in der alten Reihenfolge der Nachbildung
+ *   (die Bremse vor dem fehlenden Schlüssel). Eine ruhende Einkaufsliste (Bring!, Sensor) gibt es nicht.
+ * - `before080` spielt einen Server vor 0.8.0 (etwa nach dem Zurückgehen auf 0.7.x): `settings.update`
+ *   mit einem Schalter lehnt er mit dem Satz von 0.7.1 ab, die Einstellungen gehen ohne die Schalter
+ *   hinaus, und `/api/read-tokens` antwortet 404 wie jeder unbekannte Aufruf dort. Die Etiketten stellt
+ *   `fakeLabelsBefore080` (fake-labels.ts) eigens um.
+ * - Zugänge für andere Programme (seit 0.8.0, `/api/read-tokens`): Liste, Anlegen und Löschen wie beim
+ *   Server, mit Höchstzahl (409) und 404. Die Lese-Schnittstelle selbst (`/api/read/v1/…`) gibt es
+ *   nicht: `useReadToken` spielt einen Abruf nach und schreibt `last_used_at` (ohne die Minute Abstand).
+ *   Ereignisse gibt es ohnehin keine.
  *
  * Ohne DOM und ohne Node: Die Datei läuft in den Tests (jsdom) und im Entwicklungsserver.
  */
@@ -164,6 +177,8 @@ import {
   type PushSubscriptionInput,
   type PushTestResult,
   type PushTestStatus,
+  type ReadToken,
+  type ReadTokenKind,
   type RejectCode,
   type RestorePreview,
   type RestoreState,
@@ -188,7 +203,23 @@ import { isDate, isTimeOfDay, isTimestamp } from "@/contract/time";
 
 import { applyCommand } from "../commands/apply";
 import { DAY_MS, isExpiredJob, isExpiredPackage, isExpiredShoppingItem, PRINT_JOB_RETENTION_DAYS, retentionLimit } from "../sync/retention";
-import { FAKE_DEFAULT_DESIGN, FAKE_PAPERS, fakeHash, fakeLayoutProblem, fakePaper, fakeTemplate, framePng, imageSize, isFakeDefault, toBase64 } from "./fake-labels";
+import {
+  FAKE_DEFAULT_DESIGN,
+  FAKE_NOT_CONTRACT,
+  FAKE_PAPERS,
+  fakeContractErrors,
+  fakeFilledDesign,
+  fakeLabelsAreBefore080,
+  fakeHash,
+  fakeLayoutProblem,
+  fakePaper,
+  fakeTemplate,
+  framePng,
+  imageSize,
+  isFakeDefault,
+  toBase64,
+  type FakeContractError,
+} from "./fake-labels";
 import { FakePrintService } from "./fake-print";
 import { ShoppingRules } from "./fake-shopping";
 import { fakeStats } from "./fake-stats";
@@ -251,6 +282,20 @@ interface FakeDevice {
   revoked_at: string | null;
   /** Wirksamer Zeitpunkt des letzten gültigen Befehls dieses Geräts in Millisekunden; 0 = noch keiner. */
   last_command_ms: number;
+}
+
+/** Ein Zugang für andere Programme (seit 0.8.0), wie in `read_tokens`; nur hier mit dem Schlüssel. */
+interface FakeReadToken {
+  id: string;
+  name: string;
+  kind: ReadTokenKind;
+  secret: string;
+  created_at: string;
+  created_by_id: string | null;
+  /** Der Name des Geräts beim Anlegen; gilt nur, wenn es das Gerät nicht mehr gibt. */
+  created_by_name: string | null;
+  last_used_at: string | null;
+  deleted_at: string | null;
 }
 
 type CommandBody = Record<string, unknown>;
@@ -495,6 +540,44 @@ export function validateCommand(command: unknown): string | null {
     }
   }
   return null;
+}
+
+/**
+ * Die Fehler der Form, mit denen die Nachbildung antwortet. Eine unbekannte Lage des QR-Codes meldet sie
+ * nur als Server vor 0.8.0 mit ihrer Stelle (`enum` an `qr.side`): Daran erkennt der Kern einen alten
+ * Server, auch bei einer Lage, die es nie gab (src/core/labels.ts, `rejectsSince080`). Sonst bleibt es
+ * dafür bei der Antwort ohne Stelle aus `fakeLayoutProblem`.
+ */
+function contractErrors(errors: FakeContractError[]): FakeContractError[] {
+  return fakeLabelsAreBefore080() ? errors : errors.filter((error) => !(error.type === "enum" && error.loc.at(-1) === "side"));
+}
+
+/** Die Schalter der Funktionen (seit 0.8.0); ein Server vor 0.8.0 kennt sie nicht. */
+const SWITCHES = ["cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled"] as const satisfies readonly (keyof HouseholdSettings)[];
+
+/**
+ * Wie ein Server vor 0.8.0 einen `settings.update` mit Schalter ablehnt (pydantic `extra_forbidden`), im
+ * Satz von 0.7.1 (`sync/service.py`, `_invalid_message`); null für alles andere.
+ */
+function refusedBefore080(command: unknown): string | null {
+  if (!isRecord(command) || command.type !== "settings.update" || !isRecord(command.changes)) {
+    return null;
+  }
+  const unknown = Object.keys(command.changes).filter((key) => (SWITCHES as readonly string[]).includes(key));
+  if (unknown.length === 0) {
+    return null;
+  }
+  const more = unknown.length > 1 ? ` und ${String(unknown.length - 1)} weitere` : "";
+  return `Der Befehl entspricht nicht dem Vertrag: settings.update.changes.${unknown[0] ?? ""} (extra_forbidden)${more}.`;
+}
+
+/** Die Einstellungen, wie ein Server vor 0.8.0 sie liefert: ohne die Schalter. */
+function withoutSwitches(settings: HouseholdSettings): HouseholdSettings {
+  const rest: Partial<HouseholdSettings> = { ...settings };
+  for (const key of SWITCHES) {
+    delete rest[key];
+  }
+  return rest as HouseholdSettings;
 }
 
 const REJECT_MESSAGES: Record<RejectCode, string> = {
@@ -797,6 +880,10 @@ const FAKE_BUSY_RETRY_S = 5;
 const FAKE_COOK_STOCK_MAX = 300;
 /** Der Satz, wenn der Merker steht, die Datei mit dem Schlüssel aber fehlt (nach einem Zurückspielen). */
 export const FAKE_AI_KEY_LOST = "Der API-Schlüssel für die KI-Vorschläge fehlt (steht in keiner Sicherung); bitte neu eintragen.";
+// Seit 0.8.0: die Sätze des Servers, wenn die KI in den Einstellungen aus ist (`aiconfig.switched_off`).
+export const FAKE_AI_OFF = "Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet";
+export const FAKE_COOK_OFF = "„Was koche ich?“ ist in den Einstellungen unter „Funktionen“ ausgeschaltet";
+export const FAKE_KEY_KEPT = "; der API-Schlüssel bleibt gespeichert.";
 const AI_MODELS = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"] as const satisfies readonly AiModel[];
 const AI_MODEL_DEFAULT: AiModel = "claude-opus-5-5";
 /** Was „Prüfen" je Ergebnis sagt; der Server sagt es mit eigenen Worten. */
@@ -909,6 +996,16 @@ function hex(bytes: number): string {
   const values = new Uint8Array(bytes);
   crypto.getRandomValues(values);
   return Array.from(values, (value) => value.toString(16).padStart(2, "0")).join("");
+}
+
+/** Zufallsbytes, URL-sicher wie `secrets.token_urlsafe` beim Server (ohne `=`). */
+function urlSafe(bytes: number): string {
+  const values = new Uint8Array(bytes);
+  crypto.getRandomValues(values);
+  return btoa(String.fromCharCode(...values))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
 }
 
 function startsWith(bytes: Uint8Array, magic: string): boolean {
@@ -1050,6 +1147,11 @@ export class FakeServer {
   cookProblem: CookProblem | null = null;
   /** Die Aufträge, wie sie angenommen wurden: Gerät, Wunsch, Zutaten. */
   readonly cookStarts: { device_id: string; wish: string; focus: string[] }[] = [];
+  /**
+   * Seit 0.8.0: Die Nachbildung spielt einen Server vor 0.8.0 (siehe Kopf): Schalter der Funktionen
+   * lehnt sie ab, die Einstellungen gehen ohne sie hinaus, Zugänge für andere Programme kennt sie nicht.
+   */
+  before080 = false;
 
   private tables: Tables = EMPTY_TABLES;
   /** Was der Server an der Einkaufsliste selbst schreibt (7.6), samt Sperren und Uhren. */
@@ -1119,6 +1221,8 @@ export class FakeServer {
   private readonly cookJobs = new Map<string, { device_id: string; job: CookJob; polls: number; focus: string[] }>();
   /** Wann jedes Gerät zuletzt einen Auftrag gestartet hat, in Millisekunden. */
   private readonly cookStartedAt = new Map<string, number>();
+  /** Seit 0.8.0: die Zugänge für andere Programme, auch gelöschte (`deleted_at`), in der Reihenfolge des Anlegens. */
+  private readonly readTokens = new Map<string, FakeReadToken>();
 
   private readonly now: () => Date;
   private password: string;
@@ -1952,9 +2056,26 @@ export class FakeServer {
     return this.aiUsage.count;
   }
 
-  /** `AiConfig`: die wirksame Einrichtung mit Quelle; nie der Schlüssel. */
+  /**
+   * Der Satz, wenn die KI in den Einstellungen aus ist (seit 0.8.0, `aiconfig.switched_off`); null, wenn sie
+   * an ist. Ist „Was koche ich?“ aus, nennt er das, denn die Vorschläge hängen daran.
+   */
+  private aiOff(): string | null {
+    const settings = this.tables.settings;
+    if (this.before080 || !settings) {
+      return null;
+    }
+    const cook = settings.cook_enabled !== false;
+    if (cook && settings.ai_enabled !== false) {
+      return null;
+    }
+    return (cook ? FAKE_AI_OFF : FAKE_COOK_OFF) + (this.aiAppKey !== null ? FAKE_KEY_KEPT : ".");
+  }
+
+  /** `AiConfig`: die wirksame Einrichtung mit Quelle; nie der Schlüssel. Ausgeschaltet: nicht eingerichtet, mit dem Satz dazu. */
   aiConfig(): AiConfig {
     const app = this.aiAppKey !== null;
+    const off = this.aiOff();
     return {
       // Wie der Server: Ein Schlüssel, der nach dem Zurückspielen fehlt, kam aus der App.
       source: app || this.aiKeySetAt !== null ? "app" : "default",
@@ -1962,11 +2083,17 @@ export class FakeServer {
       key_set_at: app ? this.aiKeySetAt : null,
       model: this.aiModel ?? AI_MODEL_DEFAULT,
       model_source: this.aiModel === null ? "default" : "app",
-      configured: app,
-      problem: !app && this.aiKeySetAt !== null ? FAKE_AI_KEY_LOST : null,
+      configured: app && off === null,
+      problem: off ?? (!app && this.aiKeySetAt !== null ? FAKE_AI_KEY_LOST : null),
       used_today: this.aiUsedToday(),
       daily_limit: FAKE_AI_DAILY_MAX,
     };
+  }
+
+  /** 503 `disabled`, wenn die KI aus ist (seit 0.8.0): vor allem außer der Form, auch mit einem Schlüssel in der Anfrage. */
+  private refuseWhenOff(): FakeResponseData | null {
+    const off = this.aiOff();
+    return off === null ? null : failure(503, "not_configured", off, { reason: "disabled" });
   }
 
   /** `PATCH /api/server-config/ai`: nur vorhandene Felder; `key: null` entfernt den Schlüssel. */
@@ -1994,6 +2121,10 @@ export class FakeServer {
   private checkAi(body: unknown): FakeResponseData {
     if (!object({ key: opt(text(1, LIMITS.ai_key)), model: opt(oneOf(...AI_MODELS)) })(body ?? {})) {
       return failure(422, "invalid_request", "Die Anfrage verletzt den Vertrag.", { errors: [] });
+    }
+    const refused = this.refuseWhenOff();
+    if (refused) {
+      return refused;
     }
     const input = (body ?? {}) as { key?: string; model?: AiModel };
     const problem = input.key === undefined ? null : aiKeyProblem(input.key);
@@ -2072,6 +2203,10 @@ export class FakeServer {
   private startCook(device: FakeDevice, body: unknown): FakeResponseData {
     if (!object({ wish: opt(text(0, LIMITS.cook_wish)), focus: opt(listOf(uuid, 0, LIMITS.cook_focus)) })(body ?? {})) {
       return failure(422, "invalid_request", "Die Anfrage verletzt den Vertrag.", { errors: [] });
+    }
+    const refused = this.refuseWhenOff();
+    if (refused) {
+      return refused;
     }
     const input = (body ?? {}) as { wish?: string; focus?: string[] };
     if (!this.aiConfig().configured) {
@@ -2402,7 +2537,7 @@ export class FakeServer {
       return { ...known, duplicate: true };
     }
     let result: CommandResult;
-    const problem = validateCommand(command);
+    const problem = validateCommand(command) ?? (this.before080 ? refusedBefore080(command) : null);
     if (problem !== null) {
       result = { id, status: "rejected", code: "invalid", message: problem, duplicate: false };
     } else {
@@ -2610,7 +2745,13 @@ export class FakeServer {
       return failure(405, "invalid_request", "Diese Methode ist hier nicht erlaubt.", null, { allow: "GET, PUT, DELETE" });
     }
     const wanted = isRecord(body) ? body : {};
-    // Wie der Server: der Satz, und die Stelle in `details.errors[0].loc` (welche Gestaltung).
+    // Wie pydantic beim Server: erst die Form beider Gestaltungen, mit allen Stellen. Ein Server vor 0.8.0
+    // (`fakeLabelsBefore080`) nennt hier die neuen Angaben, daran erkennt ihn der Kern.
+    const errors = contractErrors((["package", "zone"] as const).flatMap((kind) => fakeContractErrors(wanted[kind], ["body", kind])));
+    if (errors.length > 0) {
+      return failure(422, "invalid_request", FAKE_NOT_CONTRACT, { errors });
+    }
+    // Dann der Satz, und die Stelle in `details.errors[0].loc` (welche Gestaltung).
     for (const kind of ["package", "zone"] as const) {
       const problem = fakeLayoutProblem(kind, wanted.paper, wanted[kind]);
       if (problem !== null) {
@@ -2622,7 +2763,8 @@ export class FakeServer {
       // Die Vorgabe zu speichern heißt wie beim Server: keine eigene Gestaltung.
       return this.labelDesignRequest("DELETE", undefined);
     }
-    this.labelDesign = { design, updated_at: this.stamp() };
+    // Gespeichert wird wie beim Server aufgefüllt: Was fehlt, steht mit seiner Vorgabe darin.
+    this.labelDesign = { design: fakeFilledDesign(design), updated_at: this.stamp() };
     for (const kind of ["package", "zone"] as const) {
       const template = fakeTemplate(kind, design);
       this.putTemplate({ key: kind, hash: fakeHash(JSON.stringify(template)), body: template, updated_at: this.stamp() });
@@ -2635,13 +2777,18 @@ export class FakeServer {
     const wanted = isRecord(body) ? body : {};
     this.previews.push(wanted);
     const kind = wanted.kind === "zone" ? "zone" : wanted.kind === "package" ? "package" : null;
+    const errors = contractErrors(fakeContractErrors(wanted.layout, ["body", "layout"]));
+    if (errors.length > 0) {
+      return failure(422, "invalid_request", FAKE_NOT_CONTRACT, { errors });
+    }
     const problem = kind === null ? "Unbekannte Etikettenart." : fakeLayoutProblem(kind, wanted.paper, wanted.layout);
     if (problem !== null) {
       return failure(422, "invalid_request", problem, { errors: [{ loc: ["body", "layout"], msg: problem, type: "label_design" }] });
     }
     const paper = fakePaper(String(wanted.paper)) as LabelPaper;
     const layout = wanted.layout as LabelLayout;
-    const size = imageSize(paper, layout.length_mm, true);
+    // Gedreht (seit 0.8.0) liegt die Leserichtung quer zum Papier: Breite und Höhe tauschen.
+    const size = imageSize(paper, layout.length_mm, true, layout.turned === true);
     // Eine einzeilige Überschrift mit langem Namen passt nur verkleinert: ein Hinweis wie beim Server.
     const title = layout.fields.find((field) => field.field === "title");
     const notes = title && (title.lines ?? 1) === 1 ? ["Name auf 3,0 mm verkleinert und gekürzt."] : [];
@@ -2756,7 +2903,7 @@ export class FakeServer {
       }
     }
     if (this.tables.settings && this.settingsRev > from) {
-      pending.push({ rev: this.settingsRev, table: "settings", row: this.tables.settings });
+      pending.push({ rev: this.settingsRev, table: "settings", row: this.before080 ? withoutSwitches(this.tables.settings) : this.tables.settings });
     }
     pending.sort((a, b) => a.rev - b.rev);
 
@@ -2785,6 +2932,103 @@ export class FakeServer {
       }
     }
     return { changes, cursor: hasMore ? (included.at(-1)?.rev ?? from) : this.rev, has_more: hasMore };
+  }
+
+  // ---------------------------------------------------------------- Zugänge für andere Programme (seit 0.8.0)
+
+  /** `ReadToken` wie beim Server: `created_by` ist der heutige Name des Geräts, sonst der beim Anlegen. Nie der Schlüssel. */
+  private describeReadToken(token: FakeReadToken): ReadToken {
+    const device = token.created_by_id === null ? undefined : this.devices.get(token.created_by_id);
+    return {
+      id: token.id,
+      name: token.name,
+      kind: token.kind,
+      created_at: token.created_at,
+      created_by: device?.name ?? token.created_by_name,
+      created_by_id: token.created_by_id,
+      last_used_at: token.last_used_at,
+    };
+  }
+
+  /** Die gültigen Zugänge, neueste zuerst; bei gleichem Zeitpunkt der später angelegte. */
+  readTokenList(): ReadToken[] {
+    return [...this.readTokens.values()]
+      .filter((token) => token.deleted_at === null)
+      .reverse()
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .map((token) => this.describeReadToken(token));
+  }
+
+  /**
+   * Ein Abruf eines anderen Programms mit diesem Schlüssel (die Lese-Schnittstelle selbst gibt es hier
+   * nicht): Gilt er, auf Wunsch nur für diese Art, schreibt er „zuletzt benutzt" und liefert true.
+   */
+  useReadToken(secret: string, kind?: ReadTokenKind): boolean {
+    for (const token of this.readTokens.values()) {
+      if (token.secret === secret && token.deleted_at === null && (kind === undefined || token.kind === kind)) {
+        token.last_used_at = this.stamp();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Alles unter `/api/read-tokens`; vor 0.8.0 gibt es das nicht. */
+  private readTokenRequest(method: string, path: string, device: FakeDevice, body: unknown): FakeResponseData {
+    if (this.before080) {
+      // Wie jeder unbekannte Pfad unter /api bei einem Server 0.7.x.
+      return failure(404, "not_found", "Nicht gefunden.");
+    }
+    if (path === "/api/read-tokens") {
+      if (method === "GET") {
+        return json(200, { tokens: this.readTokenList(), limit: LIMITS.read_tokens });
+      }
+      if (method === "POST") {
+        return this.createReadToken(device, body);
+      }
+      return failure(405, "invalid_request", "Diese Methode ist hier nicht erlaubt.", null, { allow: "GET, POST" });
+    }
+    const match = /^\/api\/read-tokens\/([^/]+)$/.exec(path);
+    if (!match) {
+      return failure(404, "not_found", "Nicht gefunden.");
+    }
+    if (method !== "DELETE") {
+      return failure(405, "invalid_request", "Diese Methode ist hier nicht erlaubt.", null, { allow: "DELETE" });
+    }
+    const token = this.readTokens.get(decodeURIComponent(match[1] ?? ""));
+    if (!token || token.deleted_at !== null) {
+      return failure(404, "not_found", "Diesen Lese-Zugang gibt es nicht (mehr).");
+    }
+    // Wie beim Server nie wirklich gelöscht: Der Zugang gilt nur sofort nicht mehr.
+    token.deleted_at = this.stamp();
+    return { status: 204, headers: { "cache-control": "no-store" }, body: null };
+  }
+
+  /** `POST /api/read-tokens`: 422 bei falscher Form (der Server kürzt den Namen nicht), 409 bei voller Liste, sonst 201 mit dem Schlüssel. */
+  private createReadToken(device: FakeDevice, body: unknown): FakeResponseData {
+    if (!object({ name: req(text(1, LIMITS.read_token_name)), kind: req(oneOf("api", "calendar")) })(body)) {
+      return failure(422, "invalid_request", "Die Anfrage verletzt den Vertrag.", { errors: [] });
+    }
+    const input = body as { name: string; kind: ReadTokenKind };
+    const live = [...this.readTokens.values()].filter((token) => token.deleted_at === null).length;
+    if (live >= LIMITS.read_tokens) {
+      return failure(409, "conflict", `Es gibt schon ${String(LIMITS.read_tokens)} Lese-Zugänge. Bitte erst einen löschen.`, { limit: LIMITS.read_tokens });
+    }
+    const secret = urlSafe(32);
+    const token: FakeReadToken = {
+      id: newUuid(),
+      name: input.name,
+      kind: input.kind,
+      secret,
+      created_at: this.stamp(),
+      created_by_id: device.id,
+      created_by_name: device.name,
+      last_used_at: null,
+      deleted_at: null,
+    };
+    this.readTokens.set(token.id, token);
+    const where = input.kind === "calendar" ? `/api/read/v1/calendar/${secret}.ics` : "/api/read/v1/expiring";
+    return json(201, { token: this.describeReadToken(token), secret, path: where });
   }
 
   // ---------------------------------------------------------------- Anmeldung und Geräte
@@ -3310,6 +3554,9 @@ export class FakeServer {
     }
     if (method === "POST" && path === "/api/sync") {
       return this.sync(device, body);
+    }
+    if (path === "/api/read-tokens" || path.startsWith("/api/read-tokens/")) {
+      return this.readTokenRequest(method, path, device, body);
     }
     if (method === "GET" && path === "/api/devices") {
       return json(200, { devices: [...this.devices.values()].map((candidate) => this.describe(candidate, device)) });

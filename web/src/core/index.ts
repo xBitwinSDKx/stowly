@@ -1057,6 +1057,8 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       "createSensorToken",
       "deleteSensorToken",
     ]),
+    // Zugänge für andere Programme (seit 0.8.0): nachgeladen wie die übrige Verwaltung.
+    readTokens: later(() => import("./admin").then((module) => module.createAdmin(runtime, fetchFn).readTokens), ["list", "create", "remove"]),
     labels: later(() => labels().then((module) => module.labels), ["design", "preview", "save", "reset", "templates"]),
     // KI-Vorschläge (seit 0.6.0): nachgeladen, siehe `later`. Die Pausen beim Warten laufen über die Zeitgeber des Kerns.
     ai: later(() => import("./ai").then((module) => module.createAi(runtime, fetchFn, { timers: options.timers })), ["load", "update", "check", "start", "job", "wait", "lastJob"]),

@@ -6,8 +6,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { addDays, formatDate, isPackageId, todayLocal, type Core, type Live, type Package } from "@/contract";
+import { addDays, CoreError, formatDate, isPackageId, todayLocal, type Core, type Live, type Package } from "@/contract";
 import { App } from "@/app/App";
+import { featuresOf } from "@/app/features";
 import { renderApp } from "@/app/render.test-setup";
 import { createMockCore, createSampleData, MockScanPage, sampleBarcode, sampleUuid, ZONE_IDS, type MockCore } from "@/mock";
 import { setTestViewport } from "@/ui/testing";
@@ -433,49 +434,100 @@ describe("Produkt bearbeiten", () => {
 });
 
 describe("Entnehmen und löschen", () => {
-  it("entnimmt eine Auswahl mit Grund und macht es über die Meldung rückgängig", async () => {
+  // Seit 0.8.0 ohne Frage nach dem Grund (docs/plan-0.8.md, Teil 7).
+  it("löscht eine einzelne Packung mit einem Tipp, ohne zu fragen, und macht es über die Meldung rückgängig", async () => {
+    const core = renderApp();
+    await ready();
+    const [flour] = packagesOf(core, "Weizenmehl Type 405");
+
+    await userEvent.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(await screen.findByText("„Weizenmehl Type 405“ gelöscht")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Details: Weizenmehl Type 405" })).not.toBeInTheDocument();
+    // Nicht abgelaufen: verbraucht. Ändern lässt es sich in der Lösch-Historie.
+    expect(value(core.data.removedPackages).find((pkg) => pkg.id === flour?.id)?.removal_reason).toBe("consumed");
+    // Der Knopf ist mit der Zeile fort: Der Fokus geht an den Inhalt, nicht verloren.
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+
+    await userEvent.click(screen.getByRole("button", { name: "Rückgängig" }));
+    expect(await screen.findByRole("button", { name: "Details: Weizenmehl Type 405" })).toBeInTheDocument();
+    expect(packagesOf(core, "Weizenmehl Type 405").map((pkg) => pkg.id)).toEqual([flour?.id]);
+  });
+
+  it("fragt bei mehreren Packungen nur, welche, mit dem Wort des gedrückten Knopfs", async () => {
     const core = renderApp();
     await ready();
     const lentils = packagesOf(core, "Rote Linsen").map((pkg) => pkg.id);
     expect(lentils).toHaveLength(2);
 
     await userEvent.click(screen.getByRole("button", { name: "Löschen: Rote Linsen" }));
-    const dialog = screen.getByRole("dialog", { name: "Packungen entnehmen" });
-    // Bei mehreren Packungen ist nichts vorgewählt: Welche es ist, steht auf dem Etikett.
+    const dialog = screen.getByRole("dialog", { name: "Packungen löschen" });
+    // Kein Grund mehr; bei mehreren Packungen ist nichts vorgewählt: Welche es ist, steht auf dem Etikett.
+    expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Auswahl fehlt" })).toBeUnavailable();
+    expect(within(dialog).getByRole("group", { name: "Welche Packungen?" })).toHaveAccessibleDescription(
+      "Abgelaufene Packungen zählen als entsorgt, alle anderen als verbraucht; ändern lässt sich das in der Lösch-Historie, auch auf „falsch erfasst“. Dort lassen sich die Packungen 30 Tage lang wiederherstellen.",
+    );
 
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "Alle 2 Packungen" }));
-    await userEvent.click(within(dialog).getByRole("radio", { name: "Entsorgt" }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "2 entnehmen" }));
-
+    await userEvent.click(within(dialog).getByRole("button", { name: "2 löschen" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(screen.queryByRole("button", { name: "Details: Rote Linsen" })).not.toBeInTheDocument();
     const removed = value(core.data.removedPackages).filter((pkg) => lentils.includes(pkg.id));
-    expect(removed.map((pkg) => pkg.removal_reason)).toEqual(["discarded", "discarded"]);
+    expect(removed.map((pkg) => pkg.removal_reason)).toEqual(["consumed", "consumed"]);
+    expect(screen.getByText("2 Packungen „Rote Linsen“ gelöscht")).toBeInTheDocument();
+    // Den Knopf, der das Blatt geöffnet hat, gibt es nicht mehr: Der Fokus geht an den Inhalt.
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
 
-    expect(screen.getByText("2 Packungen entsorgt")).toBeInTheDocument();
-    // Die letzten Packungen: Eine zweite Meldung bietet die Einkaufsliste an.
+    // Die letzten Packungen: Eine zweite Meldung bietet die Einkaufsliste an; „Rückgängig“ nimmt beides zurück.
     expect(screen.getByText("„Rote Linsen“ ist nicht mehr im Bestand.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Rückgängig" }));
     expect(await screen.findByRole("button", { name: "Details: Rote Linsen" })).toBeInTheDocument();
     expect(packagesOf(core, "Rote Linsen").map((pkg) => pkg.id).sort()).toEqual([...lentils].sort());
-    // Mit den Packungen ist auch das Angebot fort.
     expect(screen.queryByText("„Rote Linsen“ ist nicht mehr im Bestand.")).not.toBeInTheDocument();
   });
 
-  it("entnimmt einzelne Packungen einer Charge", async () => {
+  it("setzt den Grund je Packung: Abgelaufenes als entsorgt, alles andere als verbraucht", async () => {
+    const core = renderApp();
+    const remove = vi.spyOn(core.stock, "remove");
+    await ready();
+    const today = todayLocal();
+    const oats = packagesOf(core, "Haferflocken");
+    const expired = oats.find((pkg) => pkg.best_before === addDays(today, -3))?.id;
+    const fresh = oats.find((pkg) => pkg.best_before === addDays(today, 45))?.id;
+
+    await userEvent.click(screen.getByRole("button", { name: "Löschen: Haferflocken" }));
+    const dialog = screen.getByRole("dialog", { name: "Packungen löschen" });
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "Alle 2 Packungen" }));
+    await userEvent.click(within(dialog).getByRole("button", { name: "2 löschen" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+
+    // Je Grund ein Aufruf; Server und Protokoll bleiben, wie sie sind.
+    expect(remove.mock.calls).toEqual([
+      [[fresh], "consumed"],
+      [[expired], "discarded"],
+    ]);
+    expect(screen.getByText("2 Packungen „Haferflocken“ gelöscht")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Rückgängig" }));
+    await waitFor(() => expect(packagesOf(core, "Haferflocken")).toHaveLength(2));
+  });
+
+  it("entnimmt einzelne Packungen einer Charge; eine einzelne mit einem Tipp", async () => {
     const core = renderApp();
     await ready();
     const today = todayLocal();
-    const batch = packagesOf(core, "Basmati Reis")
+    const rice = packagesOf(core, "Basmati Reis");
+    const batch = rice
       .filter((pkg) => pkg.best_before === addDays(today, 132))
       .map((pkg) => pkg.id)
       .sort();
+    const [single] = rice.filter((pkg) => pkg.best_before === addDays(today, 135)).map((pkg) => pkg.id);
     expect(batch).toHaveLength(2);
 
     await userEvent.click(screen.getByRole("button", { name: "Details: Basmati Reis" }));
     const panel = screen.getByRole("region", { name: "Bestand im Detail: Basmati Reis" });
-    await userEvent.click(within(panel).getByRole("button", { name: `Entnehmen: MHD ${formatDate(addDays(today, 132))}, Keller` }));
+    const opener = within(panel).getByRole("button", { name: `Entnehmen: MHD ${formatDate(addDays(today, 132))}, Keller` });
+    await userEvent.click(opener);
 
     const dialog = screen.getByRole("dialog", { name: "Packungen entnehmen" });
     expect(within(dialog).getAllByRole("checkbox")).toHaveLength(3);
@@ -486,22 +538,37 @@ describe("Entnehmen und löschen", () => {
     expect(packagesOf(core, "Basmati Reis").map((pkg) => pkg.id)).not.toContain(batch[0]);
     expect(packagesOf(core, "Basmati Reis").map((pkg) => pkg.id)).toContain(batch[1]);
     expect(value(core.data.removedPackages).find((pkg) => pkg.id === batch[0])?.removal_reason).toBe("consumed");
-    expect(screen.getByText("1 Packung verbraucht")).toBeInTheDocument();
+    expect(screen.getByText("„Basmati Reis“ entnommen")).toBeInTheDocument();
+    // Die Charge bleibt mit einer Packung: Der Fokus kehrt an ihren Knopf zurück.
+    await waitFor(() => expect(within(panel).getByRole("button", { name: `Entnehmen: MHD ${formatDate(addDays(today, 132))}, Keller` })).toHaveFocus());
+
+    await userEvent.click(within(panel).getByRole("button", { name: `Entnehmen: MHD ${formatDate(addDays(today, 135))}, Keller` }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(value(core.data.removedPackages).find((pkg) => pkg.id === single)?.removal_reason).toBe("consumed"));
+    expect(screen.getAllByText("„Basmati Reis“ entnommen")).toHaveLength(2);
   });
 
-  it("wählt eine einzelne Packung vor und nennt das Löschen beim Namen", async () => {
+  it("macht nichts doppelt, wenn eine einzelne Packung zweimal schnell angetippt wird", async () => {
     const core = renderApp();
+    const remove = vi.spyOn(core.stock, "remove");
     await ready();
-    const [flour] = packagesOf(core, "Weizenmehl Type 405");
-    await userEvent.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
-    const dialog = screen.getByRole("dialog", { name: "Packungen entnehmen" });
-    expect(dialog).toHaveTextContent(flour?.id ?? "");
+    const button = screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" });
+    act(() => {
+      button.click();
+      button.click();
+    });
+    await screen.findByText("„Weizenmehl Type 405“ gelöscht");
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
 
-    await userEvent.click(within(dialog).getByRole("radio", { name: "Falsch erfasst" }));
-    expect(screen.getByRole("dialog", { name: "Packungen löschen" })).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Löschen" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(value(core.data.removedPackages).find((pkg) => pkg.id === flour?.id)?.removal_reason).toBe("mistake");
+  it("meldet, wenn sich eine Packung nicht entnehmen lässt", async () => {
+    const core = renderApp();
+    vi.spyOn(core.stock, "remove").mockRejectedValue(new CoreError("not_found"));
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
+    expect(await screen.findByText("Diese Packung gibt es nicht mehr.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Details: Weizenmehl Type 405" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Rückgängig" })).not.toBeInTheDocument();
   });
 });
 
@@ -1245,13 +1312,24 @@ describe("Auf die Einkaufsliste", () => {
     const core = renderApp();
     await ready();
     await userEvent.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
-    await userEvent.click(within(screen.getByRole("dialog", { name: "Packungen entnehmen" })).getByRole("button", { name: "Entnehmen" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
 
-    expect(screen.getByText("„Weizenmehl Type 405“ ist nicht mehr im Bestand.")).toBeInTheDocument();
+    expect(await screen.findByText("„Weizenmehl Type 405“ ist nicht mehr im Bestand.")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Auf die Einkaufsliste" }));
     await waitFor(() => expect(value(core.data.shoppingItems).some((item) => item.product_id === productId(core, "Weizenmehl Type 405"))).toBe(true));
     expect(await screen.findByText("„Weizenmehl Type 405“ steht jetzt auf der Einkaufsliste.")).toBeInTheDocument();
+  });
+
+  it("bietet es auch nach „entsorgt“ an", async () => {
+    const core = renderApp();
+    const remove = vi.spyOn(core.stock, "remove");
+    await ready();
+    const [flour] = packagesOf(core, "Weizenmehl Type 405");
+    await act(() => core.stock.update([flour?.id ?? ""], { best_before: addDays(todayLocal(), -1) }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
+    expect(await screen.findByText("„Weizenmehl Type 405“ ist nicht mehr im Bestand.")).toBeInTheDocument();
+    expect(remove).toHaveBeenCalledWith([flour?.id], "discarded");
+    expect(screen.getByRole("button", { name: "Auf die Einkaufsliste" })).toBeInTheDocument();
   });
 
   it("sagt nach dem Entnehmen der letzten Packung, wenn es schon auf der Liste steht", async () => {
@@ -1259,13 +1337,12 @@ describe("Auf die Einkaufsliste", () => {
     const create = vi.spyOn(core.shopping, "create");
     await ready();
     await userEvent.click(screen.getByRole("button", { name: "Löschen: Olivenöl" }));
-    await userEvent.click(within(screen.getByRole("dialog", { name: "Packungen entnehmen" })).getByRole("button", { name: "Entnehmen" }));
     expect(await screen.findByText("„Olivenöl“ ist nicht mehr im Bestand und steht schon auf der Einkaufsliste.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Auf die Einkaufsliste" })).not.toBeInTheDocument();
     expect(create).not.toHaveBeenCalled();
   });
 
-  it("bietet nichts an, solange Packungen bleiben, beim Löschen eines Irrtums oder bei Mindestbestand", async () => {
+  it("bietet nichts an, solange Packungen bleiben, oder bei Mindestbestand", async () => {
     const core = renderApp();
     await ready();
     // Basmati Reis: eine von vier Packungen
@@ -1279,19 +1356,11 @@ describe("Auf die Einkaufsliste", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(screen.queryByText(/ist nicht mehr im Bestand/)).not.toBeInTheDocument();
 
-    // Weizenmehl als „Falsch erfasst": Es war nie da, also fehlt auch nichts.
-    await userEvent.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
-    const wrong = screen.getByRole("dialog", { name: "Packungen entnehmen" });
-    await userEvent.click(within(wrong).getByRole("radio", { name: "Falsch erfasst" }));
-    await userEvent.click(within(wrong).getByRole("button", { name: "Löschen" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(screen.queryByText(/ist nicht mehr im Bestand/)).not.toBeInTheDocument();
-
     // Butter hat einen Mindestbestand: Den Eintrag legt der Server an, die Zeile bleibt mit „fehlt 3".
     await userEvent.click(screen.getByRole("button", { name: "Löschen: Butter" }));
-    const butter = screen.getByRole("dialog", { name: "Packungen entnehmen" });
+    const butter = screen.getByRole("dialog", { name: "Packungen löschen" });
     await userEvent.click(within(butter).getByRole("checkbox", { name: "Alle 2 Packungen" }));
-    await userEvent.click(within(butter).getByRole("button", { name: "2 entnehmen" }));
+    await userEvent.click(within(butter).getByRole("button", { name: "2 löschen" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(screen.queryByText(/ist nicht mehr im Bestand/)).not.toBeInTheDocument();
     expect(within(rowOf("Butter")).getAllByRole("cell")[0]).toHaveTextContent("fehlt 3");
@@ -1348,5 +1417,103 @@ describe("Kennzahl Einkaufsliste", () => {
     await ready();
     expect(screen.getByText("Einkaufsliste").nextElementSibling).toHaveTextContent("4 offen");
     expect(screen.getByText("Aktive Zonen")).toBeInTheDocument();
+  });
+});
+
+describe("Bestand ohne Einkaufsliste (seit 0.8.0)", () => {
+  /** Die Beispieldaten mit ausgeschalteter Einkaufsliste, wie sie vom Server kämen. */
+  function shoppingOff() {
+    return { data: { settings: { ...createSampleData().settings, shopping_enabled: false } } };
+  }
+
+  it("zeigt weder die Kennzahl noch „Auf die Einkaufsliste“ und bietet nach der letzten Packung nichts an", async () => {
+    const core = renderApp(shoppingOff());
+    const create = vi.spyOn(core.shopping, "create");
+    await ready();
+    const main = within(screen.getByRole("main"));
+    expect(main.queryByRole("link", { name: /Einkaufsliste/ })).not.toBeInTheDocument();
+    // Ihren Platz nimmt die Zahl der Produkte ein.
+    expect(main.getByText("Produkte", { selector: "div" })).toBeInTheDocument();
+
+    for (const name of ["Basmati Reis", "Olivenöl"]) {
+      await userEvent.click(screen.getByRole("button", { name: `Details: ${name}` }));
+      const panel = screen.getByRole("region", { name: `Bestand im Detail: ${name}` });
+      expect(within(panel).queryByRole("button", { name: /^Auf die Einkaufsliste/ })).not.toBeInTheDocument();
+      expect(within(panel).queryByRole("link", { name: /^Steht auf der Einkaufsliste/ })).not.toBeInTheDocument();
+    }
+
+    // Die letzte Packung, einmal nicht auf der Liste, einmal schon darauf: kein Wort davon.
+    await userEvent.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
+    expect(await screen.findByText("„Weizenmehl Type 405“ gelöscht")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Löschen: Olivenöl" }));
+    expect(await screen.findByText("„Olivenöl“ gelöscht")).toBeInTheDocument();
+    expect(screen.queryByText(/ist nicht mehr im Bestand/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Auf die Einkaufsliste" })).not.toBeInTheDocument();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("wirkt sofort, wenn der Schalter auf diesem Gerät umgelegt wird", async () => {
+    const core = renderApp();
+    await ready();
+    const main = () => within(screen.getByRole("main"));
+    expect(main().getByRole("link", { name: /Einkaufsliste/ })).toHaveTextContent("4 offen");
+
+    await act(() => core.settings.update({ shopping_enabled: false }));
+    expect(featuresOf(value(core.data.settings))).toMatchObject({ shopping: false, cook: true, stats: true });
+    expect(main().queryByRole("link", { name: /Einkaufsliste/ })).not.toBeInTheDocument();
+
+    await act(() => core.settings.update({ shopping_enabled: true }));
+    expect(main().getByRole("link", { name: /Einkaufsliste/ })).toHaveTextContent("4 offen");
+  });
+
+  it("ordnet am Handy die Kennzahlen ohne die Einkaufsliste", async () => {
+    setTestViewport(375);
+    renderApp(shoppingOff());
+    await ready();
+    const main = within(screen.getByRole("main"));
+    expect(main.queryByText("Einkaufsliste")).not.toBeInTheDocument();
+    expect(main.getByText("Aktive Zonen")).toBeInTheDocument();
+    expect(main.getByText("Produkte", { selector: "div" })).toBeInTheDocument();
+  });
+
+  it("lässt am Handy mit nur einer Zone eine Reihe, statt eine Karte allein in die zweite zu stellen", async () => {
+    setTestViewport(375);
+    const core = renderApp({ scenarios: ["single-zone"] });
+    await ready();
+    await act(() => core.settings.update({ shopping_enabled: false }));
+    const main = within(screen.getByRole("main"));
+    expect(main.getByText("Packungen gesamt")).toBeInTheDocument();
+    expect(main.queryByText("Einkaufsliste")).not.toBeInTheDocument();
+    expect(main.queryByText("Produkte", { selector: "div" })).not.toBeInTheDocument();
+  });
+
+  it("lässt den Mindestbestand im Produkt-Dialog weg und ändert ihn beim Speichern nicht", async () => {
+    const core = renderApp(shoppingOff());
+    const update = vi.spyOn(core.products, "update");
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Bearbeiten: Butter" }));
+    const dialog = screen.getByRole("dialog", { name: "Produkt bearbeiten" });
+    expect(within(dialog).queryByLabelText("Mindestbestand")).not.toBeInTheDocument();
+
+    await userEvent.type(within(dialog).getByLabelText("Packungsgröße"), " (Block)");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(update).toHaveBeenCalledWith(productId(core, "Butter"), { quantity: "250 g (Block)" });
+    // Der Wert bleibt: Wird die Einkaufsliste wieder eingeschaltet, gilt er wie vorher.
+    expect(value(core.data.products).find((product) => product.name === "Butter")?.min_stock).toBe(3);
+  });
+
+  it("fragt beim Einlagern von Hand keinen Mindestbestand", async () => {
+    const core = renderApp(shoppingOff());
+    const store = vi.spyOn(core.stock, "store");
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Von Hand einlagern" }));
+    const dialog = screen.getByRole("dialog", { name: "Von Hand einlagern" });
+    await userEvent.click(within(dialog).getByRole("radio", { name: "Neues Produkt" }));
+    await userEvent.type(within(dialog).getByLabelText("Name"), "Kichererbsen");
+    expect(within(dialog).queryByLabelText("Mindestbestand (freiwillig)")).not.toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Einlagern" }));
+    await screen.findByRole("dialog", { name: "Eingelagert" });
+    expect(store.mock.calls[0]?.[0].product).toMatchObject({ kind: "new", name: "Kichererbsen", min_stock: null });
   });
 });

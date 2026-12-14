@@ -26,7 +26,7 @@ Verbindlicher Vertrag für alles rund ums Etikett in Stufe 1: was im QR-Code ste
   - `^STOWLY/Z/([0-9A-F]{32})$` ist eine Zone (die 32 Zeichen werden zur UUID in kanonischer Schreibweise),
   - alles andere ist kein Stowly-Code. Die Korrektur verwechselter Zeichen (`O` zu `0`) gilt nur für die Eingabe von Hand, nicht für QR-Inhalte.
 - **Scannen:** Der Scanner liest die Formate `qr_code`, `ean_13`, `ean_8` und `upc_a` (Namen der BarcodeDetector-API) und ordnet selbst ein: Etikett einer Packung, Etikett einer Zone, Produkt-Barcode oder unbekannt. Ein QR-Code ist nie ein Produkt-Barcode, ein Strichcode nie ein Etikett.
-- **Mindestgröße im Bild:** Das Etikett einer Packung oder Zone zählt beim Scannen erst, wenn die Kante seines QR-Codes mindestens **7 %** der Kante des Auswertungsquadrats misst (benannte Konstante im Scanner, `MIN_LABEL_SIDE_RATIO = 0.07`). Gemessen wird der Code selbst (Mittel der vier Kanten aus den Eckpunkten der Erkennung), ohne Ruhezone. Ist ein Etikett erkannt, aber kleiner, bucht die App nichts, sondern zeigt „Näher ran". Für Produkt-Barcodes gilt die Grenze nicht. Herleitung: Der Code des Packungs-Etiketts ist 16 mm breit (3.2), der des Zonen-Etiketts knapp 20 mm. Das Auswertungsquadrat (80 % der kürzeren Bildseite) erfasst bei einer üblichen Hauptkamera (etwa 43° über die kürzere Seite) eine Fläche mit rund 0,63 × Abstand Kantenlänge. Ein Packungs-Etikett füllt damit bei 20 cm Abstand etwa 13 %, bei 30 cm 8,5 %, bei 36 cm 7 %, bei 60 cm 4 % und bei 1 m 2,5 % der Kante. Wer ein Etikett bewusst scannt, hält es näher als 30 cm; das Etikett im Regal dahinter ist weiter weg als 50 cm. Die Schwelle liegt dazwischen. Sie hängt vom Bildwinkel der Kamera ab und ist an echten Geräten zu bestätigen.
+- **Mindestgröße im Bild:** Das Etikett einer Packung oder Zone zählt beim Scannen erst, wenn die Kante seines QR-Codes mindestens **7 %** der Kante des Auswertungsquadrats misst (benannte Konstante im Scanner, `MIN_LABEL_SIDE_RATIO = 0.07`). Gemessen wird der Code selbst (Mittel der vier Kanten aus den Eckpunkten der Erkennung), ohne Ruhezone. Ist ein Etikett erkannt, aber kleiner, bucht die App nichts, sondern zeigt „Näher ran". Für Produkt-Barcodes gilt die Grenze nicht. Herleitung: Der Code des Packungs-Etiketts ist 16 mm breit (3.2), der des Zonen-Etiketts knapp 20 mm. Das Auswertungsquadrat (80 % der kürzeren Bildseite) erfasst bei einer üblichen Hauptkamera (etwa 43° über die kürzere Seite) eine Fläche mit rund 0,63 × Abstand Kantenlänge. Ein Packungs-Etikett füllt damit bei 20 cm Abstand etwa 13 %, bei 30 cm 8,5 %, bei 36 cm 7 %, bei 60 cm 4 % und bei 1 m 2,5 % der Kante. Wer ein Etikett bewusst scannt, hält es näher als 30 cm; das Etikett im Regal dahinter ist weiter weg als 50 cm. Die Schwelle liegt dazwischen. Sie hängt vom Bildwinkel der Kamera ab und ist an echten Geräten zu bestätigen. Seit 0.8.0 lässt sich die Größe des Codes wählen (3.2, `module_px`), die Schwelle bleibt aber relativ: Ein Code von 10,7 mm zählt erst unter etwa 24 cm Abstand, einer von 42,7 mm schon aus knapp 1 m.
 - Als Code: `packageQr`, `zoneQr`, `parseQr`, `classifyScan` in `web/src/contract/qr.ts`; `package_qr`, `zone_qr`, `parse_qr` in `server/stowly/contract/ids.py`. Gemeinsame Beispiele: [`vectors.json`](vectors.json).
 
 ## 3. Das Etikett
@@ -37,7 +37,7 @@ Verbindlicher Vertrag für alles rund ums Etikett in Stufe 1: was im QR-Code ste
 - Bei 300 dpi sind das **696 × 342 Pixel** (druckbare Breite × Länge), also etwa 58,9 × 29 mm Zeichenfläche. Die 62 mm liegen quer zur Laufrichtung, das Etikett wird im Querformat gelesen und nicht gedreht.
 - Gedruckt wird rein schwarz-weiß (1 Bit), ohne Graustufen.
 - **Papier-Katalog** (seit 0.5.0, `print/stowly_print/media.py`): Endlosrollen mit 18, 29, 38, 50, 54 und 62 mm, dazu gestanzte Etiketten bis 62 mm Breite (17 × 54 bis 62 × 100 mm). Die Kennung folgt Brother (`62`, `62x29`), die Werte der Tabelle von brother_ql_next: je Papier Art (`endless`, `die_cut`), Breite, bei gestanzten die Länge, dazu die druckbaren Punkte bei 300 dpi quer zur Laufrichtung und bei gestanzten in Laufrichtung. Gestanzte Etiketten sind in Laufrichtung kürzer bedruckbar, als sie lang sind (62 × 29 mm: 271 statt 342 Punkte). Auf Endlosrollen ist ein Etikett 25 bis 100 mm lang. Nicht im Katalog: Rollen über 62 mm, zweifarbige und runde Etiketten, die 12-mm-Rolle (darauf passt kein QR-Code mit 6 Punkten je Modul).
-- **Das Etikett liegt immer quer:** Ist es in Laufrichtung länger, als die Rolle breit ist, dreht der Renderer das Bild um 90° (Format 2, 3.4). Das betrifft etwa 29 mm endlos, 29 × 90 und 62 × 100 gestanzt und die 62-mm-Rolle ab einer Länge über 62 mm.
+- **Ohne Drehung liegt das Etikett quer:** Ist es in Laufrichtung länger, als die Rolle breit ist, dreht der Renderer das Bild um 90° (Format 2, 3.4). Das betrifft etwa 29 mm endlos, 29 × 90 und 62 × 100 gestanzt und die 62-mm-Rolle ab einer Länge über 62 mm. Seit 0.8.0 lässt sich das Etikett zusätzlich um 90° drehen (`turned`, 3.2); dann steht es meist hochkant, etwa 25,9 × 50 mm auf der 29-mm-Rolle bei 50 mm Länge (Format 3, 3.4).
 
 ### 3.2 Aufbau
 
@@ -57,12 +57,23 @@ Verbindlicher Vertrag für alles rund ums Etikett in Stufe 1: was im QR-Code ste
 
 **Gestaltung** (seit 0.5.0; Drucker → „Etiketten gestalten"): Der Haushalt wählt ein Papier für alle Drucker (3.1) und je Etikettenart, Packung und Zone, eine Gestaltung (`LabelLayout`):
 
-- **Länge**, nur auf Endlosrollen, 25 bis 100 mm;
-- **QR-Code** links oder rechts, klein, mittel oder groß; er ist immer drauf, und die kleinste Stufe scannt noch sicher (mindestens 6 Pixel je Modul);
-- **Felder** von oben nach unten, je an oder aus, mit Größe klein, mittel oder groß, der Name mit 1 bis 3 Zeilen. Packung: Name, Größe · Marke, Größe allein, Marke allein, MHD, Einlagerdatum, Packungs-ID, Zone, eigener Text. Zone: Name, „Lagerzone", eigener Text. Stehen Packungs-ID und Einlagerdatum direkt nacheinander, teilen sie sich wie bisher die unterste Zeile;
+- **Länge**, nur auf Endlosrollen, 25 bis 100 mm; seit 0.8.0 dazu **um 90° drehen** (unten);
+- **QR-Code** links oder rechts, seit 0.8.0 auch übereinander mit den Feldern; er ist immer drauf. Seine Größe: bis 0.7.x klein, mittel oder groß, seit 0.8.0 in Punkten je Modul (unten). Die kleinste scannt noch sicher (mindestens 6 Pixel je Modul);
+- **Felder** von oben nach unten, je an oder aus, mit einer Schrift von 2,0 bis 12,0 mm (seit 0.8.0; bis 0.7.x klein, mittel oder groß), der Name mit 1 bis 3 Zeilen. Packung: Name, Größe · Marke, Größe allein, Marke allein, MHD, Einlagerdatum, Packungs-ID, Zone, eigener Text. Zone: Name, „Lagerzone", eigener Text. Stehen Packungs-ID und Einlagerdatum direkt nacheinander, teilen sie sich wie bisher die unterste Zeile;
 - **Datum** lang (25.03.2027) oder kurz (25.03.27), ein **eigener Text** bis 40 Zeichen und eine **Trennlinie** über der untersten Zeile.
 
-Die Anordnung übernimmt der Server (`server/stowly/labels.py`): QR-Code als Quadrat an der gewählten Seite, die Felder untereinander daneben, Größen in festen Millimetern, auf jedem Papier dieselben. Er erzeugt daraus die Vorlagen (3.4) und verteilt sie über den Sync wie die mitgelieferten. Vor dem Speichern rendert er jede Vorlage mit Beispiel- und Grenzdaten; passt etwas gar nicht, lehnt er mit einem Satz ab, statt ein unlesbares Etikett zu speichern. Ohne eigene Gestaltung gelten die mitgelieferten Vorlagen unverändert, mit demselben `hash`.
+Die Anordnung übernimmt der Server (`server/stowly/labels.py`): QR-Code als Quadrat an der gewählten Seite, die Felder untereinander daneben (übereinander: in ihrer Spalte), Größen in festen Millimetern, auf jedem Papier dieselben. Er erzeugt daraus die Vorlagen (3.4) und verteilt sie über den Sync wie die mitgelieferten. Vor dem Speichern rendert er jede Vorlage mit Beispiel- und Grenzdaten; passt etwas gar nicht, lehnt er mit einem Satz ab, statt ein unlesbares Etikett zu speichern. Ohne eigene Gestaltung gelten die mitgelieferten Vorlagen unverändert, mit demselben `hash`.
+
+**Seit 0.8.0** (`LabelLayout.turned`, `LabelQr.side` = `stacked` mit `LabelQr.split`, `LabelQr.module_px`, `LabelField.size_mm`; wie die App sie anbietet: [`betrieb.md`](betrieb.md), 14.6):
+
+- **Gedreht** (`turned`, in der App „Um 90° drehen“): um 90° gegenüber der Lage, die das Papier vorgibt; Breite und Höhe tauschen. Auf der 29-mm-Rolle wird bei 50 mm Länge aus 50 × 25,9 mm ein Hochformat von 25,9 × 50 mm, bei 27 mm Länge aus 25,9 × 26,9 mm ein Querformat von 26,9 × 25,9 mm; auf der 62-mm-Rolle bei 29 mm Länge sind es 29,0 × 58,9 mm. Gedreht ergibt immer Format 3 (3.4), auch auf der 62-mm-Rolle; drucken kann es erst ein Druckdienst ab 0.8.0 (4.1).
+- **Übereinander** (`stacked`): Der QR-Code steht waagerecht in der Mitte, in der Spalte der Felder. Die ersten `split` Felder stehen darüber, die übrigen darunter. `null` oder 0: QR-Code oben, 0,5 mm vom Rand; mehr, als Felder da sind: unten; sonst so mittig, wie die Zeilen es zulassen. Die Felder nutzen die ganze Breite (je 0,5 mm Rand), mit 1,5 mm Abstand zum QR-Code. Ein eingeschalteter, aber leerer eigener Text zählt bei `split` mit. Bei `left` und `right` verwirft der Server `split`. In der App ist der QR-Code dafür eine eigene Zeile in der Liste der Felder, die mit den Pfeilen wandert.
+- **Packungs-ID und Einlagerdatum** teilen sich übereinander eine Zeile nur auf derselben Seite des QR-Codes und nur, wenn das Datum in seiner kleinsten Schrift neben die ID passt; sonst stehen sie untereinander. Auf 29 mm hochkant ist das meist so.
+- **Trennlinie** übereinander: über der untersten Zeile der Felder unter dem QR-Code (gibt es dort keine, der Felder darüber), mit je 0,6 mm Abstand, und nur, wenn dort mindestens zwei Zeilen stehen. So steht sie nie direkt am QR-Code; bei nur einer Zeile entfällt sie, auch wenn sie eingeschaltet ist.
+- **QR-Code in Punkten je Modul** (`module_px`, 6 bis 24, gilt statt `size`): Gedruckt wird genau diese Modulgröße, mit einer Ruhezone von 3 Modulen je Seite. Die App zeigt die Kante des Codes ohne Ruhezone in mm. Packung (21 Module): 10,7 mm bei 6 Punkten, 16,0 mm bei 9, 42,7 mm bei 24. Zone (29 Module): 14,7 mm bei 6, 46,7 mm bei 19; ab 20 Punkten passt eine Zone auf kein Papier. Wie groß es höchstens geht, hängt von Papier, Lage und Feldern ab; passt es nicht, lehnt der Server ab (`loc` `qr.module_px`). Kleiner als 6 Punkte geht absichtlich nicht: Aus der Nähe, die ein kleinerer Code bräuchte, stellt die Hauptkamera nicht scharf. Die Stufen von bis 0.7.x nennt `LABEL_QR_STAGE_MODULE_PX` (Packung 6, 9 und 11 Punkte, Zone 6, 7 und 8).
+- **Schrift in mm** (`size_mm`, 2,0 bis 12,0 mm, gilt statt `size`): Wird es eng, verkleinert der Server die Schrift in Schritten von 0,2 mm bis zu einer Untergrenze, die er aus den Stufen ableitet (nie unter 2,0 mm). Danach kürzt der Renderer Name und Nebenfelder mit „…“; Packungs-ID, MHD und Einlagerdatum kürzt er nie, dann lehnt der Server ab. Die Stufen nennt `LABEL_FONT_MM_STAGES` (etwa der Name auf dem Packungs-Etikett: 3,4, 4,2 und 5,2 mm).
+- **Ablehnen:** Seit 0.8.0 schlägt der Satz nur vor, was wirklich hilft, etwa „Für so viele Felder ist das Etikett zu klein: ein Feld weglassen, kleiner wählen oder drehen und länger machen.“ Was angenommen und was abgelehnt wird und `loc` sind gegenüber 0.7.1 gleich geblieben; ein Test hält die Vorlagen aus 0.7.1 fest.
+- **Ein Server vor 0.8.0** kennt die neuen Felder nicht und lehnt eine Gestaltung damit ab; die App sagt dann „Das braucht Stowly 0.8.0 am Server. …“. Eine Gestaltung ohne die neuen Felder ergibt dieselben Vorlagen wie bisher.
 
 ### 3.3 Daten
 
@@ -163,6 +174,7 @@ Für alle Elemente:
 - **Rendern:** in Leserichtung, `design` gleichmäßig auf diese Fläche skaliert und zentriert, wie bei Format 1. Bei `rotate: 90` dreht der Druckweg das fertige Bild danach um 90° gegen den Uhrzeigersinn (Pillow `Image.Transpose.ROTATE_90`). Was an den Treiber geht (und was der Bild-Treiber ablegt), hat also immer quer × längs Pixel. `/v1/render` und die Vorschau am Server (`POST /api/labels/preview`) liefern das Bild ungedreht, so wie man es liest.
 - **Papier je Auftrag:** Der Druckdienst druckt eine Vorlage im Format 2 genau für ihr Papier, auch gestanzt (Abschnitt 6). Die Vorlage gilt dabei mehr als `media` in der Konfiguration; die ist nur noch die Vorgabe für Vorlagen ohne Papier.
 - **Format 1 mit Papier:** Erzeugt der Server eine Vorlage im Format 1 (62 mm endlos, nicht gedreht), nennt `media` zusätzlich `id` und `kind`. Ein Druckdienst vor 0.5.0 übergeht beides. Fehlen sie (die mitgelieferten Vorlagen), gilt die 62-mm-Endlosrolle (`DEFAULT_PAPER_ID`).
+
 **Format 3** (`"schema": 3`, seit 0.8.0) ist Format 2 mit frei gewählter Drehung: `rotate` ist `0` oder `90`, gleich welches Papier. Der Server erzeugt es nur für gedrehte Gestaltungen (`LabelLayout.turned`, 3.2) und schreibt dann die Gegenrichtung zu der, die das Papier vorgibt: `rotate: 0`, wo Format 2 `90` verlangt, und umgekehrt. So wird etwa auf der 29-mm-Rolle bei 50 mm Länge aus 50 × 25,9 mm ein Hochformat von 25,9 × 50 mm. Alles andere wie Format 2; ein Druckdienst vor 0.8.0 kennt Format 3 nicht.
 
 - **Wer was kann:** `ServiceHealth.template_schemas` nennt die Formate, die ein Druckdienst rendert (seit 0.5.0 `[1, 2]`, seit 0.8.0 `[1, 2, 3]`); fehlt die Angabe, kann er nur Format 1. Die App liest aus einer Vorlage nur `schema` und `media.id` und stellt ein Etikett, dessen Format der Dienst nicht kann, nicht zu (`outdated`, 4.1).
@@ -225,7 +237,7 @@ Ein Versuch hat zwei Teile. Zuerst werden alle Drucker der Reihe nach bedient: e
 
 Die Daten des Etiketts entstehen beim ersten Absenden aus dem, was die App dann zeigt (`packageLabelData`, `zoneLabelData`). Seit 0.5.0 stehen alle Felder aus 3.3 immer drin; was gedruckt wird, entscheidet die Vorlage.
 
-**Zu alter Druckdienst** (seit 0.5.0): Vor dem Einreichen vergleicht die App das Format der Vorlage (`schema`) mit `ServiceHealth.template_schemas` (5.5; fehlt die Angabe, kann der Dienst nur Format 1). Kann er es nicht, stellt sie das Etikett nicht zu: Es bleibt `pending`, mit dem Grund `outdated` („Der Druckdienst auf dem Pi ist zu alt für dieses Papier. Neu koppeln aktualisiert ihn."). So wird nie auf falschem Papier gedruckt. Aus der Vorlage liest die App nur `schema` und `media.id`; sonst bleibt sie undurchsichtig. Der Notweg über die Seite des Druckdienstes (5.7) reicht die Vorlage weiter wie bisher; ein alter Dienst lehnt sie dort sichtbar ab (`render_failed`).
+**Zu alter Druckdienst** (seit 0.5.0): Vor dem Einreichen vergleicht die App das Format der Vorlage (`schema`) mit `ServiceHealth.template_schemas` (5.5; fehlt die Angabe, kann der Dienst nur Format 1). Kann er es nicht, stellt sie das Etikett nicht zu: Es bleibt `pending`, mit dem Grund `outdated` („Der Druckdienst auf dem Pi ist zu alt für dieses Papier. Neu koppeln aktualisiert ihn."; seit 0.8.0 bei Format 3: „Der Druckdienst <Version> kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.“). So wird nie auf falschem Papier und nie falsch gedreht gedruckt. Aus der Vorlage liest die App nur `schema` und `media.id`; sonst bleibt sie undurchsichtig. Der Notweg über die Seite des Druckdienstes (5.7) reicht die Vorlage weiter wie bisher; ein alter Dienst lehnt sie dort sichtbar ab (`render_failed`).
 
 Was die Antwort des Dienstes für das Etikett heißt:
 
@@ -268,7 +280,7 @@ Dieselbe Schnittstelle am Server und am Pi. Datentypen: `print/stowly_print/mode
 
 | | Server | Pi |
 |---|---|---|
-| Basis | `<Adresse der App>/print` | jede Adresse aus `Printer.direct.urls`, z. B. `https://10.71.83.1:8443` und `http://10.71.83.1:8080` |
+| Basis | `<Adresse der App>/print` | jede Adresse aus `Printer.direct.urls`, z. B. `https://192.168.1.20:8443` und `http://192.168.1.20:8080` (eigenes WLAN bis 0.7.x: `10.71.83.1`) |
 | Token | das Geräte-Token | `Printer.direct.token` (fest, in der Konfiguration des Pi) |
 | Lesende Aufrufe | brauchen das Token | offen |
 | Schreibende Aufrufe | brauchen das Token | brauchen das Token |
@@ -297,6 +309,7 @@ Eine HTTPS-Seite, die einen anderen Ursprung anspricht, löst bei `PUT`, `DELETE
 | `POST /v1/render` | Vorschau: `{ template, data, printer? }` rendern, ohne zu drucken | 200 `image/png` in der Größe des Druckers; ohne `printer` am Pi für den Standarddrucker, am Server für die Vorgabe aus 3.4. Nennt die Vorlage ein Papier (Format 2, oder Format 1 mit `media.id`), in dessen Größe und in Leserichtung, ungedreht |
 | `GET /v1/jobs/{id}/image` | das gerenderte Etikett eines Auftrags, nur beim Bild-Treiber | 200 `image/png`; 404 |
 | `GET /p` | nur am Pi: Seite, die Aufträge selbst einreicht (5.7) | 200 `text/html` |
+| `POST /v1/network` | nur am Pi, seit 0.8.0: WLAN umschalten oder die Reichweite im eigenen WLAN einstellen (unten) | 202 `NetworkInfo` (der Helfer führt den Auftrag aus) oder 200 `NetworkInfo` (nichts zu tun); 404 `not_found`, wo der Dienst nicht umschalten kann; 409 `network_conflict` |
 
 `wait` (0 bis 30 Sekunden, Vorgabe 0): Die Antwort wartet so lange auf einen Endzustand, beim Einreichen nach dem Annehmen. Gerendert wird schon beim Einreichen: Was sich nicht rendern lässt, wird nicht angenommen (422).
 
@@ -345,6 +358,15 @@ Fehler haben denselben Rumpf wie am Server: `{ "error": { "code", "message", "de
 | 422 | `render_failed` | Vorlage oder Daten lassen sich nicht rendern |
 | 503 | `queue_full` | zu viele wartende Aufträge |
 
+**WLAN umschalten** (`POST /v1/network`, seit 0.8.0, nur am Pi; Anleitung: [`../pi/README.md`](../pi/README.md), Abschnitt 6). Rumpf (`NetworkRequest`) wie bei einem Auftrag: ein JSON-Objekt, gern als `text/plain`, mit dem Token im Rumpf oder als `Authorization: Bearer`. Darin `mode` (`home` = Heim-WLAN, `own` = eigenes WLAN) und `power` (`normal`, `medium`, `low`); was fehlt, bleibt. Der Dienst selbst hat keine Rechte: Er legt den Auftrag als eine Zeile nach `/run/stowly-print/`, und der WLAN-Helfer des Pi (`network.sh`, als root) prüft ihn, löscht ihn und führt ihn aus, einen Wechsel erst nach 3 Sekunden, damit die Antwort noch ankommt.
+
+- 202 mit `NetworkInfo`: Der Auftrag liegt beim Helfer. `switching` ist nur bei einem Wechsel des Modus `true`; dann verschwindet der Pi kurz darauf aus diesem WLAN. 200: nichts zu tun.
+- Die Reichweite gilt nur im eigenen WLAN, dort sofort; im Heim-WLAN bleibt sie gespeichert, bis der Pi wechselt.
+- 400 `invalid_request`: kein Objekt, weder `mode` noch `power`, oder ein unbekannter Wert. 401 `unauthorized` wie bei Aufträgen.
+- 404 `not_found` („Dieser Druckdienst kann das WLAN nicht umschalten.“), ohne Anmeldung: ein Druckdienst vor 0.8.0, der im Server, oder am Pi fehlt der Helfer. Dann fehlt auch `network` in `/v1/health` (5.5).
+- 409 `network_conflict` mit `details.reason`: `not_set_up` (das eigene WLAN ist nicht eingerichtet), `switching` (ein Wechsel läuft schon oder ein Auftrag wartet), `unavailable` (der Auftrag ließ sich nicht ablegen, oder der Helfer hat einen älteren seit einer Minute nicht abgeholt).
+- Wie der Wechsel ausging, zeigt `/v1/health` danach im anderen WLAN; scheiterte er, ist der Pi wieder im bisherigen, und `network.error` nennt den Grund.
+
 ### 5.4 Nie doppelt drucken
 
 - **Derselbe Auftrag noch einmal** (gleiche Kennung, gleicher Inhalt): Der Dienst druckt nicht, sondern liefert den vorhandenen Zustand. Der Inhalt ist `printer`, `template`, `data`, `png`, `copies`, `cut` (`JobRequest.content_hash`); `token` und `expect_boot_id` gehören nicht dazu. Gleiche Kennung mit anderem Inhalt: 409 `job_conflict`.
@@ -367,6 +389,11 @@ proof = hex( HMAC-SHA256( Schlüssel = Token, Nachricht = nonce ) )
 Die App rechnet nach (WebCrypto). So geht ein fremdes Gerät, das im falschen WLAN zufällig dieselbe Adresse hat, nicht als Drucker durch. Am Server entfällt die Prüfung: Dort bürgt die Verbindung selbst.
 
 `ServiceHealth`: `app` (immer `"stowly-print"`), `version`, `protocol` (derzeit 1), `boot_id`, `uptime_s`, `proof`, `host` (`HostHealth` oder `null`), `printers`, seit 0.5.0 `template_schemas` (die Formate der Vorlage, die der Dienst rendert, 3.4; fehlt = `[1]`). Je Drucker (`ServicePrinter`) seit 0.5.0 `loaded`: die eingelegte Rolle (`ServicePaper`: `id` im Katalog oder `null`, `kind`, `width_mm`, `length_mm`), `null` = unbekannt.
+
+Seit 0.8.0 außerdem:
+
+- `certificate` (`CertificateInfo`): das Zertifikat, mit dem der Dienst HTTPS spricht. `origin` ist `stowly`, wenn es genau die Datei vom letzten Koppeln ist (ihre SHA-256 steht in `pairing.json`; bei einer `pairing.json` aus 0.7.x zählt der Ablauf), sonst `own`. Dazu `issuer` (Aussteller: CN, sonst O) und `not_after` (Ablauf, ISO 8601 in UTC), jeweils `null` = unbekannt. `certificate` ist `null` ohne HTTPS und bei einem älteren Dienst. Nur zur Anzeige: Welche Adressen es deckt und ob ein Gerät ihm traut, leitet die App daraus nicht ab.
+- `network` (`NetworkInfo`), nur am Pi: `mode` (`home`, `own`), `address` (IPv4-Adresse an `wlan0` oder `null`), `own_ssid` (Name des eigenen WLANs; `null` = nicht eingerichtet, dann bietet die App kein Umschalten an), `power` (`normal`, `medium`, `low`; gilt nur im eigenen WLAN), `switching` (ein Wechsel läuft), `persistent` (`false`: Der Modus gilt nur bis zum Ausschalten, weil die Karte sich nicht beschreiben ließ) und `error` (warum der letzte Wechsel scheiterte, nur einer der festen Sätze des Helfers; `null` = keiner). Den Namen des Heim-WLANs und Passwörter nennt der Pi nie: `/v1/health` ist ohne Token lesbar. `network` ist `null` beim Druckdienst im Server, bei einem älteren Dienst, ohne den WLAN-Helfer und wenn sich das WLAN nicht abfragen ließ.
 
 `media=<Papier>` (seit 0.5.0, optional): Die App nennt das Papier des Haushalts. Dann vergleicht der Dienst die eingelegte Rolle damit statt mit `media` aus seiner Konfiguration und meldet bei einer anderen Rolle `media_mismatch`. Eine Kennung, die er nicht kennt, übergeht er. Ein Dienst vor 0.5.0 übergeht den Parameter ganz.
 
@@ -393,7 +420,11 @@ Was die App dabei beachtet:
   - erteilt oder keine Auskunft: Die Anfrage läuft.
   - Ändert sich die Erlaubnis (der Anwender antwortet erst, nachdem die auslösende Anfrage aufgegeben hat), stellt die App sofort zu.
 - **Fehlt der Ursprung der App in der Konfiguration des Dienstes,** scheitert die Anfrage für die App wie ein Netzfehler. Sie unterscheidet das durch eine zweite Anfrage ohne CORS (`mode: "no-cors"`): Kommt darauf eine Antwort, ist der Dienst da, lässt diese App aber nicht mitlesen (`blocked`).
-- Ein Zertifikat, dem der Browser nicht traut, sieht für die App aus wie „nicht erreichbar".
+- **Warum es scheitert** (seit 0.8.0): Den Grund eines Netzfehlers nennt kein Browser. Scheitert eine Adresse sofort und hat auch die Anfrage ohne CORS keine Antwort, nimmt die App, was naheliegt:
+  - eine `https`-Adresse mit IP: `certificate`, „Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.“ Nicht bei einem Namen (`stowly-pi.local`), dort kann es ebenso die Namensauflösung sein; und nicht, wenn an derselben IP eine andere Adresse ohne solchen Grund ebenso sofort scheiterte (dann ist der Pi dort gar nicht erreichbar).
+  - eine `http`-Adresse aus einer Seite über HTTPS, solange der Browser keine Erlaubnis fürs lokale Netz kennt: `mixed_content`, „Der Browser sperrt die http-Adresse des Pi.“ Chrome ab 142 kennt sie und lässt solche Anfragen mit `targetAddressSpace` zu. Das zählt nur, wenn keine Adresse bis zur Zeitgrenze schwieg; sonst ist der Pi womöglich gar nicht da.
+  - Bei mehreren Adressen gilt der Grund, der am meisten hilft: `permission`, dann was geantwortet hat (`blocked`, `not_verified`), dann `certificate`, dann `mixed_content`, zuletzt `unreachable`. Ohne Netz (`navigator.onLine` ist `false`) und solange eine Adresse auf die Nachfrage des Browsers wartet, bleibt es bei `unreachable`.
+  - Bis 0.7.x sah ein Zertifikat, dem der Browser nicht traut, für die App aus wie „nicht erreichbar“.
 
 Erreicht die App den Dienst auf keinem Weg, bleibt das Etikett `pending`.
 

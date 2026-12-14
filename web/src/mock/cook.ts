@@ -17,6 +17,17 @@ const STOCK_MAX = 300;
 /** Der Satz des Servers, wenn der Schlüssel nach einem Zurückspielen fehlt (docs/plan-0.6.md, 2.2). */
 export const AI_KEY_LOST = "Der API-Schlüssel für die KI-Vorschläge fehlt (steht in keiner Sicherung); bitte neu eintragen.";
 
+/**
+ * Der Satz des Servers, wenn die KI in den Einstellungen aus ist (seit 0.8.0, `aiconfig.switched_off`):
+ * Ist „Was koche ich?“ aus, nennt er das; mit Schlüssel sagt er, dass er bleibt.
+ */
+export function aiOffText(cookOn: boolean, keySet: boolean): string {
+  const sentence = cookOn
+    ? "Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet"
+    : "„Was koche ich?“ ist in den Einstellungen unter „Funktionen“ ausgeschaltet";
+  return sentence + (keySet ? "; der API-Schlüssel bleibt gespeichert." : ".");
+}
+
 interface IdeaSeed {
   title: string;
   summary: string;

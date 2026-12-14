@@ -3,13 +3,13 @@
  * entnehmen und rückgängig, Zonenwechsel, FIFO-Hinweis und „Auf die Einkaufsliste". Eine Kamera
  * gibt es unter jsdom nicht; die Ansicht muss genau dann die Eingabe von Hand anbieten.
  */
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { compareFifo, CoreProvider, formatDate, gtinCheckDigit, isOpenItem, nextPackage, ROUTES, zoneQr, type Live, type Product } from "@/contract";
-import { createMockCore, sampleBarcode, ZONE_IDS, type MockCore, type MockOptions } from "@/mock";
+import { createMockCore, createSampleData, sampleBarcode, ZONE_IDS, type MockCore, type MockOptions } from "@/mock";
 import { ToastProvider } from "@/ui/base";
 // Die Prüfungen toBeUnavailable() und toBeAvailable() für Schaltflächen.
 import "@/ui/base/testing";
@@ -494,6 +494,36 @@ describe("Nach dem Entnehmen", () => {
     await waitFor(() => expect(toasts()).toHaveTextContent("Spaghetti"));
     expect(screen.queryByRole("button", { name: "Auf die Einkaufsliste" })).not.toBeInTheDocument();
     expect(screen.queryByText(/Einkaufsliste\./)).not.toBeInTheDocument();
+  });
+
+  it("bietet bei ausgeschalteter Einkaufsliste nichts an und sagt nichts dazu (seit 0.8.0)", async () => {
+    const { user, core } = setup({ data: { settings: { ...createSampleData(NOW).settings, shopping_enabled: false } } });
+    const create = vi.spyOn(core.shopping, "create");
+    const flour = productNamed(core, "Weizenmehl Type 405");
+    await enter(user, stockOf(core, flour.id)[0]?.id ?? "");
+    await waitFor(() => expect(toasts()).toHaveTextContent("Weizenmehl Type 405"));
+    // Gescannt wird weiter ohne Frage: entnommen ist sie sofort, „Entsorgt“ bleibt als Knopf.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(stockOf(core, flour.id)).toEqual([]);
+    expect(screen.getByRole("button", { name: "Entsorgt" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Auf die Einkaufsliste" })).not.toBeInTheDocument();
+
+    // Olivenöl steht auf der Liste; auch das erwähnt die Ansicht nicht.
+    const oil = productNamed(core, "Olivenöl");
+    await enter(user, stockOf(core, oil.id)[0]?.id ?? "");
+    await waitFor(() => expect(toasts()).toHaveTextContent("Olivenöl"));
+    expect(screen.queryByText(/Einkaufsliste\./)).not.toBeInTheDocument();
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("nimmt das Angebot sofort zurück, wenn die Einkaufsliste auf diesem Gerät ausgeschaltet wird", async () => {
+    const { user, core } = setup();
+    const flour = productNamed(core, "Weizenmehl Type 405");
+    await enter(user, stockOf(core, flour.id)[0]?.id ?? "");
+    expect(await screen.findByRole("button", { name: "Auf die Einkaufsliste" })).toBeInTheDocument();
+    await act(() => core.settings.update({ shopping_enabled: false }));
+    expect(screen.queryByRole("button", { name: "Auf die Einkaufsliste" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Entsorgt" })).toBeInTheDocument();
   });
 
   it("sagt nach der letzten Packung eines Produkts mit Mindestbestand nichts zur Einkaufsliste: Den Eintrag legt der Server an", async () => {

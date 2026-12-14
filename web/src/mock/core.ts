@@ -114,6 +114,16 @@
  * aus dem WLAN dieses Geräts verschwunden, bis `setPiReachable(true)`. `setPiNetworkConflict` lässt das
  * nächste Umschalten mit 409 scheitern, `setPiNetwork` setzt das WLAN (null: kann nicht umschalten).
  * `setPiProblem` kennt auch "certificate" und "mixed_content".
+ *
+ * Seit 0.8.0 (docs/plan-0.8.md, Teile 5 und 6): Die Schalter der Funktionen gelten wie jede Einstellung
+ * sofort. Ist die KI aus (`ai_enabled` oder `cook_enabled`), meldet `ai.load` sie wie der Server als
+ * nicht eingerichtet, mit seinem Satz in `problem`, und `ai.check` wie `ai.start` scheitern mit
+ * "not_configured" und `details.reason` "disabled". "features-off" und "ai-off" schalten Funktionen
+ * aus. "server-before-080" spielt einen Server 0.7.x (nach dem Zurückgehen): Er liefert keine Schalter,
+ * lehnt einen Befehl mit Schalter beim nächsten Abgleich ab (es gilt wieder, was vorher galt, und
+ * `sync.problems` sagt es) und kennt keine Zugänge für andere Programme. Zugänge (`readTokens`) gibt es
+ * ohne Ausgangslage vier, angelegt von den Beispielgeräten, auch einer vom gesperrten Tablet;
+ * "read-tokens-full" hat schon die Höchstzahl. Den Schlüssel gibt es nur in der Antwort auf `create`.
  */
 import { x25519 } from "@noble/curves/ed25519.js";
 import { bech32 } from "@scure/base";
@@ -132,7 +142,9 @@ import {
   checkMinStock,
   checkNewPassword,
   checkNotifyTime,
+  checkFeatureSwitch,
   checkPushContact,
+  checkReadTokenCreate,
   checkRetentionDays,
   checkServerConfig,
   checkShoppingQuantity,
@@ -144,6 +156,7 @@ import {
   cleanText,
   compareShoppingItems,
   DEFAULT_DEVICE_PREFS,
+  FEATURE_SWITCHES,
   HA_MIRROR_DELAY_S,
   invalidInput,
   isOpenItem,
@@ -159,6 +172,8 @@ import {
   progressAfterOutcome,
   PUSH_TEST_INTERVAL_S,
   randomPackageId,
+  READ_TOKEN_TEXTS,
+  readTokensFull,
   RESTORE_MAX_BYTES,
   requiredText,
   stockCount,
@@ -183,6 +198,7 @@ import {
   type HaConfig,
   type HaState,
   type HaStatus,
+  type HouseholdSettings,
   type HttpsStatus,
   type IntegrationStatus,
   type LabelDesign,
@@ -210,6 +226,8 @@ import {
   type PushState,
   type PushTestResult,
   type PushTestStatus,
+  type ReadToken,
+  type ReadTokenKind,
   type RemovalReason,
   type RestoreKind,
   type RestorePreview,
@@ -238,7 +256,7 @@ import {
   type ZoneChanges,
 } from "@/contract";
 
-import { AI_KEY_LOST, CREDITED_FAILURES, hasNamedStock, mockCheckMessage, MOCK_AI_DAILY_MAX, mockCookIdeas, mockCookProblem } from "./cook";
+import { AI_KEY_LOST, aiOffText, CREDITED_FAILURES, hasNamedStock, mockCheckMessage, MOCK_AI_DAILY_MAX, mockCookIdeas, mockCookProblem } from "./cook";
 import { MOCK_IMAGES, SAMPLE_IMAGE_ID } from "./images";
 import {
   MOCK_CUSTOM_DESIGN,
@@ -247,6 +265,7 @@ import {
   MOCK_NARROW_DESIGN,
   MOCK_PAPERS,
   isMockDefault,
+  mockFilledDesign,
   mockHash,
   mockLayoutProblem,
   mockPaper,
@@ -318,6 +337,12 @@ import { computeStats } from "./stats";
  * - "ai-busy":     eingerichtet; Anthropic bremst (der Auftrag scheitert mit `busy`, später noch einmal)
  * - "ai-limit":    eingerichtet; die 20 Anfragen für heute sind verbraucht (Start: "rate_limited", `daily_limit`)
  * - "ai-slow":     eingerichtet; ein Auftrag braucht etwa 5 Sekunden, auch ohne Wartezeit
+ * - "features-off": seit 0.8.0: „Was koche ich?“, Vorschläge von Claude, Einkaufsliste und Statistik sind aus
+ * - "ai-off":      seit 0.8.0: Vorschläge von Claude sind aus, der Schlüssel bleibt eingerichtet
+ * - "server-before-080": seit 0.8.0: Der Server ist noch 0.7.x (etwa nach dem Zurückgehen): keine Schalter
+ *                  in den Einstellungen, ein Befehl mit Schalter wird abgelehnt und springt zurück, keine
+ *                  Zugänge für andere Programme
+ * - "read-tokens-full": seit 0.8.0: schon 20 Zugänge für andere Programme (die Höchstzahl)
  */
 export type MockScenario =
   | "empty"
@@ -371,7 +396,11 @@ export type MockScenario =
   | "ai-refused"
   | "ai-busy"
   | "ai-limit"
-  | "ai-slow";
+  | "ai-slow"
+  | "features-off"
+  | "ai-off"
+  | "server-before-080"
+  | "read-tokens-full";
 
 export const MOCK_SCENARIOS: readonly MockScenario[] = [
   "empty",
@@ -426,6 +455,10 @@ export const MOCK_SCENARIOS: readonly MockScenario[] = [
   "ai-busy",
   "ai-limit",
   "ai-slow",
+  "features-off",
+  "ai-off",
+  "server-before-080",
+  "read-tokens-full",
 ];
 
 /** Wie ein nachgespielter Druck ausgeht. */
@@ -904,6 +937,70 @@ function backupRun(ms: number, direction: -1 | 1): number {
   return ms;
 }
 
+/** Die Schalter der Ausgangslagen (seit 0.8.0): "features-off", "ai-off", und vor 0.8.0 gar keine. */
+function withFeatureScenarios(data: MockData, scenarios: ReadonlySet<MockScenario>): MockData {
+  if (scenarios.has("server-before-080")) {
+    const { cook_enabled: _cook, ai_enabled: _ai, shopping_enabled: _shopping, stats_enabled: _stats, ...settings } = data.settings;
+    return { ...data, settings };
+  }
+  if (scenarios.has("features-off")) {
+    return { ...data, settings: { ...data.settings, cook_enabled: false, ai_enabled: false, shopping_enabled: false, stats_enabled: false } };
+  }
+  if (scenarios.has("ai-off")) {
+    return { ...data, settings: { ...data.settings, ai_enabled: false } };
+  }
+  return data;
+}
+
+/** Ein Zugang für andere Programme in der Attrappe: ohne Schlüssel, mit dem Namen des Geräts beim Anlegen. */
+interface MockReadToken {
+  id: string;
+  name: string;
+  kind: ReadTokenKind;
+  created_at: string;
+  created_by_id: string | null;
+  created_by_name: string | null;
+  last_used_at: string | null;
+}
+
+/**
+ * Die Zugänge des Beispiel-Haushalts: Homepage und Home Assistant lesen die Ablaufdaten, das Handy hat
+ * einen Kalender abonniert, und das gesperrte Tablet hat einst Node-RED angebunden (sein Zugang gilt
+ * weiter). Mit `full` dazu weitere bis zur Höchstzahl.
+ */
+function sampleReadTokens(now: Date, full: boolean): MockReadToken[] {
+  const at = (daysAgo: number) => new Date(now.getTime() - daysAgo * 86_400_000).toISOString();
+  const token = (n: number, name: string, kind: ReadTokenKind, created: number, device: string, deviceName: string, used: number | null): MockReadToken => ({
+    id: `80000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+    name,
+    kind,
+    created_at: at(created),
+    created_by_id: device,
+    created_by_name: deviceName,
+    last_used_at: used === null ? null : at(used),
+  });
+  const tokens = [
+    token(1, "Node-RED", "api", 150, DEVICE_IDS.tablet, "Altes Tablet", null),
+    token(2, "Homepage", "api", 20, DEVICE_IDS.current, "Dieses Gerät", 0.004),
+    token(3, "Home Assistant", "api", 12, DEVICE_IDS.phone, "Handy Küche", 0.08),
+    token(4, "Kalender Handy", "calendar", 3, DEVICE_IDS.phone, "Handy Küche", 0.9),
+  ];
+  for (let n = tokens.length + 1; full && n <= LIMITS.read_tokens; n += 1) {
+    tokens.push(token(n, `Programm ${String(n)}`, n % 3 === 0 ? "calendar" : "api", 30 - n, DEVICE_IDS.current, "Dieses Gerät", null));
+  }
+  return tokens.sort((a, b) => a.created_at.localeCompare(b.created_at));
+}
+
+/** Ein Schlüssel wie beim Server: 32 Zufallsbytes, URL-sicher. */
+function urlSafeSecret(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
 export function createMockCore(options: MockOptions = {}): MockCore {
   const scenarios = new Set(options.scenarios ?? []);
   const clock = options.now ?? (() => new Date());
@@ -928,7 +1025,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         ),
       }
     : troubledData;
-  const state = new LiveValue<MockData>({ ...base, ...options.data });
+  const state = new LiveValue<MockData>(withFeatureScenarios({ ...base, ...options.data }, scenarios));
 
   /** Name, unter dem das Gerät der Attrappe angemeldet ist oder zuletzt war. */
   const currentName = () => state.get().devices.find((device) => device.current)?.name ?? null;
@@ -1081,7 +1178,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   let lastHaCheck: number | null = null;
 
   // Seit 0.6.0: Vorschläge von Claude (siehe Kopf der Datei). Ohne Ausgangslage kein Schlüssel.
-  const aiConfigured = ["ai-ready", "ai-refused", "ai-busy", "ai-limit", "ai-slow"].some((name) => scenarios.has(name as MockScenario));
+  const aiConfigured = ["ai-ready", "ai-refused", "ai-busy", "ai-limit", "ai-slow", "ai-off"].some((name) => scenarios.has(name as MockScenario));
   /** Wann der Schlüssel in der App eingetragen wurde; null = keiner aus der App. */
   let aiKeySetAt: string | null = aiConfigured ? setupSince : null;
   /** Der Merker steht, die Datei mit dem Schlüssel fehlt (nach einem Zurückspielen). */
@@ -1101,6 +1198,16 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   /** Wann dieses Gerät zuletzt einen Auftrag gestartet hat (Uhr der Attrappe) oder null. */
   let lastCookStart: number | null = null;
   let lastCookJob: string | null = null;
+
+  // Seit 0.8.0: Schalter der Funktionen und Zugänge für andere Programme (siehe Kopf der Datei).
+  const serverBefore080 = scenarios.has("server-before-080");
+  /**
+   * Befehle mit Schaltern, die ein Server vor 0.8.0 beim nächsten Abgleich ablehnt, je mit den Werten von
+   * vorher: Dann gelten sie wieder.
+   */
+  const refusedSettings: { problem: SyncProblem; before: Partial<Record<keyof SettingsChanges, unknown>> }[] = [];
+  /** Die gültigen Zugänge, in der Reihenfolge des Anlegens; ein gelöschter ist weg. */
+  let readTokens: MockReadToken[] = unconfigured || scenarios.has("empty") || serverBefore080 ? [] : sampleReadTokens(clock(), scenarios.has("read-tokens-full"));
 
   // Einkaufsliste: was der Server selbst tut (siehe Kopf der Datei und `ServerEffect`).
   const serverEffects: ServerEffect[] = [];
@@ -1162,6 +1269,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       labelTemplates = templatesOf(labelDesign, labelDesignAt === null);
       // Der Server hat die Befehle verarbeitet: Was er dabei selbst schreibt, kommt jetzt (7.6).
       runServerEffects();
+      rejectRefusedSettings();
       syncStatus.update((status) => ({ ...status, phase: "idle", pending: 0, last_synced_at: stamp(), last_error: null }));
     }
   }
@@ -1207,6 +1315,54 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     serverEffects.push(...effects);
     state.update(change);
     changed(commands);
+  }
+
+  /**
+   * Ein Server vor 0.8.0 wird diesen Befehl ablehnen (`extra_forbidden`, im Satz von 0.7.1): vormerken, mit
+   * den Werten von jetzt. Beim Abgleich gelten sie wieder (`rejectRefusedSettings`).
+   */
+  function refuseLater(changes: SettingsChanges): void {
+    const settings = state.get().settings as Partial<Record<keyof SettingsChanges, unknown>>;
+    const keys = Object.keys(changes) as (keyof SettingsChanges)[];
+    const before = Object.fromEntries(keys.map((key) => [key, settings[key]])) as Partial<Record<keyof SettingsChanges, unknown>>;
+    const unknown = keys.filter((key) => (FEATURE_SWITCHES as readonly string[]).includes(key));
+    const more = unknown.length > 1 ? ` und ${String(unknown.length - 1)} weitere` : "";
+    const id = newUuid();
+    const at = stamp();
+    refusedSettings.push({
+      before,
+      problem: {
+        id,
+        at,
+        status: "rejected",
+        code: "invalid",
+        message: `Der Befehl entspricht nicht dem Vertrag: settings.update.changes.${unknown[0] ?? ""} (extra_forbidden)${more}.`,
+        command: { id, at, type: "settings.update", changes: { ...changes } },
+      },
+    });
+  }
+
+  /** Der Abgleich bringt die Ablehnungen eines Servers vor 0.8.0: Es gilt wieder, was vorher galt. */
+  function rejectRefusedSettings(): void {
+    if (refusedSettings.length === 0) {
+      return;
+    }
+    const queue = refusedSettings.splice(0);
+    state.update((data) => {
+      const settings: Record<string, unknown> = { ...data.settings };
+      // Rückwärts: Zuletzt gilt, was vor der ersten abgelehnten Änderung galt.
+      for (const { before } of [...queue].reverse()) {
+        for (const [key, value] of Object.entries(before)) {
+          if (value === undefined) {
+            delete settings[key];
+          } else {
+            settings[key] = value;
+          }
+        }
+      }
+      return { ...data, settings: settings as unknown as HouseholdSettings };
+    });
+    problems.update((list) => [...queue.map((entry) => entry.problem).reverse(), ...list]);
   }
 
   function activeProduct(id: string): Product {
@@ -2093,21 +2249,66 @@ export function createMockCore(options: MockOptions = {}): MockCore {
 
   const aiModelNow = (): AiModel => aiModel ?? "claude-opus-5-5";
 
-  /** `AiConfig` der Attrappe, aus der App; nie der Schlüssel. */
+  /** Der Satz, wenn die KI in den Einstellungen aus ist (seit 0.8.0, wie der Server); null, wenn sie an ist. */
+  function aiOffNow(): string | null {
+    const settings = state.get().settings;
+    const cookOn = settings.cook_enabled !== false;
+    if (serverBefore080 || (cookOn && settings.ai_enabled !== false)) {
+      return null;
+    }
+    return aiOffText(cookOn, aiKeySetAt !== null);
+  }
+
+  /** `AiConfig` der Attrappe, aus der App; nie der Schlüssel. Ausgeschaltet wie beim Server: nicht eingerichtet, mit dem Satz dazu. */
   function aiConfigNow(): AiConfig {
-    const configured = aiKeySetAt !== null;
+    const keySet = aiKeySetAt !== null;
+    const off = aiOffNow();
     return {
       // Wie der Server: Ein Schlüssel, der nach dem Zurückspielen fehlt, kam aus der App.
-      source: configured || aiKeyLost ? "app" : "default",
-      key_set: configured,
+      source: keySet || aiKeyLost ? "app" : "default",
+      key_set: keySet,
       key_set_at: aiKeySetAt,
       model: aiModelNow(),
       model_source: aiModel === null ? "default" : "app",
-      configured,
-      problem: !configured && aiKeyLost ? AI_KEY_LOST : null,
+      configured: keySet && off === null,
+      problem: off ?? (!keySet && aiKeyLost ? AI_KEY_LOST : null),
       used_today: aiUsedToday(),
       daily_limit: MOCK_AI_DAILY_MAX,
     };
+  }
+
+  /** Ein Server vor 0.8.0 kennt keine Zugänge für andere Programme: wie der Kern dann "not_supported". */
+  function requireReadTokens(): void {
+    if (serverBefore080) {
+      throw new CoreError("not_supported", READ_TOKEN_TEXTS.unsupported);
+    }
+  }
+
+  /** `ReadToken` wie beim Server: `created_by` ist der heutige Name des Geräts, sonst der beim Anlegen. */
+  function describeReadToken(token: MockReadToken): ReadToken {
+    const device = state.get().devices.find((candidate) => candidate.id === token.created_by_id);
+    return {
+      id: token.id,
+      name: token.name,
+      kind: token.kind,
+      created_at: token.created_at,
+      created_by: device?.name ?? token.created_by_name,
+      created_by_id: token.created_by_id,
+      last_used_at: token.last_used_at,
+    };
+  }
+
+  /** Die gültigen Zugänge, neueste zuerst. */
+  function readTokenList(): ReadToken[] {
+    return [...readTokens].reverse().map(describeReadToken);
+  }
+
+  /** Wie der Server seit 0.8.0, vor allem anderen: Ist die KI aus, "not_configured" mit `details.reason` "disabled". */
+  function refuseWhenAiOff(): void {
+    const off = aiOffNow();
+    if (off !== null) {
+      throw new CoreError("not_configured", off, { reason: "disabled" });
+    }
   }
 
   /** Ein Auftrag endet: wie `cookOutcome` es will; was Anthropic nicht berechnet hätte, zählt nicht. */
@@ -2194,8 +2395,9 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         }
         syncStatus.update((status) => ({ ...status, pending: 0 }));
         unsentPrinterReports.clear();
-        // Verworfene Befehle erreichen den Server nie: Er schreibt dazu auch nichts.
+        // Verworfene Befehle erreichen den Server nie: Er schreibt dazu auch nichts und lehnt nichts ab.
         serverEffects.length = 0;
+        refusedSettings.length = 0;
         problems.set([]);
         // Mit dem Abmelden endet auch Push auf diesem Gerät.
         if (pushState.get() === "on") {
@@ -2773,6 +2975,14 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         if (changes.notify_time !== undefined) {
           checkNotifyTime(changes.notify_time);
         }
+        for (const key of FEATURE_SWITCHES) {
+          if (changes[key] !== undefined) {
+            checkFeatureSwitch(changes[key]);
+          }
+        }
+        if (serverBefore080 && FEATURE_SWITCHES.some((key) => changes[key] !== undefined)) {
+          refuseLater(changes);
+        }
         mutate((data) => ({ ...data, settings: { ...data.settings, ...changes, updated_at: stamp() } }));
       },
     },
@@ -3115,6 +3325,50 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         if (device.current) {
           session.set({ status: "signed_out", reason: "revoked", last_device_name: device.name });
         }
+      },
+    },
+
+    // Zugänge für andere Programme (seit 0.8.0, siehe Kopf der Datei): braucht den Server.
+    readTokens: {
+      async list() {
+        requireSignedIn();
+        await wait(0.5);
+        requireOnline();
+        requireReadTokens();
+        return { tokens: readTokenList(), limit: LIMITS.read_tokens };
+      },
+      async create(input) {
+        const wanted = checkReadTokenCreate(input);
+        requireSignedIn();
+        await wait(0.5);
+        requireOnline();
+        requireReadTokens();
+        if (readTokens.length >= LIMITS.read_tokens) {
+          throw new CoreError("conflict", readTokensFull(LIMITS.read_tokens), { limit: LIMITS.read_tokens });
+        }
+        const current = session.get();
+        const device = current.status === "signed_in" ? current.device : null;
+        const token: MockReadToken = {
+          id: newUuid(),
+          name: wanted.name,
+          kind: wanted.kind,
+          created_at: stamp(),
+          created_by_id: device?.id ?? null,
+          created_by_name: device?.name ?? null,
+          last_used_at: null,
+        };
+        readTokens = [...readTokens, token];
+        const secret = urlSafeSecret();
+        return { token: describeReadToken(token), secret, path: wanted.kind === "calendar" ? `/api/read/v1/calendar/${secret}.ics` : "/api/read/v1/expiring" };
+      },
+      async remove(id) {
+        requireSignedIn();
+        await wait(0.5);
+        requireOnline();
+        if (serverBefore080 || !readTokens.some((token) => token.id === id)) {
+          throw new CoreError("not_found", READ_TOKEN_TEXTS.gone);
+        }
+        readTokens = readTokens.filter((token) => token.id !== id);
       },
     },
 
@@ -3793,7 +4047,8 @@ export function createMockCore(options: MockOptions = {}): MockCore {
           const message = problem ?? "Dieses Papier kennt Stowly nicht.";
           throw new CoreError("invalid", message, { errors: [{ loc: ["body", "layout"], msg: message, type: "label_design" }] });
         }
-        return mockPreview(paper, input.layout, input.data === null || input.data === undefined);
+        // Die Art kommt aus der Anfrage: Eine Zone mit nur Name und Text sähe sonst aus wie eine Packung.
+        return mockPreview(paper, input.layout, input.data === null || input.data === undefined, input.kind);
       },
       async save(design) {
         requireSignedIn();
@@ -3806,7 +4061,8 @@ export function createMockCore(options: MockOptions = {}): MockCore {
             throw new CoreError("invalid", problem, { errors: [{ loc: ["body", kind], msg: problem, type: "label_design" }] });
           }
         }
-        labelDesign = JSON.parse(JSON.stringify(design)) as LabelDesign;
+        // Wie der Server aufgefüllt: Was fehlt, steht mit seiner Vorgabe darin.
+        labelDesign = mockFilledDesign(JSON.parse(JSON.stringify(design)) as LabelDesign);
         // Die Vorgabe zu speichern heißt wie beim Server: keine eigene Gestaltung.
         labelDesignAt = isMockDefault(design) ? null : stamp();
         // Die neuen Vorlagen kommen mit dem nächsten Abgleich (`finishSync`).
@@ -3855,6 +4111,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         await wait(1.5);
         requireOnline();
         requireSignedIn();
+        refuseWhenAiOff();
         const nowMs = clock().getTime();
         if (lastAiCheck !== null && nowMs - lastAiCheck < 3_000) {
           throw new CoreError("rate_limited", "Bitte kurz warten, dann noch einmal prüfen.", { retry_after_s: Math.max(1, Math.ceil((lastAiCheck + 3_000 - nowMs) / 1000)) });
@@ -3872,7 +4129,8 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         await wait(0.5);
         requireOnline();
         requireSignedIn();
-        // Dieselbe Reihenfolge wie beim Server: Schlüssel, Bestand, dann die Bremsen.
+        // Dieselbe Reihenfolge wie beim Server: ausgeschaltet, Schlüssel, Bestand, dann die Bremsen.
+        refuseWhenAiOff();
         if (!aiConfigNow().configured) {
           throw new CoreError("not_configured", "Für Vorschläge von Claude fehlt der API-Schlüssel.", { reason: aiKeyLost ? "lost" : "missing" });
         }

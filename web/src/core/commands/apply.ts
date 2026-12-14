@@ -43,6 +43,7 @@ import type {
   CmdZoneUpdate,
   Command,
   DisplacedChange,
+  HouseholdSettings,
   Package,
   Product,
   RejectCode,
@@ -50,6 +51,7 @@ import type {
   Zone,
 } from "@/contract/api.gen";
 import { willLookUp } from "@/contract/barcode";
+import { FEATURE_SWITCHES } from "@/contract/input";
 import { progressAfterOutcome } from "@/contract/labels";
 
 import type { Draft } from "../tables";
@@ -437,7 +439,7 @@ function settingsUpdate(ws: Draft, cmd: CmdSettingsUpdate, ctx: ApplyContext): A
     return APPLIED;
   }
   const changes = cmd.changes;
-  ws.settings = {
+  const next: HouseholdSettings = {
     ...settings,
     zone_mode: changes.zone_mode === undefined ? settings.zone_mode : changes.zone_mode,
     primary_zone_id: "primary_zone_id" in changes ? (changes.primary_zone_id ?? null) : settings.primary_zone_id,
@@ -447,6 +449,15 @@ function settingsUpdate(ws: Draft, cmd: CmdSettingsUpdate, ctx: ApplyContext): A
     notify_time: changes.notify_time === undefined ? settings.notify_time : changes.notify_time,
     updated_at: ctx.at,
   };
+  // Seit 0.8.0 die Schalter der Funktionen. Nur gesetzt, was der Befehl nennt: Ein Server vor 0.8.0
+  // liefert sie nicht, und ein fehlendes Feld heißt „an" (src/app/features.ts).
+  for (const key of FEATURE_SWITCHES) {
+    const value = changes[key];
+    if (value !== undefined) {
+      next[key] = value;
+    }
+  }
+  ws.settings = next;
   return APPLIED;
 }
 

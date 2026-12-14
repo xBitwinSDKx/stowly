@@ -14,10 +14,11 @@ import {
   type Product,
   type ShoppingItem,
 } from "@/contract";
+import { useFeatures } from "@/app/features";
 import { Page, PageLoading } from "@/app/Page";
 import { Checkbox, ConfirmDialog, EmptyState, errorText, FieldGroup, Notice, plural, Section, TextLink, timeAgo, useNow, useUiFlag } from "@/ui";
-import { Badge, Button, cx, IconButton, TextField, useToast } from "@/ui/base";
-import { ChevronDownIcon, ChevronUpIcon, CloseIcon, CloudOffIcon, PencilIcon, PlusIcon, ShoppingIcon, TrashIcon } from "@/ui/icons";
+import { Badge, Button, ButtonLink, cx, IconButton, TextField, useToast } from "@/ui/base";
+import { ChevronDownIcon, ChevronUpIcon, CloseIcon, CloudOffIcon, PencilIcon, PlusIcon, SettingsIcon, ShoppingIcon, TrashIcon } from "@/ui/icons";
 
 import { ItemDialog, readQuantity, textError } from "./ItemDialog";
 import { findDuplicate, isAutomatic, splitItems, suggestProducts, type ShoppingDraft } from "./model";
@@ -25,6 +26,9 @@ import styles from "./ShoppingPage.module.css";
 
 /** Kennung des Eingabefelds für neue Einträge: Dorthin geht der Fokus, wenn sonst nichts bleibt. */
 const ADD_INPUT_ID = "shopping-add";
+
+/** Wo die Einkaufsliste ein- und ausgeschaltet wird: Einstellungen, Abschnitt „Funktionen“. */
+const FEATURES = { pathname: ROUTES.settings, hash: "#funktionen" };
 
 /** Ein Ankreuzfeld, sobald sein Eintrag im genannten Zustand dasteht, oder das Eingabefeld. */
 type FocusTarget = { id: string; done: boolean } | "add";
@@ -318,8 +322,37 @@ function ItemRow({ item, product, stock, now, onToggle, onEdit, onRemove, regist
  * („fehlt 2") legt der Server an, wenn ein Produkt unter seinen Mindestbestand fällt; ihre Menge
  * führt er nach. Abhaken, wieder öffnen, ändern und löschen geht wie bei allem anderen sofort
  * auf diesem Gerät und erreicht den Server mit dem nächsten Abgleich.
+ *
+ * Seit 0.8.0 lässt sich die Einkaufsliste für alle Geräte ausschalten (`useFeatures`). Dann ruht
+ * sie: Die Adresse zeigt statt der Liste den Weg zum Schalter, und nichts wird gelöscht.
  */
 export function ShoppingPage() {
+  const features = useFeatures();
+  return features.shopping ? <ShoppingList /> : <ShoppingOff />;
+}
+
+/** Die ausgeschaltete Einkaufsliste: was das heißt und wo sie wieder angeht. */
+function ShoppingOff() {
+  return (
+    <Page title="Einkaufsliste" narrow>
+      <EmptyState
+        icon={<ShoppingIcon size={26} />}
+        title="Die Einkaufsliste ist ausgeschaltet"
+        actions={
+          <ButtonLink to={FEATURES} icon={<SettingsIcon />}>
+            Zu den Einstellungen
+          </ButtonLink>
+        }
+      >
+        Sie ruht auf allen Geräten: Nichts wird gelöscht, und wer sie wieder einschaltet, sieht die aktuelle Liste. Der Schalter steht in den Einstellungen unter
+        „Funktionen“.
+      </EmptyState>
+    </Page>
+  );
+}
+
+/** Die Liste selbst, solange die Einkaufsliste eingeschaltet ist. */
+function ShoppingList() {
   const core = useCore();
   const toast = useToast();
   const items = useLive(core.data.shoppingItems);

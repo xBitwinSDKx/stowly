@@ -14,14 +14,19 @@ Vom Anwender geliefert (liegen nicht im Repository; die Briefings nennen den Abl
 - **Offline-Falle:** Das Ponyfill lädt seine `.wasm`-Datei standardmäßig von jsDelivr. Sie muss selbst gehostet und im Service Worker vorab gespeichert werden ([README](https://github.com/Sec-ant/barcode-detector#preparezxingmodule)).
 - **Nicht geeignet:** `html5-qrcode` (letzte Version April 2023), `@zxing/browser` (nur noch Wartung), `quagga2` (nur 1D-Codes).
 - **iPhone-Kamera:**
-  - Mehrlinsen-Kameras sind seit iOS 16.4 sichtbar; die Gerätenamen sind lokalisiert, deshalb nach `getCapabilities()` auswählen, nicht nach Namen.
-  - WebKit 262416 (offen): Die „Back Triple Camera" wechselt selbstständig die Linse. Eine feste Rückkamera wählen und die Wahl speichern.
+  - Mehrlinsen-Kameras sind seit iOS 16.4 sichtbar. Ihre Namen sind lokalisiert, verraten am iPhone aber die Hauptkamera: Nur sie hat keinen Zusatz wie Triple, Dual, Ultra oder Tele.
+  - **Befund (0.8.0):** Fordert eine Seite nur „irgendeine Rückkamera“ an, nimmt WebKit die erste in der Reihenfolge Triple, Dual Wide, Ultra Wide, Dual, Hauptkamera, Tele. Auf Pro-iPhones ist das die Triple-Kamera. Quelle: Plan 0.8, Teil 2, ohne eigenen Beleg.
+  - [WebKit 262416](https://bugs.webkit.org/show_bug.cgi?id=262416) (offen, gemeldet 2023 für iOS 17): Die „Back Triple Camera“ wechselt über `getUserMedia` selbstständig die Linse, vom Weitwinkel zum Ultraweitwinkel, und schneidet das Bild zu. Laut Meldung lässt es sich nicht verhindern; eine Lösung nennt der Eintrag nicht.
+  - Nach Fähigkeiten sehen Haupt- und Dual-Kamera gleich aus; bis 0.7 gewann deshalb am Pro-iPhone die zuerst genannte Dual-Kamera.
+  - Seit 0.8.0 wählt der Scanner die Hauptkamera am Namen: zuerst feste Namen („Back Camera“, „Rückkamera“ und weitere, `MAIN_CAMERA_NAMES` in `web/src/core/scanner/camera.ts`), sonst den eindeutig kürzesten Namen unter den Rückkameras. Er merkt sie sich und prüft beim Start den Namen der Spur. „Kamera wechseln“ gilt nur bis zum Verlassen des Scanners. `/scan?diagnose` zeigt die Namen und die Regel, nach der gewählt wurde.
+  - Android verrät mit Namen wie „camera2 0, facing back“ keine Hauptkamera; dort bleibt es wie bisher (unten): die gemerkte Kamera, wenn sie nicht nach vorn blickt, sonst die des Browsers, und nur wenn diese nicht taugt, eine nach Fähigkeiten.
+  - [WebKit 327237](https://bugs.webkit.org/show_bug.cgi?id=327237) (offen, gemeldet im Oktober 2026 für iOS 26 und 27): Eine Web-App vom Home-Bildschirm behält die Erlaubnis für Kamera und Mikrofon nur bis zum Schließen und fragt nach jedem Start neu. Ein dauerhaftes „Erlauben“ gibt es nur in Safari, je Website. Im Code von Stowly ist das nicht lösbar; [`betrieb.md`](betrieb.md), Abschnitt 7, nennt den Weg ganz ohne Frage und seinen Preis.
   - Pro-Modelle fokussieren mit der Hauptlinse erst ab 12–20 cm. Für kleine Codes 1920×1080 anfordern oder `zoom` setzen. Stowly startet auf iPhone und iPad mit 2× Zoom, wenn die feste Kamera ihn anbietet: So hält man das Gerät von selbst weit genug weg (Apple, WWDC21 „What's new in camera capture"). Am Gerät noch nicht geprüft.
   - `torch`, `zoom`, `focusDistance` nur nutzen, wenn `getCapabilities()` sie meldet. `getSettings()` lieferte bis Ende 2024 veraltete Werte für `torch` (WebKit 280970).
 - **Android-Kamera:** `facingMode: "environment"` kann die Weitwinkel-Linse liefern. Kamera mit Dauerfokus und Taschenlampe bevorzugen, Wahl speichern, Umschalt-Knopf anbieten.
 - **Ablauf:** mittleren Bildausschnitt etwa zehnmal pro Sekunde auswerten, denselben Wert zwei Sekunden lang ignorieren, die gesuchten Formate je Schritt einschränken. Ausnahme nach dem Dialog zum Einlagern: Ein Produkt-Barcode, der danach noch im Bild ist, öffnet ihn nicht von selbst wieder, zählt aber, sobald er 0,8 Sekunden lang nicht zu sehen war (kurz wegschwenken); bis dahin sagt die Ansicht genau das. Etiketten buchen ohne Rückfrage und behalten die zwei Sekunden. Steht das Kamerabild nach einem Dialog (das Video angehalten, keine neuen Bilder), startet der Scanner es wieder und öffnet die Kamera notfalls neu.
 
-Am Gerät zu prüfen: QR-Code von 12–15 mm und kleiner EAN auf einem iPhone Pro; Linsenwahl auf dem Android-Gerät; native Erkennung beim ersten Einsatz ohne Netz.
+Am Gerät zu prüfen: QR-Code von 12–15 mm und kleiner EAN auf einem iPhone Pro; Linsenwahl auf dem Android-Gerät; native Erkennung beim ersten Einsatz ohne Netz; die echten Kameranamen unter iOS 27 (`/scan?diagnose`, in Safari und in der Web-App, auch nach „Kamera wechseln“ und erneutem Öffnen).
 
 ## 2. Offline-PWA: Grenzen je Plattform
 
@@ -34,7 +39,7 @@ Am Gerät zu prüfen: QR-Code von 12–15 mm und kleiner EAN auf einem iPhone Pr
 - **Reines `http://192.168.x.x` verliert:** Kamera, Service Worker (Offline, Installation, Cache), Background Sync, `persist()`, Wake Lock, `BarcodeDetector`, die Local-Network-Erlaubnis und `crypto.randomUUID`. Übrig bleiben IndexedDB, Vibration und Ton.
 - **`navigator.onLine`:** meldet auf jeder Verbindung `true`. Nur `false` ist verlässlich.
 
-Am Gerät zu prüfen: `navigator.storage.persisted()` auf beiden Handys; Ton auf dem iPhone bei aktivem Stummschalter; erneute Kamera-Nachfragen in der iOS-Home-Bildschirm-App.
+Am Gerät zu prüfen: `navigator.storage.persisted()` auf beiden Handys; Ton auf dem iPhone bei aktivem Stummschalter. Die erneute Kamera-Nachfrage in der iOS-Home-Bildschirm-App ist geklärt: einmal je App-Start, WebKit 327237 (Abschnitt 1).
 
 ## 3. Direktdruck vom Handy zum Pi
 
@@ -101,6 +106,15 @@ Am Gerät zu prüfen: QR-Leserate und Haftung nach vier Wochen bei −18 °C.
 - **Dienst:** eigener Benutzer in `plugdev`, `video`, `systemd-journal`; udev-Regel für Hersteller `04f9`; `Restart=always`. Nicht auf sudo ohne Passwort bauen.
 - **Uhr:** Trixie hat `fake-hwclock` entfernt, und mit Overlay-Root bleibt nichts erhalten: Jeder Start beginnt zur selben Zeit. Monotone Zeit und `boot_id` verwenden, jedes Datum vom Handy übernehmen, kein JWT und kein TOTP.
 - **Zero 2 W:** vermeidet die ARMv6- und Startzeit-Probleme.
+- **Wechsel zur Laufzeit (seit 0.8.0):** Der Pi wechselt ohne Neustart zwischen Heim-WLAN und eigenem WLAN (`pi/network.sh`).
+  - Ins eigene WLAN gibt NetworkManager `wlan0` frei: eine Laufzeit-Konfiguration unter `/run/NetworkManager/conf.d` (`unmanaged-devices`) und dazu `nmcli device set wlan0 managed no`. Dann setzt der Helfer die Adresse und startet hostapd und dnsmasq als eigene Units. Zurück geht es in umgekehrter Reihenfolge, danach übernimmt NetworkManager wieder.
+  - Eigene Units statt der Dienste von Debian: Debian maskiert `hostapd.service` und liest `/etc/default/hostapd`, und dnsmasq ist dort ein DNS-Dienst mit `/etc/dnsmasq.d`. Die eigenen Units starten nie von selbst.
+  - Dauerhaft gespeichert ist nur der Modus; alles andere entsteht beim Start unter `/run`.
+  - Quellen: Plan 0.8, Teil 4, und der Code. Ob NetworkManager 1.52 die Konfiguration unter `/run` so liest und `wlan0` sauber hergibt und zurücknimmt, zeigt erst das Gerät ([`../pi/README.md`](../pi/README.md), Prüfliste R).
+- **Reichweite (seit 0.8.0):** Der Helfer setzt nach jedem Start von hostapd `iw dev wlan0 set txpower` auf `auto`, `fixed 1200` oder `fixed 600`, also 12 oder 6 dBm.
+  - Mehr als die Vorgabe gibt es nie: Bei brcmfmac schaltet ein fester hoher Wert womöglich die gesetzlichen Grenzen ab.
+  - Manche Firmware von brcmfmac übergeht `txpower` womöglich ganz. Den wirksamen Wert zeigt `network.sh status` (aus `iw dev wlan0 info`).
+  - Quellen: Plan 0.8, Teil 4; eine Quelle zum Verhalten der Firmware gibt es nicht. Ungeprüft; Messung je Stufe am selben Ort in der Prüfliste R ([`../pi/README.md`](../pi/README.md)). Wirkt die Einstellung nicht, fällt sie vor dem Release heraus.
 
 Was `/health` ehrlich melden kann:
 

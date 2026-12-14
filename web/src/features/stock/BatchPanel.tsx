@@ -57,7 +57,8 @@ function minStockText(group: ProductGroup): string | null {
  * Die aufgeklappte Chargen-Ansicht unter einer Zeile der Bestandsliste:
  * eine Zeile je Kombination aus MHD und Zone, mit Menge und Packungs-IDs.
  * Die Charge, die als Nächstes dran ist, trägt eine Marke; „Auf die Einkaufsliste" setzt das Produkt
- * auf die Liste oder sagt, dass es dort schon steht.
+ * auf die Liste oder sagt, dass es dort schon steht (seit 0.8.0 nur mit eingeschalteter Einkaufsliste).
+ * „Entnehmen" nimmt eine einzelne Packung sofort; bei mehreren fragt das Blatt „Welche?".
  */
 export function BatchPanel({ id, group, multiZone, wide, dialogs, onCollapse }: BatchPanelProps) {
   // Ohne Drucker fordert Stowly keine Etiketten an: Dann gibt es auch keinen Nachdruck.
@@ -92,10 +93,10 @@ export function BatchPanel({ id, group, multiZone, wide, dialogs, onCollapse }: 
           onClick={() =>
             dialogs.open({
               kind: "remove",
+              verb: "take",
               package_ids: batch.ids,
               // Welche Packung es ist, steht auf ihrem Etikett: bei mehreren bewusst auswählen lassen.
-              selection: batch.count === 1 ? "all" : "none",
-              reason: batch.state === "expired" ? "discarded" : "consumed",
+              selection: "none",
             })
           }
         >

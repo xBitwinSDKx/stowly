@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 
 import { cookPath, ROUTES } from "@/contract";
+import { useFeatures } from "@/app/features";
 import { Page, PageLoading } from "@/app/Page";
 import { useStockDialogs, type StockDialogs } from "@/features/stock/dialogs";
 import { warningGroups, type WarningGroup } from "@/features/stock/model";
@@ -50,10 +51,10 @@ function GroupList({ groups, multiZone, dialogs }: GroupListProps) {
               onClick={() =>
                 dialogs.open({
                   kind: "remove",
+                  verb: "take",
                   package_ids: group.ids,
+                  // Ein Eintrag ist ein Produkt mit einem MHD: Meist gehen alle seine Packungen.
                   selection: "all",
-                  // Abgelaufenes wird meist weggeworfen, der Rest aufgebraucht.
-                  reason: group.state === "expired" ? "discarded" : "consumed",
                 })
               }
             >
@@ -83,11 +84,16 @@ export function cookProducts(groups: readonly WarningGroup[]): string[] {
  * MHD-Warnungen: alle abgelaufenen und bald ablaufenden Packungen, nach Dringlichkeit,
  * zusammengefasst je Produkt und MHD. Die Liste ergibt sich allein aus dem Bestand;
  * es gibt kein Abhaken. Die Pille der Kopfzeile zählt dieselben Packungen. „Was koche ich
- * daraus?" führt mit den dringendsten Produkten zu „Was koche ich?".
+ * daraus?" führt mit den dringendsten Produkten zu „Was koche ich?", seit 0.8.0 nur, solange
+ * „Was koche ich?" eingeschaltet ist.
+ *
+ * „Entnehmen“ fragt seit 0.8.0 nicht mehr nach dem Grund: Abgelaufenes zählt als entsorgt, der Rest
+ * als verbraucht (`removePackages`). Eine einzelne Packung ist mit dem Tipp weg.
  */
 export function WarningsPage() {
   const stock = useStock();
   const dialogs = useStockDialogs(stock);
+  const features = useFeatures();
   const groups = useMemo(() => warningGroups(stock.entries, stock.zones), [stock.entries, stock.zones]);
   const expired = groups.filter((group) => group.state === "expired");
   const soon = groups.filter((group) => group.state === "soon");
@@ -112,7 +118,7 @@ export function WarningsPage() {
 
   const cookIds = cookProducts(groups);
   const cook =
-    cookIds.length > 0 ? (
+    features.cook && cookIds.length > 0 ? (
       <ButtonLink to={cookPath(cookIds)} icon={<ChefHatIcon />}>
         Was koche ich daraus?
       </ButtonLink>

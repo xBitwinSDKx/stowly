@@ -22,9 +22,22 @@ function at(code: DetectedCode, x: number, y: number): DetectedCode {
   return { ...code, center: { x, y } };
 }
 
-/** Eine Umgebung mit nachgebildeter Kamera, Erkennung und Uhr. */
-function setup(config: { cameraId?: string | null; devices?: Record<string, CameraCapabilities>; engine?: DetectorKind; appleMobile?: boolean } = {}) {
+/**
+ * Eine Umgebung mit nachgebildeter Kamera, Erkennung und Uhr. Die Kameras heißen wie ihre Kennung,
+ * außer `labels` sagt anderes; ihre Blickrichtung folgt `facingMode`, außer `facing` sagt anderes.
+ */
+function setup(
+  config: {
+    cameraId?: string | null;
+    devices?: Record<string, CameraCapabilities>;
+    labels?: Record<string, string>;
+    facing?: Record<string, CameraInfo["facing"]>;
+    engine?: DetectorKind;
+    appleMobile?: boolean;
+  } = {},
+) {
   const devices = config.devices ?? { cam: {} };
+  const labelOf = (id: string) => config.labels?.[id] ?? id;
   const running = new Set<object>();
   const opened: (string | null)[] = [];
   const chosen: string[] = [];
@@ -36,6 +49,8 @@ function setup(config: { cameraId?: string | null; devices?: Record<string, Came
     openGate: null as Promise<void> | null,
     missing: [] as string[],
     now: 0,
+    /** So oft wurde die Liste der Kameras gelesen. */
+    lists: 0,
     detections: 0,
     fallbacks: 0,
     /** Das System hat das Video angehalten (iOS, wenn sich die Tastatur öffnet); `play()` hebt es auf. */
@@ -111,6 +126,7 @@ function setup(config: { cameraId?: string | null; devices?: Record<string, Came
         const handle = {};
         running.add(handle);
         const track = {
+          label: labelOf(id),
           stop: () => running.delete(handle),
           addEventListener: () => undefined,
           applyConstraints: async (constraints: MediaTrackConstraints) => {
@@ -122,7 +138,12 @@ function setup(config: { cameraId?: string | null; devices?: Record<string, Came
         return { stream, track, deviceId: id, capabilities: devices[id] ?? {} } satisfies OpenCamera;
       },
       async listCameras(): Promise<CameraInfo[]> {
-        return Object.entries(devices).map(([deviceId, capabilities]) => ({ deviceId, label: deviceId, facing: capabilities.facingMode?.includes("user") ? "front" : "back" }));
+        state.lists += 1;
+        return Object.entries(devices).map(([deviceId, capabilities]) => ({
+          deviceId,
+          label: labelOf(deviceId),
+          facing: config.facing?.[deviceId] ?? (capabilities.facingMode?.includes("user") ? "front" : "back"),
+        }));
       },
       createDetector: async () => detector(config.engine ?? "worker"),
       createZxingFallback: async () => {
@@ -320,20 +341,187 @@ describe("Kamera", () => {
     expect(env.chosen).toEqual(["cam"]);
   });
 
-  it("schaltet auf Wunsch zur nächsten Kamera um und merkt die Wahl", async () => {
-    const env = setup({ cameraId: "a", devices: { a: { facingMode: ["environment"] }, front: { facingMode: ["user"] }, b: { facingMode: ["environment"] } } });
+  it("schaltet auf Wunsch zur nächsten Kamera um, bis der Scanner verlassen wird, und merkt die Wahl nicht", async () => {
+    const devices = { a: { facingMode: ["environment"] }, front: { facingMode: ["user"] }, b: { facingMode: ["environment"] } };
+    const env = setup({ cameraId: "a", devices });
     await env.scanner.start();
     await run(env, 100);
     expect(env.scanner.state.get().cameras.map((camera) => camera.deviceId)).toEqual(["a", "front", "b"]);
 
     await env.scanner.switchCamera();
     expect(env.scanner.state.get().cameraId).toBe("b");
+    expect(env.scanner.diagnostics().camera_choice).toBe("switched");
     await run(env, 100);
     await env.scanner.switchCamera();
     // Erst die Rückkameras, dann die vordere.
     expect(env.scanner.state.get().cameraId).toBe("front");
-    expect(env.chosen).toEqual(["b", "front"]);
     expect(env.running.size).toBe(1);
+
+    // Auch nach dem Hintergrund bleibt es bei der gewechselten Kamera, solange der Scanner offen ist.
+    setVisibility("hidden");
+    setVisibility("visible");
+    await run(env, 100);
+    expect(env.scanner.state.get().cameraId).toBe("front");
+    // Seit 0.8.0 merkt sich das Gerät den Wechsel nicht mehr.
+    expect(env.chosen).toEqual([]);
+    env.scanner.dispose();
+
+    // Wer den Scanner wieder öffnet, beginnt mit der gemerkten Kamera.
+    const again = setup({ cameraId: "a", devices });
+    await again.scanner.start();
+    expect(again.opened).toEqual(["a"]);
+    expect(again.scanner.state.get().cameraId).toBe("a");
+  });
+});
+
+/** Ein iPhone Pro: die Kameras in der Reihenfolge, in der WebKit sie nennt, dazu die Frontkamera. */
+const WEBKIT_ORDER: Record<string, CameraCapabilities> = {
+  triple: { facingMode: ["environment"], zoom: { min: 0.5, max: 15 }, focusDistance: { min: 0.02 }, torch: true },
+  dualwide: { facingMode: ["environment"], zoom: { min: 0.5, max: 5 }, focusDistance: { min: 0.02 }, torch: true },
+  ultra: { facingMode: ["environment"], zoom: { min: 1, max: 5 }, focusDistance: { min: 0.02 }, torch: true },
+  dual: { facingMode: ["environment"], zoom: { min: 1, max: 15 }, focusDistance: { min: 0.15 }, torch: true },
+  main: { facingMode: ["environment"], zoom: { min: 1, max: 10 }, focusDistance: { min: 0.15 }, torch: true },
+  tele: { facingMode: ["environment"], zoom: { min: 1, max: 10 }, focusDistance: { min: 0.8 }, torch: true },
+  front: { facingMode: ["user"], zoom: { min: 1, max: 4 } },
+};
+const WEBKIT_LABELS = {
+  triple: "Back Triple Camera",
+  dualwide: "Back Dual Wide Camera",
+  ultra: "Back Ultra Wide Camera",
+  dual: "Back Dual Camera",
+  main: "Back Camera",
+  tele: "Back Telephoto Camera",
+  front: "Front Camera",
+};
+/** Dieselben Kameras in einer Sprache, deren Namen die feste Liste nicht kennt: Dann zählt der kürzeste. */
+const OTHER_LANGUAGE = {
+  triple: "Cámara trasera triple",
+  dualwide: "Cámara trasera dual gran angular",
+  ultra: "Cámara trasera ultra gran angular",
+  dual: "Cámara trasera dual",
+  main: "Cámara trasera",
+  tele: "Cámara trasera teleobjetivo",
+  front: "Cámara frontal",
+};
+
+describe("Hauptkamera (seit 0.8.0)", () => {
+  it("öffnet am iPhone mit Kameras in der Reihenfolge von WebKit die Hauptkamera, merkt sie und beginnt mit 2× Zoom", async () => {
+    const env = setup({ appleMobile: true, devices: WEBKIT_ORDER, labels: WEBKIT_LABELS });
+    await env.scanner.start();
+    // Der Browser gibt die Triple-Kamera; erkannt wird die Hauptkamera an ihrem Namen, ohne die anderen zu öffnen.
+    expect(env.opened).toEqual([null, "main"]);
+    expect(env.chosen).toEqual(["main"]);
+    expect(env.running.size).toBe(1);
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", cameraId: "main", zoom: { min: 1, max: 10, value: 2 } });
+    expect(env.state.constraints).toEqual([{ advanced: [{ zoom: 2 }] }]);
+    expect(env.scanner.diagnostics()).toMatchObject({ camera: "Back Camera", camera_choice: "main_name" });
+  });
+
+  it("erkennt die Hauptkamera in einer anderen Sprache am kürzesten Namen", async () => {
+    const env = setup({ devices: WEBKIT_ORDER, labels: OTHER_LANGUAGE });
+    await env.scanner.start();
+    expect(env.opened).toEqual([null, "main"]);
+    expect(env.chosen).toEqual(["main"]);
+    expect(env.scanner.diagnostics().camera_choice).toBe("shortest_name");
+  });
+
+  it("nimmt bei einem iPhone mit Dual-Kamera die Hauptkamera, nicht die zuerst genannte Dual-Kamera", async () => {
+    const devices = { dualwide: WEBKIT_ORDER.dualwide ?? {}, ultra: WEBKIT_ORDER.ultra ?? {}, main: WEBKIT_ORDER.main ?? {}, front: WEBKIT_ORDER.front ?? {} };
+    for (const labels of [WEBKIT_LABELS, OTHER_LANGUAGE]) {
+      const env = setup({ devices, labels });
+      await env.scanner.start();
+      expect(env.scanner.state.get().cameraId).toBe("main");
+      expect(env.chosen).toEqual(["main"]);
+      env.scanner.dispose();
+    }
+  });
+
+  it("erkennt die Hauptkamera auch, wenn der Browser keine Blickrichtung nennt", async () => {
+    const facing = Object.fromEntries(Object.keys(WEBKIT_ORDER).map((id) => [id, "unknown" as const]));
+    for (const labels of [WEBKIT_LABELS, OTHER_LANGUAGE]) {
+      const env = setup({ devices: WEBKIT_ORDER, labels, facing });
+      await env.scanner.start();
+      // Die Frontkamera („Front Camera“, „Cámara frontal“) zählt am Namen nicht mit, obwohl sie so kurz ist.
+      expect(env.scanner.state.get().cameraId).toBe("main");
+      expect(env.chosen).toEqual(["main"]);
+      env.scanner.dispose();
+    }
+  });
+
+  it("ersetzt beim ersten Start eine früher gemerkte Ultraweitwinkel-, Dual- oder Frontkamera", async () => {
+    for (const remembered of ["ultra", "dual", "dualwide", "front"]) {
+      const env = setup({ cameraId: remembered, devices: WEBKIT_ORDER, labels: WEBKIT_LABELS });
+      await env.scanner.start();
+      expect(env.opened).toEqual([remembered, "main"]);
+      expect(env.chosen).toEqual(["main"]);
+      expect(env.running.size).toBe(1);
+      expect(env.scanner.state.get().cameraId).toBe("main");
+      env.scanner.dispose();
+    }
+  });
+
+  it("nimmt die Wahl des Browsers, wenn sich die Hauptkamera nicht öffnen lässt", async () => {
+    const env = setup({ devices: WEBKIT_ORDER, labels: WEBKIT_LABELS });
+    env.state.missing = ["main"];
+    await env.scanner.start();
+    expect(env.opened).toEqual([null, "main", null]);
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", cameraId: "triple" });
+    expect(env.scanner.diagnostics().camera_choice).toBe("main_failed");
+    expect(env.running.size).toBe(1);
+  });
+
+  it("öffnet eine gemerkte Hauptkamera direkt und liest dafür nicht einmal die Liste", async () => {
+    const env = setup({ cameraId: "main", devices: WEBKIT_ORDER, labels: { ...WEBKIT_LABELS, main: "Rückseitige Kamera" } });
+    const lists = () => env.state.lists;
+    await env.scanner.start();
+    expect(env.opened).toEqual(["main"]);
+    expect(env.chosen).toEqual([]);
+    expect(env.scanner.diagnostics().camera_choice).toBe("main_name");
+    // Gelesen wird die Liste nur einmal, nach dem Start, für „Kamera wechseln“.
+    await run(env, 100);
+    expect(lists()).toBe(1);
+  });
+});
+
+describe("Kamera ohne brauchbare Namen (Android)", () => {
+  const ANDROID: Record<string, CameraCapabilities> = {
+    wide: { facingMode: ["environment"], focusMode: ["manual"], zoom: { min: 1, max: 8 } },
+    main: { facingMode: ["environment"], focusMode: ["manual", "single-shot", "continuous"], torch: true, zoom: { min: 1, max: 8 } },
+    front: { facingMode: ["user"], focusMode: ["continuous"] },
+  };
+  const LABELS = { wide: "camera2 2, facing back", main: "camera2 0, facing back", front: "camera2 1, facing front" };
+
+  it("wählt nach Fähigkeiten, wenn die Kamera des Browsers nicht taugt, und merkt die Wahl", async () => {
+    const env = setup({ devices: ANDROID, labels: LABELS });
+    await env.scanner.start();
+    expect(env.scanner.state.get().cameraId).toBe("main");
+    expect(env.chosen).toEqual(["main"]);
+    expect(env.opened).not.toContain("front");
+    expect(env.scanner.diagnostics().camera_choice).toBe("capabilities");
+  });
+
+  it("bleibt bei der gemerkten Rückkamera, ohne zu suchen", async () => {
+    const env = setup({ cameraId: "main", devices: ANDROID, labels: LABELS });
+    await env.scanner.start();
+    expect(env.opened).toEqual(["main"]);
+    expect(env.chosen).toEqual([]);
+    expect(env.scanner.diagnostics().camera_choice).toBe("remembered");
+  });
+
+  it("ersetzt eine gemerkte Frontkamera (bis 0.7 merkte „Kamera wechseln“ auch sie)", async () => {
+    const env = setup({ cameraId: "front", devices: ANDROID, labels: LABELS });
+    await env.scanner.start();
+    expect(env.opened[0]).toBe("front");
+    expect(env.scanner.state.get().cameraId).toBe("main");
+    expect(env.chosen).toEqual(["main"]);
+    expect(env.running.size).toBe(1);
+  });
+
+  it("lässt einen Laptop mit nur einer Kamera bei ihr, auch wenn sie nach vorn blickt", async () => {
+    const env = setup({ cameraId: "cam", devices: { cam: { facingMode: ["user"] } }, labels: { cam: "Integrierte Kamera" } });
+    await env.scanner.start();
+    expect(env.opened).toEqual(["cam"]);
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", cameraId: "cam" });
   });
 });
 

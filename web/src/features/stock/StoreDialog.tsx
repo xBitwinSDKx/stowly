@@ -13,6 +13,7 @@ import {
   type ProductRef,
   type StoreResult,
 } from "@/contract";
+import { useFeatures } from "@/app/features";
 import { LabelStatus } from "@/features/printers/LabelStatus";
 import { useHasPrinter } from "@/features/printers/usePrinting";
 import { BestBeforeField, errorText, FieldGroup, focusFirstInvalid, Notice, PackageIds, packagesText, readBestBefore, Select, Stepper } from "@/ui";
@@ -47,12 +48,16 @@ const collator = new Intl.Collator("de", { numeric: true, sensitivity: "base" })
  * Von Hand einlagern, ohne Scanner: Produkt wählen oder neu anlegen, Menge, MHD, Zone.
  * Danach zeigt der Dialog die vergebenen Packungs-IDs, damit sie sich notfalls von Hand
  * auf die Packung schreiben lassen, und sagt, was mit den Etiketten ist.
+ *
+ * Den Mindestbestand eines neuen Produkts fragt er seit 0.8.0 nur, solange die Einkaufsliste
+ * eingeschaltet ist; sonst bekommt es keinen.
  */
 export function StoreDialog({ stock, productId, zoneId, onClose }: StoreDialogProps) {
   const core = useCore();
   const toast = useToast();
   const formId = useId();
   const prefs = useLive(core.prefs.value);
+  const features = useFeatures();
   // Etiketten gibt es nur mit einem Drucker; der Schalter folgt der Einstellung dieses Geräts.
   const hasPrinter = useHasPrinter();
   const labels = prefs?.print_labels ?? true;
@@ -102,7 +107,8 @@ export function StoreDialog({ stock, productId, zoneId, onClose }: StoreDialogPr
   const barcodeError =
     mode === "new" && barcode.trim() !== "" && code === null ? "Kein gültiger Barcode. Erwartet werden 8, 12 oder 13 Ziffern mit stimmender Prüfziffer." : null;
   const productError = mode === "existing" && !selected ? "Bitte ein Produkt auswählen." : null;
-  const parsedMin = readMinStock(minStock);
+  // Ohne Einkaufsliste fehlt das Feld: Dann zählt auch nicht, was vorher darin stand.
+  const parsedMin = features.shopping ? readMinStock(minStock) : { value: null, error: null };
   const minStockError = mode === "new" ? parsedMin.error : null;
 
   function chooseExisting(product: Product) {
@@ -354,18 +360,20 @@ export function StoreDialog({ stock, productId, zoneId, onClose }: StoreDialogPr
               hint="Mit Barcode erkennt der Scanner das Produkt beim nächsten Mal."
               error={tried || code !== null ? barcodeError : null}
             />
-            <TextField
-              label="Mindestbestand (freiwillig)"
-              value={minStock}
-              onChange={(event) => setMinStock(event.target.value)}
-              inputMode="numeric"
-              autoComplete="off"
-              maxLength={3}
-              placeholder="keiner"
-              trailing={<span className={styles.unit}>Packungen</span>}
-              hint={MIN_STOCK_HINT}
-              error={tried ? minStockError : null}
-            />
+            {features.shopping ? (
+              <TextField
+                label="Mindestbestand (freiwillig)"
+                value={minStock}
+                onChange={(event) => setMinStock(event.target.value)}
+                inputMode="numeric"
+                autoComplete="off"
+                maxLength={3}
+                placeholder="keiner"
+                trailing={<span className={styles.unit}>Packungen</span>}
+                hint={MIN_STOCK_HINT}
+                error={tried ? minStockError : null}
+              />
+            ) : null}
             {barcodeOwner ? (
               <Notice
                 tone="warn"

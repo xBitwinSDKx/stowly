@@ -66,7 +66,7 @@ import type {
 } from "@/contract/api.gen";
 import { isUuid, newUuid } from "@/contract/ids";
 
-import { fakePaper, framePng, imageSize } from "./fake-labels";
+import { fakePaper, framePng, imageSize, isRotated } from "./fake-labels";
 import type { FakeRequestData, FakeResponseData } from "./fake-server";
 
 /** Seit 0.8.0 ist die Nachbildung ein Druckdienst 0.8.0: Format 1 bis 3, Zertifikat, WLAN. */
@@ -166,6 +166,8 @@ export interface FakePrintOptions {
 interface JobPaper {
   id: string;
   length: number | null;
+  /** Seit 0.8.0 (Format 3): Die Leserichtung liegt gegen die Lage, die das Papier vorgibt. */
+  turned?: boolean;
 }
 
 interface StoredJob {
@@ -239,13 +241,18 @@ function templatePaper(template: Record<string, unknown>, schemas: readonly numb
     return { id: "62", length: length ?? 29 };
   }
   // Ab Format 2 (Format 3 dreht nur, seit 0.8.0) nennt die Vorlage ein Papier des Katalogs.
-  return id !== null && fakePaper(id) ? { id, length } : null;
+  const paper = id === null ? undefined : fakePaper(id);
+  if (id === null || !paper) {
+    return null;
+  }
+  // Format 3 dreht frei: gedreht ist, was gegen die Lage des Papiers liegt (docs/etiketten.md, 3.4).
+  return schema === 3 ? { id, length, turned: (template.rotate === 90) !== isRotated(paper, length) } : { id, length };
 }
 
 /** Ein Bild in der Größe des Papiers: `reading` wie man es liest (Vorschau), sonst quer × längs (Bild-Treiber). */
 function png(paper: JobPaper | null, reading: boolean): FakeResponseData {
   const known = fakePaper(paper?.id ?? "62");
-  const size = known ? imageSize(known, paper?.length ?? 29, reading) : { width: 696, height: 342 };
+  const size = known ? imageSize(known, paper?.length ?? 29, reading, paper?.turned === true) : { width: 696, height: 342 };
   return { status: 200, headers: { "content-type": "image/png", "cache-control": "no-store" }, body: framePng(size.width, size.height) };
 }
 

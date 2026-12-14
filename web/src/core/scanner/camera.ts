@@ -2,13 +2,17 @@
  * Die Kamera für den Scanner (docs/recherche.md, Abschnitt 1).
  *
  * - Rückkamera, 1920 × 1080 angefordert: Kleine Codes brauchen die Auflösung.
- * - Gewählt wird nach Fähigkeiten (`getCapabilities()`), nie nach Namen: Die Namen der
- *   Kameras sind je Sprache verschieden.
+ * - Gesucht wird die Hauptkamera (seit 0.8.0 zuerst am Namen, `findMainCamera`): Am iPhone heißt
+ *   sie je nach Sprache „Back Camera", „Rückkamera" und so fort (`MAIN_CAMERA_NAMES`); sonst ist
+ *   es der eindeutig kürzeste Name unter den Rückkameras, denn die übrigen Linsen tragen einen
+ *   Zusatz („Triple", „Dual Wide", „Ultraweitwinkel", „Tele"). Nach Fähigkeiten sehen Haupt- und
+ *   Dual-Kamera gleich aus; bis 0.7 gewann am Pro-iPhone die zuerst genannte Dual-Kamera.
  * - iPhone: Die Mehrfachkamera („Triple", „Dual Wide") wechselt selbstständig die Linse
- *   (WebKit 262416). Gesucht wird deshalb eine feste Rückkamera; die Wahl merkt sich die App
- *   (`prefs.scan_camera_id`), damit die Suche nur einmal nötig ist.
- * - Android: `facingMode: "environment"` kann eine Weitwinkel-Linse ohne Autofokus liefern.
- *   Bevorzugt wird eine Kamera mit Dauerfokus.
+ *   (WebKit 262416). Gemieden wird sie, weil sie nicht die Hauptkamera ist; die Wahl merkt sich
+ *   die App (`prefs.scan_camera_id`) und prüft beim Start nur noch den Namen.
+ * - Android: Die Namen („camera2 0, facing back") verraten keine Hauptkamera. Dort wird weiter nach
+ *   Fähigkeiten (`getCapabilities()`) gewählt, denn `facingMode: "environment"` kann eine
+ *   Weitwinkel-Linse ohne Autofokus liefern: bevorzugt eine Kamera mit Dauerfokus.
  * - Taschenlampe und Zoom gibt es nur, wenn die Kamera sie meldet.
  */
 
@@ -177,6 +181,73 @@ export async function listCameras(): Promise<CameraInfo[]> {
 }
 
 // ------------------------------------------------------------------------------------------
+// Auswahl nach Namen (seit 0.8.0)
+// ------------------------------------------------------------------------------------------
+
+/**
+ * So heißt die Hauptkamera eines iPhones oder iPads (Weitwinkel, 1×), je nach Sprache des Geräts.
+ * Verglichen wird ohne Rücksicht auf Groß- und Kleinschreibung und Leerzeichen am Rand.
+ */
+export const MAIN_CAMERA_NAMES: readonly string[] = ["Back Camera", "Rückkamera", "Kamera auf der Rückseite", "Rückseitige Kamera"];
+
+/** Namen, die eine Kamera ohne bekannte Blickrichtung als vordere verraten. */
+const FRONT_NAME = /front|vorder|user|selfie|facetime|truedepth/i;
+
+function nameKey(label: string): string {
+  return label.trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+const MAIN_NAME_KEYS = new Set(MAIN_CAMERA_NAMES.map(nameKey));
+
+/** Trägt die Kamera einen der Namen der Hauptkamera (`MAIN_CAMERA_NAMES`)? */
+export function isMainCameraName(label: string | null | undefined): boolean {
+  return typeof label === "string" && MAIN_NAME_KEYS.has(nameKey(label));
+}
+
+/**
+ * Die Rückkameras einer Liste, die bekannten zuerst: Blickrichtung „back", dann die ohne bekannte
+ * Blickrichtung, deren Name nicht nach vorderer Kamera klingt. Die Reihenfolge bleibt sonst, wie
+ * der Browser sie liefert.
+ */
+export function backCameras(cameras: readonly CameraInfo[]): CameraInfo[] {
+  return [
+    ...cameras.filter((camera) => camera.facing === "back"),
+    ...cameras.filter((camera) => camera.facing === "unknown" && !FRONT_NAME.test(camera.label)),
+  ];
+}
+
+/** Woran die Hauptkamera erkannt wurde: an einem festen Namen oder am eindeutig kürzesten. */
+export type MainCameraRule = "name" | "shortest";
+
+export interface MainCamera {
+  camera: CameraInfo;
+  rule: MainCameraRule;
+}
+
+/**
+ * Die Hauptkamera unter den Rückkameras, erkannt am Namen; null, wenn die Namen sie nicht verraten.
+ *
+ * 1. Ein Name aus `MAIN_CAMERA_NAMES`.
+ * 2. Sonst der eindeutig kürzeste Name: Am iPhone tragen alle anderen Linsen einen Zusatz
+ *    („Back Triple Camera", „Rückseitige Ultraweitwinkel-Kamera"). Gibt es nur eine Rückkamera,
+ *    ist sie es. Fehlt ein Name (vor der Erlaubnis) oder sind die kürzesten gleich lang (Android:
+ *    „camera2 0, facing back", „camera2 2, facing back"), verraten die Namen nichts.
+ */
+export function findMainCamera(cameras: readonly CameraInfo[]): MainCamera | null {
+  const candidates = backCameras(cameras);
+  const named = candidates.find((camera) => isMainCameraName(camera.label));
+  if (named) {
+    return { camera: named, rule: "name" };
+  }
+  if (candidates.length === 0 || candidates.some((camera) => camera.label.trim() === "")) {
+    return null;
+  }
+  const shortest = Math.min(...candidates.map((camera) => camera.label.trim().length));
+  const [only, ...others] = candidates.filter((camera) => camera.label.trim().length === shortest);
+  return only && others.length === 0 ? { camera: only, rule: "shortest" } : null;
+}
+
+// ------------------------------------------------------------------------------------------
 // Auswahl nach Fähigkeiten
 // ------------------------------------------------------------------------------------------
 
@@ -253,10 +324,19 @@ export function shouldLookForBetterCamera(capabilities: CameraCapabilities): boo
 /** Höchstens so viele weitere Kameras werden zum Vergleich geöffnet. */
 const MAX_PROBES = 4;
 
+/** Ist `label` kürzer als `than`? Ein leerer Name verrät nichts. */
+function shorterName(label: string, than: string): boolean {
+  const left = label.trim();
+  const right = than.trim();
+  return left !== "" && right !== "" && left.length < right.length;
+}
+
 /**
  * Sucht unter den übrigen Rückkameras eine, die besser zum Scannen taugt als die geöffnete,
  * und liefert die beste geöffnet zurück. Dafür muss jede Kandidatin kurz geöffnet werden:
- * Nur eine laufende Kamera verrät ihre Fähigkeiten.
+ * Nur eine laufende Kamera verrät ihre Fähigkeiten. Geöffnet werden die Kameras mit bekannter
+ * Blickrichtung zuerst; bei gleicher Bewertung gewinnt der kürzere Name (seit 0.8.0), wie bei
+ * der Hauptkamera am iPhone.
  *
  * @param current      die bereits geöffnete Kamera; sie wird dabei geschlossen
  * @param stillWanted  false bricht ab (die Ansicht wurde inzwischen verlassen)
@@ -268,7 +348,7 @@ export async function findBestBackCamera(
   list: () => Promise<CameraInfo[]> = listCameras,
 ): Promise<OpenCamera> {
   const cameras = await list();
-  const candidates = cameras.filter((camera) => camera.deviceId !== current.deviceId && camera.facing !== "front").slice(0, MAX_PROBES);
+  const candidates = backCameras(cameras.filter((camera) => camera.deviceId !== current.deviceId)).slice(0, MAX_PROBES);
   if (candidates.length === 0 || !stillWanted()) {
     return current;
   }
@@ -276,6 +356,7 @@ export async function findBestBackCamera(
   stopStream(current.stream);
   let bestId = current.deviceId;
   let bestScore = scoreCamera(current.capabilities);
+  let bestLabel = cameras.find((camera) => camera.deviceId === current.deviceId)?.label || (current.track.label ?? "");
   for (const candidate of candidates) {
     if (!stillWanted()) {
       break;
@@ -284,9 +365,10 @@ export async function findBestBackCamera(
       const probe = await open(candidate.deviceId);
       const score = scoreCamera(probe.capabilities);
       stopStream(probe.stream);
-      if (score > bestScore) {
+      if (score > bestScore || (score === bestScore && shorterName(candidate.label, bestLabel))) {
         bestScore = score;
         bestId = candidate.deviceId;
+        bestLabel = candidate.label;
       }
     } catch {
       // Diese Kamera lässt sich nicht öffnen: keine Kandidatin.

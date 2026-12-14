@@ -1,6 +1,7 @@
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
 
 import { isOpenItem, normalizePackageId, ROUTES, useCore, useLive, type Product } from "@/contract";
+import { useFeatures } from "@/app/features";
 import { PageBody, PageLoading, usePageTitle } from "@/app/Page";
 import { useSearch } from "@/app/search";
 import { EmptyState, FilterCard, Notice, packagesText, plural, ROOMY_QUERY, StatCard, useMediaQuery, useProgressiveCount, useUiFlag, WIDE_QUERY } from "@/ui";
@@ -49,13 +50,15 @@ const NO_ROWS: ReadonlyMap<string, boolean> = new Map();
  * aufklappbarer Chargen-Ansicht (am Handy als Karten).
  *
  * Seit Stufe 2: Produkte unter dem Mindestbestand tragen „fehlt n", auch ohne Packung im
- * Bestand (dann mit Menge 0), und lassen sich herausfiltern. Eine Kennzahl führt zur Einkaufsliste.
+ * Bestand (dann mit Menge 0), und lassen sich herausfiltern. Eine Kennzahl führt zur Einkaufsliste;
+ * seit 0.8.0 nur, solange sie eingeschaltet ist (`useFeatures`).
  */
 export function StockPage() {
   usePageTitle("Bestand");
   const core = useCore();
   const stock = useStock();
   const dialogs = useStockDialogs(stock);
+  const features = useFeatures();
   const app = useLive(core.app.state);
   const removed = useLive(core.data.removedPackages);
   const shopping = useLive(core.data.shoppingItems);
@@ -165,7 +168,8 @@ export function StockPage() {
   const openItems = shopping?.filter(isOpenItem).length ?? 0;
   // Leer heißt: keine Packung und auch kein Produkt, das unter seinem Mindestbestand fehlt.
   const empty = entries.length === 0 && allGroups.length === 0;
-  const shoppingCard = (
+  // Ruht die Einkaufsliste, fehlt ihre Kachel; den Platz nimmt die Zahl der Produkte ein.
+  const shoppingCard = features.shopping ? (
     <StatCard
       label="Einkaufsliste"
       tone={openItems > 0 ? "accent" : "default"}
@@ -174,7 +178,8 @@ export function StockPage() {
       icon={<ShoppingIcon size={22} />}
       to={ROUTES.shopping}
     />
-  );
+  ) : null;
+  const productsCard = <StatCard label="Produkte" value={productCount} icon={<StockIcon size={22} />} />;
 
   return (
     <PageBody>
@@ -189,20 +194,21 @@ export function StockPage() {
             icon={<WarningIcon size={22} />}
             to={ROUTES.warnings}
           />
-          {/* Am Handy im Raster 2 × 2: Die Einkaufsliste ist von hier aus einen Tipp entfernt. */}
+          {/* Am Handy im Raster 2 × 2: Die Einkaufsliste ist von hier aus einen Tipp entfernt. Ohne sie
+              und ohne Zonen bleibt es bei einer Reihe, statt dass eine Karte allein in der zweiten steht. */}
           {wide ? (
-            shoppingCard
+            (shoppingCard ?? productsCard)
           ) : multiZone ? (
             <>
               <StatCard label="Aktive Zonen" tone="info" value={zones.length} icon={<ZonesIcon size={22} />} to={ROUTES.zones} />
-              {shoppingCard}
+              {shoppingCard ?? productsCard}
             </>
-          ) : (
+          ) : shoppingCard ? (
             <>
               {shoppingCard}
-              <StatCard label="Produkte" value={productCount} icon={<StockIcon size={22} />} />
+              {productsCard}
             </>
-          )}
+          ) : null}
         </div>
       ) : null}
 

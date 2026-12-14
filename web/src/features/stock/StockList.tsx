@@ -156,9 +156,10 @@ function rowActions(group: ProductGroup, open: boolean, panelId: string, onToggl
         onClick={() =>
           dialogs.open({
             kind: "remove",
+            verb: "delete",
             package_ids: group.entries.map((entry) => entry.pkg.id),
-            // Eine einzelne Packung ist gemeint; bei mehreren wählt man lieber bewusst aus.
-            selection: group.count === 1 ? "all" : "none",
+            // Eine einzelne Packung geht mit dem Tipp; bei mehreren wählt man lieber bewusst aus.
+            selection: "none",
           })
         }
       >

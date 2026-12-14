@@ -335,7 +335,7 @@ Beispiel: `Neu bald fällig: Joghurt (16.11.). Insgesamt 3 bald, 1 abgelaufen.`
 
 ## 5. Home Assistant und Bring!
 
-Die Einkaufsliste von Stowly erscheint über eine To-do-Liste von Home Assistant (HA) in Bring!. Stowly speichert dafür nur einen Token von HA, nie Zugangsdaten für Bring!. Ohne HA funktioniert die Einkaufsliste genauso, nur ohne Bring!.
+Die Einkaufsliste von Stowly erscheint über eine To-do-Liste von Home Assistant (HA) in Bring!. Stowly speichert dafür nur einen Token von HA, nie Zugangsdaten für Bring!. Ohne HA funktioniert die Einkaufsliste genauso, nur ohne Bring!. Seit 0.8.0 lässt sich die Einkaufsliste für den Haushalt ausschalten (`shopping_enabled`, [`sync-protokoll.md`](sync-protokoll.md), 3.4); dann ruht der Abgleich (5.4).
 
 ### 5.1 Einrichten
 
@@ -394,6 +394,7 @@ Eine eigene Schleife im Server nach dem Muster von `off.py` (Aufgabe `stowly-ha`
 - **Einrichtung:** Vor jedem Lauf liest sie die wirksame Einrichtung (5.1). Ohne sie ruht sie mit dem Zustand `off`, ohne Anfrage an HA. Eine Änderung in der App weckt sie (`reconfigure`); ein laufender Abgleich hört nach der laufenden Anfrage auf. Hat sich der Fingerabdruck geändert (Adresse, Hash des Tokens, Liste, CA), schließt sie den alten Client und baut einen neuen, nie mitten in einer Anfrage. Bis zum ersten Lauf mit der neuen Einrichtung ist der Zustand `pending`, und dieser Lauf kommt gleich.
 - **Wann:** alle zwei Minuten (`HA_SYNC_INTERVAL_S` = 120); dazu geweckt nach jeder Änderung an der Einkaufsliste (nach dem Sync, wie `off.OffWorker.wake`), frühestens 5 Sekunden nach der letzten solchen Änderung; und zu dem Zeitpunkt, an dem der nächste offene Eintrag zwei Minuten offen ist. Bring! selbst aktualisiert sich in HA etwa alle 90 Sekunden.
 - **HTTP:** `httpx2`, `Authorization: Bearer <Token>`, keine Weiterleitungen. Je Aufruf höchstens 10 Sekunden für Anfrage und Antwort zusammen, auch wenn die Antwort tröpfchenweise kommt, und höchstens 8 MiB Rumpf (sonst `error`: „Die Antwort von Home Assistant ist zu groß (mehr als 8 MiB)."). `STOWLY_HA_CA` gilt, wenn gesetzt, zusätzlich zu den Zertifizierungsstellen des Systems, nicht statt ihrer.
+- **Einkaufsliste aus** (seit 0.8.0, `shopping_enabled` ist `false`, `stowly/features.py`, bei jedem Lauf gelesen): Die Liste ruht. Ein Lauf fragt HA nicht und schreibt nichts, weder hin noch zurück. `HaStatus` bleibt, wie er war (nach einem Start `pending`); die App sagt selbst, dass die Einkaufsliste aus ist. `ha_links` bleibt ebenso. Die automatischen Einträge zum Mindestbestand führt der Server weiter (`sync-protokoll.md`, 7.6). Wird die Liste wieder eingeschaltet, weckt der Sync den Abgleich, und der nächste Lauf gleicht mit der aktuellen Liste ab: Was in Bring! inzwischen abgehakt oder gelöscht wurde, erledigt dann die gebundenen Einträge (Schritt 3).
 
 Ein Lauf:
 
@@ -514,6 +515,7 @@ Alles gilt für „heute" in `STOWLY_TIMEZONE` und für Packungen im Bestand, ge
 
   `<Namen>` sind die Anzeigenamen der verschiedenen Produkte der heute ablaufenden Packungen, sortiert wie die Listen, höchstens drei: „A", „A und B", „A, B und C", bei mehr „A, B, C und weitere". `<Name>` und `<TT.MM.>` in „Bald …" gehören zur nach FIFO ersten Packung in Stufe `soon`; das ist nicht immer `next`, denn `next` kann wegen einer kürzeren Vorlaufzeit eine Packung in Stufe `ok` sein. Wäre der Satz länger als 255 Zeichen, wird er am letzten Wort davor mit „…" gekürzt.
 - `updated_at`: Serverzeit der Antwort.
+- **Einkaufsliste aus** (seit 0.8.0, `shopping_enabled` ist `false`): `shopping` ist 0, `shopping_list` leer, und `message` hat keinen dritten Teil. Die Einträge bleiben in der Datenbank; der Sensor meldet sie nur nicht.
 
 Home Assistant begrenzt den *Zustand* einer Entität auf 255 Zeichen. Der Zustand des Sensors ist hier eine Zahl; die Grenzen der Listen und des Satzes sorgen dafür, dass auch Vorlagen-Sensoren daraus darunter bleiben. Sie stehen im Vertrag als `HA_SUMMARY_LIST_MAX` (5), `HA_SUMMARY_ENTRY_MAX` (40) und `HA_SUMMARY_MESSAGE_MAX` (255), in `server/stowly/contract/api.py` und `api.gen.ts`.
 
@@ -946,12 +948,14 @@ Was nicht zu den fünf Variablen gehört (7), stellt man in der App ein (`GET` u
 | Adressen, externe Ports, Fortschritt des Assistenten | nur App oder gelernt | bei Gebrauch |
 | KI-Vorschläge: API-Schlüssel (seit 0.6.0, 13.2) | der Schlüssel aus der App, sonst keiner | bei jeder Anfrage nach Vorschlägen und jeder Prüfung |
 | KI-Vorschläge: Modell (13.2) | nur App, sonst `claude-opus-5-5` | ebenso |
+| Funktionen (seit 0.8.0): „Was koche ich?“, Vorschläge von Claude, Einkaufsliste, Statistik | die Einstellungen des Haushalts aus dem Sync (`cook_enabled`, `ai_enabled`, `shopping_enabled`, `stats_enabled`), sonst an | bei jeder Anfrage nach Vorschlägen und jeder Prüfung des Schlüssels, bei jedem Lauf des Abgleichs mit HA und bei jeder Anfrage des Sensors |
 
 - **Ohne Neustart:** Versand von Push, Tagesnachricht, Abfrage bei GitHub, Sicherung und Abgleich mit HA laufen immer und lesen den wirksamen Wert erst beim Einsatz; der Sensor bei jeder Anfrage, die KI-Vorschläge bei jedem Auftrag. Wird der Schalter für Updates eingeschaltet, kommt die erste Abfrage nach `UPDATE_CHECK_FIRST_S` (60) Sekunden. Eine Änderung der Sicherung weckt den Zeitplan, eine von HA den Abgleich.
 - **Passwort vergessen:** `python -m stowly --set-password` im Terminal des Containers, als Benutzer `stowly` (uid 10001), dem die Datenbank gehört: in DSM unter Container → Details → Terminal, mit Docker Compose `docker compose exec stowly python -m stowly --set-password`. Der Befehl fragt das neue Passwort zweimal ohne Anzeige und speichert nur den Hash. Ein laufender Server braucht keinen Neustart; angemeldete Geräte bleiben angemeldet, ihre Tokens gelten weiter. Läuft der Aufruf unter einem anderen Benutzer (etwa als root), ändert er nichts, endet mit Exit-Code 2 und nennt den Aufruf `docker exec -it -u stowly <Container> python -m stowly --set-password`. Läuft er schon als `stowly`, gehört die Datenbank aber einem anderen Benutzer (etwa nach einem Umzug per File Station), endet er ebenso mit Exit-Code 2, rät aber, den Datenordner auf dem Rechner `stowly` zu geben (`sudo chown -R 10001:10001 <Ordner>`, wie die Hilfeseite). Denselben Rat hängt er an, wenn das Speichern scheitert, weil `stowly` im Datenordner nicht schreiben darf (Exit-Code 1). Das Passwort steht in keiner Ausgabe ([`betrieb.md`](betrieb.md), 19).
 - **Entwicklung:** Mit `--dev` legt der erste Start ohne Passwort `stowly` als Hash an.
 - **Gespeichert** in `server_config`, je Schlüssel ein JSON-Wert mit Zeitpunkt und Gerät. Dort steht nie ein Geheimnis; die Tabelle ist in jeder Sicherung. Schlüssel aus der App: `push_contact`, `update_enabled`, `backup_enabled`, `backup_time`, `backup_recipients` (je `{key, added_at}`), `ha_url`, `ha_todo_entity`, `ai_model`; dazu Merker ohne Geheimnis: `ha_token_set_at`, `ha_sensor_set_at`, `ai_key_set_at`, `ha_links_entity` (5.4) und `ai_usage` (13.7); die letzten beiden schreibt der Server selbst.
 - **Tokens aus der App** (HA und Sensor) und der **API-Schlüssel für Anthropic** (13.2) stehen nicht in `server_config`, sondern in `/data/secrets` (5.1), den keine Sicherung enthält. Wer umzieht, nimmt den Datenordner mit; sonst sind sie neu einzutragen, und der Zustand sagt es.
+- **Schalter für Funktionen** (seit 0.8.0) stehen nicht in `server_config`, sondern in den Einstellungen des Haushalts (Tabelle `settings`, [`sync-protokoll.md`](sync-protokoll.md), 3.4): Sie gehen wie `notify_time` über `settings.update`, auch offline, haben je eine eigene Feld-Uhr und kommen mit jeder Sicherung. Nur ein ausdrückliches `false` schaltet aus; fehlt ein Wert oder ist er unlesbar, gilt die Funktion als an, in der App wie am Server. Am Server hängen daran die Vorschläge von Claude (13.2), der Abgleich mit Bring! (5.4) und der Sensor (6.1); die Statistik blendet nur die App aus. Für Anwender: [`betrieb.md`](betrieb.md), Abschnitt 22.
 
 ## 13. Was koche ich? Such-Links und Vorschläge von Claude (seit 0.6.0)
 
@@ -959,6 +963,8 @@ Die Seite „Was koche ich?“ (`/kochen`) schlägt Rezepte aus dem Vorrat vor, 
 
 - **Such-Links** zu Cookidoo und Chefkoch (13.1). Die App baut sie selbst, auch offline; nichts davon geht über den Stowly-Server.
 - **Vorschläge von Claude** über die Anthropic-API mit dem API-Schlüssel des Haushalts (13.2 bis 13.8). Der Server fragt nur auf Knopfdruck. Endpunkte: [`sync-protokoll.md`](sync-protokoll.md), 11.13.
+
+Seit 0.8.0 lassen sich die Seite (`cook_enabled`) und die Vorschläge von Claude (`ai_enabled`) für den Haushalt ausschalten (12). Vorschläge gibt es nur, wenn beide an sind; sonst gilt die KI am Server als ausgeschaltet (13.2).
 
 ### 13.1 Such-Links
 
@@ -1002,6 +1008,11 @@ Die Seite „Was koche ich?“ (`/kochen`) schlägt Rezepte aus dem Vorrat vor, 
   - Zustände: `ok`, `key_rejected` (401), `forbidden` (403), `model_unavailable` (404), `busy` (429 und 5xx samt 529), `unreachable` (keine Verbindung oder Frist abgelaufen) und `error` (400, kein Guthaben und alles Übrige). Der Satz in `message` sagt, was genau.
   - `ok` gibt es nur, wenn die Antwort ein Modell mit genau dieser Kennung ist (oder einer datierten Fassung davon). Eine andere Antwort, etwa die Seite eines Proxys oder kaputtes JSON, ergibt `error`.
   - Eine Prüfung zugleich, mit 3 Sekunden Abstand.
+- **Ausgeschaltet** (seit 0.8.0, `ai_enabled` oder `cook_enabled` ist `false`):
+  - `GET /api/server-config/ai` meldet `configured: false` und in `problem` den Satz „Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet; der API-Schlüssel bleibt gespeichert.“, bei ausgeschaltetem „Was koche ich?“ „„Was koche ich?“ ist in den Einstellungen unter „Funktionen“ ausgeschaltet; der API-Schlüssel bleibt gespeichert.“ Ohne gespeicherten Schlüssel endet der Satz nach „ausgeschaltet“ mit einem Punkt. `key_set` und `key_set_at` bleiben, wie sie sind.
+  - `POST /api/cook/ideas` (nach der Prüfung der Eingabe) und `POST /api/server-config/ai/check` (nach der Prüfung der Form eines mitgeschickten Schlüssels) antworten vor allem anderen mit 503 `not_configured`, `details.reason: "disabled"` und demselben Satz, auch mit einem Schlüssel in der Anfrage und für eine ältere App, die den Schalter nicht kennt. An Anthropic geht nichts, und nichts zählt zum Tageslimit.
+  - Der Schlüssel bleibt in `/data/secrets` und gilt nach dem Einschalten wieder. `PATCH /api/server-config/ai` geht weiter. Die App zeigt dann statt des Formulars denselben Satz und bietet nur an, einen gespeicherten Schlüssel zu entfernen.
+  - Beim Start nennt das Log denselben Satz („KI-Vorschläge: …“).
 
 ### 13.3 Was an Anthropic geht
 
@@ -1107,3 +1118,96 @@ Was Anthropic ablehnt oder nicht beantwortet, ist kein HTTP-Fehler von Stowly. E
 - **Gerät:** Ein Auftrag gehört dem Gerät, das ihn startete; ein anderes bekommt 404.
 - **Speicher:** Die Aufträge liegen nur im Speicher des Servers, höchstens 20. Nach 15 Minuten (`COOK_JOB_TTL_S`) oder einem Neustart sind sie weg.
 - **Seitenwechsel:** Die App merkt sich die letzte Auftrags-ID. Wer die Seite verlässt und zurückkommt, sieht den Stand weiter.
+
+## 14. Lese-Schnittstelle (seit 0.8.0)
+
+Andere Programme lesen über eigene Zugänge, was bald abläuft und wo es liegt: als JSON (`GET /api/read/v1/expiring`) und als Kalender-Abo (`GET /api/read/v1/calendar/<schlüssel>.ics`). Sie lesen nur. Code: `stowly/api/read.py`, `stowly/readtokens.py`, `stowly/expiring.py` und `stowly/calendar.py`; die Modelle stehen in [`openapi.json`](openapi.json). Beispiele für Homepage, Home Assistant, Node-RED, curl und Kalender: [`betrieb.md`](betrieb.md), Abschnitt 23.
+
+### 14.1 Zugänge
+
+- **Arten:**
+  - `api` gilt nur für `GET /api/read/v1/expiring`, mit dem Schlüssel als `Authorization: Bearer <schlüssel>`.
+  - `calendar` gilt nur für den Kalender, mit dem Schlüssel in der Adresse: Kalender senden keine Kopfzeilen.
+
+  Kein Lese-Zugang gilt anderswo, und unter `/api/read/v1/` gilt weder ein Geräte- noch der Sensor-Token.
+- **Schlüssel:** 32 Zufallsbytes, URL-sicher. Es gibt ihn nur in der Antwort auf das Anlegen; gespeichert wird seine SHA-256 (Tabelle `read_tokens`, [`sync-protokoll.md`](sync-protokoll.md), 15). Kein Log, kein Ereignis und keine andere Antwort nennt ihn.
+- **Verwaltung** mit einem Geräte-Token ([`sync-protokoll.md`](sync-protokoll.md), 11.14):
+  - `GET /api/read-tokens`: `ReadTokenList { tokens, limit }`, die gültigen Zugänge, neueste zuerst. Je Zugang (`ReadToken`) `id`, `name`, `kind`, `created_at`, `created_by` (der heutige Name des Geräts, sonst der beim Anlegen), `created_by_id` und `last_used_at`.
+  - `POST /api/read-tokens` mit `ReadTokenCreate { name, kind }`, der Name 1 bis 60 Zeichen: 201 `ReadTokenCreated { token, secret, path }`. `path` ist die Adresse ohne Ursprung, `/api/read/v1/expiring` bzw. `/api/read/v1/calendar/<schlüssel>.ics`. Höchstens 20 gültige Zugänge beider Arten zusammen (`LIMITS.read_tokens`); sonst 409 `conflict` mit `details.limit` und „Es gibt schon 20 Lese-Zugänge. Bitte erst einen löschen.“
+  - `DELETE /api/read-tokens/{id}`: 204, und der Zugang gilt sofort nicht mehr. Gelöscht wird nie physisch. 404 „Diesen Lese-Zugang gibt es nicht (mehr).“, auch für einen schon gelöschten.
+- **Zuletzt benutzt** schreibt ein zugelassener Abruf, höchstens etwa einmal je Minute und Zugang.
+- **Ein gesperrtes Gerät beendet seine Zugänge nicht.** Die App nennt beim Abmelden eines Geräts die Zugänge, die es angelegt hat (`created_by_id`), und bietet an, sie mitzulöschen.
+- **Zurückspielen:** Die Zugänge gehören zur laufenden Datenbank wie die Geräte; die einer Sicherung gelten nie. Ausnahme ist der erste Start mit dem Passwort der Sicherung; mit einem neuen Passwort enden auch sie.
+- **Ereignisse** `read_token.created` und `read_token.deleted` mit `name` und `kind`, nie mit dem Schlüssel ([`sync-protokoll.md`](sync-protokoll.md), 12).
+
+### 14.2 `GET /api/read/v1/expiring`
+
+Es gelten die Regeln der Seite Warnungen und des Sensors (6.1): „heute“ in `STOWLY_TIMEZONE`, die Vorlaufzeit je Produkt (sonst die des Haushalts), abgelaufen ab dem Tag nach dem MHD. Packungen ohne MHD fehlen.
+
+| Parameter | Werte | Wirkung |
+|---|---|---|
+| `days` | 0 bis 3650 | Ohne `days`: was in der Stufe `soon` ist, nach der Vorlaufzeit je Produkt, wie auf der Seite Warnungen. Mit `days`: alles, was in 0 bis `days` Tagen abläuft, auch über die Vorlaufzeit hinaus (Stufe `ok`). |
+| `expired` | `include` (Vorgabe), `exclude`, `only` | Abgelaufenes dazu, gleich wie alt; ohne Abgelaufenes; nur Abgelaufenes (dann zählt `days` nicht). |
+| `zone` | Kennung oder Name, 1 bis 60 Zeichen | Nur diese Zone. Die Kennung einer gelöschten Zone führt zu der Zone, in die ihre Packungen gingen. Ein Name gilt für alle lebenden Zonen dieses Namens, verglichen nach NFC, ohne Leerraum am Rand und ohne Unterschied zwischen Groß und Klein. Ein Wert in der Form einer UUID gilt als Kennung. |
+
+Antwort `ReadExpiring`:
+
+| Feld | Inhalt |
+|---|---|
+| `today` | heute in `STOWLY_TIMEZONE` |
+| `timezone` | die Zeitzone des Servers |
+| `expired`, `soon`, `ok` | Packungen im Ergebnis je Stufe, auch jenseits der Kürzung; `ok` nur mit `days` über die Vorlaufzeit eines Produkts hinaus, sonst 0 |
+| `count` | Einträge im Ergebnis, auch jenseits der Kürzung |
+| `truncated` | `true`: nach 500 Einträgen gekürzt (`READ_EXPIRING_MAX`) |
+| `updated_at` | Serverzeit der Antwort |
+| `items` | die Einträge (`ReadExpiringItem`) |
+
+Ein Eintrag ist ein Produkt mit einem MHD in einer Zone:
+
+| Feld | Inhalt |
+|---|---|
+| `name` | fertig zum Anzeigen: „Joghurt“, bei mehreren Packungen „2× Joghurt“ |
+| `label` | fertig zum Anzeigen: Zone und Abstand, etwa „Keller · heute“, „Keller · morgen“, „Keller · in 3 Tagen“, „Keller · seit gestern abgelaufen“, „Keller · seit 2 Tagen abgelaufen“ |
+| `product_id`, `product` | Kennung und Anzeigename des Produkts (ohne Namen der erste Barcode) |
+| `brand`, `quantity` | Marke und Packungsgröße; leer, wenn keine |
+| `count` | Packungen |
+| `best_before`, `days` | MHD und die Tage bis dahin: 0 heute, negativ abgelaufen |
+| `state` | `ok`, `soon` oder `expired` |
+| `zone_id`, `zone` | Kennung und Name der Zone |
+| `packages` | die Packungs-IDs, älteste zuerst (FIFO) |
+
+- **Abstände** in `label`: bis 59 Tage in Tagen, bis 729 in „etwa … Monaten“ (Tage durch 30,44, gerundet), darüber in „etwa … Jahren“ (durch 365,25), wie in der App.
+- **Zonen:** Packungen einer gelöschten Zone zählen zu der Zone, in die sie gingen.
+- **Reihenfolge:** nach MHD, dann nach dem Namen, dann nach der Reihenfolge der Zonen, dann nach der Kennung des Produkts. Höchstens 500 Einträge.
+- **Fehler:**
+  - 401 `unauthorized` mit `WWW-Authenticate: Bearer` ohne gültigen Zugang der Art `api`, auch mit einem Geräte-, dem Sensor- oder einem Kalender-Schlüssel;
+  - 400 `invalid_request` für eine unbekannte Zone, mit `details.errors[0].loc` `["query", "zone"]` und einem Satz: „Eine Zone mit dieser Kennung gibt es nicht.“, „Diese Zone ist gelöscht, und ihre Packungen sind in keine andere Zone gegangen.“ oder „Eine Zone namens „Keller“ gibt es nicht.“;
+  - 422 `invalid_request` für andere ungültige Parameter;
+  - 429 nach 14.4.
+
+  Geprüft wird in dieser Reihenfolge: Zugang (401), Bremse (429), Parameter (422), Zone (400).
+
+### 14.3 Kalender
+
+`GET /api/read/v1/calendar/<schlüssel>.ics` mit dem Schlüssel eines Zugangs der Art `calendar`; sonst 404 `not_found` mit „Diese Kalender-Adresse gilt nicht (mehr).“, ohne den Schlüssel zu nennen.
+
+- **Format** nach RFC 5545, `text/calendar; charset=utf-8`: Zeilenende CRLF, Zeilen über 75 Oktette gefaltet (ohne ein Zeichen in UTF-8 zu teilen), in Texten `\`, `;`, `,` und Zeilenumbrüche maskiert.
+- **Kalender:** `VERSION:2.0`, `PRODID:-//Stowly//Stowly <Version>//DE`, `CALSCALE:GREGORIAN`, `METHOD:PUBLISH`, `X-WR-CALNAME:Stowly – MHD`, `REFRESH-INTERVAL;VALUE=DURATION:PT1H` und `X-PUBLISHED-TTL:PT1H`. Wie oft ein Kalender wirklich fragt, entscheidet er selbst.
+- **Termine:** je Produkt und MHD ein ganztägiger `VEVENT` für alle Packungen im Bestand mit diesem MHD, auch abgelaufene:
+  - `UID:<Kennung des Produkts>-<JJJJMMTT>@stowly`, fest für Produkt und MHD;
+  - `DTSTART;VALUE=DATE` und `DTEND;VALUE=DATE` mit dem Tag danach (beim MHD 9999-12-31 ohne `DTEND`);
+  - `SUMMARY`: „MHD: Joghurt“, bei mehreren Packungen „MHD: Joghurt (2×)“;
+  - `LOCATION`: die Zonen, durch Komma getrennt, in ihrer Reihenfolge;
+  - `DESCRIPTION`: je Zone eine Zeile wie „Kühlschrank: 7K3QN, 8B2XT“, die Packungs-IDs nach FIFO;
+  - `DTSTAMP` (Zeit des Abrufs) und `TRANSP:TRANSPARENT`; kein `VALARM`.
+- **Grenze:** höchstens 1000 Termine (`READ_CALENDAR_MAX`), nach MHD, Name und Produkt; die spätesten fallen weg.
+- **Log:** Der Schlüssel steht in der Adresse. Das Zugriffslog von Stowly ersetzt alles ab `/api/read/v1/calendar/` durch `/api/read/v1/calendar/…`, bei jedem Status und jeder Methode, auch mit `--log-level trace` (`stowly/accesslog.py`). Ein Reverse Proxy davor schreibt die Adresse samt Schlüssel in sein eigenes Log.
+
+### 14.4 Für alle Aufrufe
+
+- **Bremse:** höchstens 60 Abrufe je Minute und Zugang (`READ_RATE_PER_MIN`), in einem gleitenden Fenster. Darüber 429 `rate_limited` mit `Retry-After`, `details.retry_after_s` und „Zu viele Abrufe mit diesem Zugang. Bitte in 12 Sekunden erneut versuchen.“ Es zählen nur zugelassene Abrufe mit gültigem Zugang: 401 und 404 zählen nicht und bremsen auch die Anmeldung nicht. Ein Zugang bremst keinen anderen; nach einem Neustart des Servers beginnt die Zählung neu.
+- **`Cache-Control: no-store`** auf jeder Antwort unter `/api/read/` und `/api/read-tokens`, auch auf Fehlern.
+- **Kein CORS:** Die Programme fragen von ihrem Rechner aus, nicht aus einer Webseite im Browser.
+- **Version im Pfad** (`v1`): In ihr kommen Felder nur hinzu.
+- **Unbekannte Felder ignorieren.** Keine strengen Clients aus [`openapi.json`](openapi.json) erzeugen: Dort gilt `additionalProperties: false` für jedes Modell, und ein solcher Client lehnte die erste Antwort mit einem neuen Feld ab.
+- **Fehlerform** wie überall unter `/api` ([`sync-protokoll.md`](sync-protokoll.md), 13).

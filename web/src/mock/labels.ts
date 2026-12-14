@@ -241,7 +241,8 @@ const TOO_SMALL = "Für so viele Felder ist das Etikett zu klein: ein Feld wegla
 const NO_QR_FITS = "Auf dieses Papier passt kein QR-Code, der sich sicher scannen lässt: ein breiteres Papier nehmen.";
 const QR_TOO_LARGE_LONGER = "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder das Etikett länger machen.";
 const QR_TOO_LARGE_PAPER = "Der QR-Code ist für dieses Etikett zu groß: kleiner wählen oder ein größeres Papier nehmen.";
-const NO_ROOM = "Neben dem QR-Code bleibt zu wenig Platz für die Felder: QR-Code kleiner wählen, den QR-Code über die Felder stellen oder ein größeres Etikett nehmen.";
+/** Anfang des Satzes, wenn neben dem QR-Code keine Spalte bleibt; was hilft, rechnet `noRoomMessage` aus. */
+const NO_ROOM = "Neben dem QR-Code bleibt zu wenig Platz für die Felder";
 const NOT_CONTRACT = "Die Anfrage entspricht nicht dem Vertrag.";
 
 /** Kante des QR-Codes in mm je Größe, wie `QR_SIZES` beim Server (Packung Version 1, Zone Version 3). */
@@ -305,9 +306,109 @@ function splitOf(layout: LabelLayout): number {
 /**
  * Was an einer Gestaltung nicht passt, als Satz; null = passt. Vereinfacht nach `check` beim Server:
  * Papier, Länge, Felder, Größe des QR-Codes (daneben oder übereinander), Platz daneben und die Höhe der
- * Felder (grob geschätzt aus ihrer Schrift).
+ * Felder (grob geschätzt aus ihrer Schrift). Fehlt neben dem QR-Code der Platz, nennt der Satz wie beim
+ * Server, was hilft.
  */
 export function mockLayoutProblem(kind: LabelKind, paperId: string, layout: LabelLayout): string | null {
+  const problem = layoutProblem(kind, paperId, layout);
+  const paper = mockPaper(paperId);
+  return problem === NO_ROOM && paper ? noRoomMessage(kind, paper, layout) : problem;
+}
+
+// Was hilft, wenn neben dem QR-Code der Platz fehlt: wie `_no_room_message` in server/stowly/labels.py,
+// mit der groben Prüfung der Attrappe statt des Renderns.
+
+const LONGER = "das Etikett länger machen";
+
+/** Mehrere Ratschläge: mit Kommas, der letzte mit „oder“. */
+function joinAdvice(advice: readonly string[]): string {
+  return advice.length === 1 ? (advice[0] ?? "") : `${advice.slice(0, -1).join(", ")} oder ${advice.at(-1) ?? ""}`;
+}
+
+function works(kind: LabelKind, paper: LabelPaper, layout: LabelLayout): boolean {
+  return layoutProblem(kind, paper.id, layout) === null;
+}
+
+function toggled(layout: LabelLayout): LabelLayout {
+  return { ...layout, turned: layout.turned !== true };
+}
+
+/** Die andere Anordnung: übereinander mit dem QR-Code oben, sonst links daneben. */
+function rearranged(layout: LabelLayout): LabelLayout {
+  return { ...layout, qr: { ...layout.qr, side: layout.qr.side === "stacked" ? "left" : "stacked", split: null } };
+}
+
+function turnWord(layout: LabelLayout): string {
+  return layout.turned === true ? "nicht drehen" : "drehen";
+}
+
+function modeWord(layout: LabelLayout): string {
+  return layout.qr.side === "stacked" ? "neben die Felder stellen" : "übereinander stellen";
+}
+
+/** Dieselbe Gestaltung mit dem kleinsten QR-Code; null, wenn er schon der kleinste ist. */
+function smallerQr(layout: LabelLayout): LabelLayout | null {
+  const px = layout.qr.module_px ?? null;
+  if (px !== null) {
+    return px <= LABEL_QR_MODULE_PX_MIN ? null : { ...layout, qr: { ...layout.qr, module_px: LABEL_QR_MODULE_PX_MIN } };
+  }
+  return layout.qr.size === "s" ? null : { ...layout, qr: { ...layout.qr, size: "s" } };
+}
+
+/** Passt es auf einem längeren Etikett derselben Endlosrolle (so lang, wie die Lage bleibt, oder ganz lang)? */
+function longerWorks(kind: LabelKind, paper: LabelPaper, layout: LabelLayout): boolean {
+  if (paper.kind !== "endless" || layout.length_mm === null) {
+    return false;
+  }
+  const current = layout.length_mm;
+  const lengths = [...new Set([Math.min(100, Math.floor(paper.width_mm)), 100])].filter((length) => length > current);
+  return lengths.some((length) => works(kind, paper, { ...layout, length_mm: length }));
+}
+
+/** Was in der anderen Lage oder Anordnung passt: drehen, übereinander bzw. daneben, oder beides. */
+function elsewhere(kind: LabelKind, paper: LabelPaper, layout: LabelLayout): string[] {
+  const advice: string[] = [];
+  if (works(kind, paper, toggled(layout))) {
+    advice.push(turnWord(layout));
+  }
+  if (works(kind, paper, rearranged(layout))) {
+    advice.push(modeWord(layout));
+  }
+  if (advice.length === 0 && works(kind, paper, rearranged(toggled(layout)))) {
+    advice.push(`${turnWord(layout)} und ${modeWord(layout)}`);
+  }
+  return advice;
+}
+
+/**
+ * Neben dem QR-Code bleibt keine Spalte: ein kleinerer QR-Code, die andere Lage oder Anordnung, länger,
+ * sonst gedreht und länger; passt nichts davon, bleibt nur, alle Felder auszuschalten. Ein größeres
+ * Etikett hilft immer.
+ */
+function noRoomMessage(kind: LabelKind, paper: LabelPaper, layout: LabelLayout): string {
+  const advice: string[] = [];
+  const smaller = smallerQr(layout);
+  if (smaller !== null && works(kind, paper, smaller)) {
+    advice.push("QR-Code kleiner wählen");
+  }
+  const other = elsewhere(kind, paper, layout);
+  advice.push(...other);
+  const longer = longerWorks(kind, paper, layout);
+  if (longer) {
+    advice.push(LONGER);
+  }
+  if (!longer && other.length === 0 && longerWorks(kind, paper, toggled(layout))) {
+    advice.push(`${turnWord(layout)} und ${LONGER}`);
+  }
+  if (advice.length === 0) {
+    advice.push("alle Felder ausschalten");
+  }
+  advice.push("ein größeres Etikett nehmen");
+  return `${NO_ROOM}: ${joinAdvice(advice)}.`;
+}
+
+/** Wie `mockLayoutProblem`, aber ohne Rat bei `NO_ROOM`: Der Rat prüft andere Gestaltungen hiermit. */
+function layoutProblem(kind: LabelKind, paperId: string, layout: LabelLayout): string | null {
   const paper = mockPaper(paperId);
   if (!paper) {
     return "Dieses Papier kennt Stowly nicht.";

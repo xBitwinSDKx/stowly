@@ -37,13 +37,19 @@ import { displacedLines, type DisplacedLine } from "./model";
 
 const REASONS: readonly RemovalReason[] = ["consumed", "discarded", "mistake"];
 
+/** Seit 0.8.0 fragt das Entnehmen nicht mehr nach dem Grund: Hier steht, wo er sich ändern lässt. */
+const REASON_TEXT = "Den Grund setzt Stowly beim Entnehmen selbst: Abgelaufenes ist entsorgt, alles andere verbraucht. Hier lässt er sich ändern, auch auf „falsch erfasst“.";
+
 /** So lange nach einem Wiederherstellen sucht die Ansicht ein neues Ziel für den Fokus, wenn er verloren ging. */
 const FOLLOW_MS = 5000;
 
 /** Attribut der Zeilen (Tabelle) und Karten (Handy): Ziele für den Fokus nach dem Wiederherstellen. */
 const ROW_ATTRIBUTE = "data-removed-row";
 
-/** Der Grund lässt sich nachträglich ändern: So wird aus „verbraucht" noch „entsorgt". */
+/**
+ * Der Grund lässt sich nachträglich ändern: So wird aus „verbraucht" noch „entsorgt" oder „falsch
+ * erfasst". Seit 0.8.0 ist das der einzige Ort dafür; beim Entnehmen setzt die App ihn selbst.
+ */
 function ReasonSelect({ pkg, onChange }: { pkg: Package; onChange: (reason: RemovalReason) => void }) {
   return (
     <span className={styles.reason}>
@@ -227,7 +233,7 @@ export function HistoryPage() {
       description={
         <>
           Entnommene und gelöschte Packungen bleiben {plural(settings.trash_retention_days, "Tag", "Tage")} hier und lassen sich so lange wiederherstellen.
-          Danach verschwinden sie endgültig. <TextLink to={ROUTES.settings}>Aufbewahrungsdauer ändern</TextLink>
+          Danach verschwinden sie endgültig. {REASON_TEXT} <TextLink to={ROUTES.settings}>Aufbewahrungsdauer ändern</TextLink>
         </>
       }
     >

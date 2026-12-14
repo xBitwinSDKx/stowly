@@ -4,7 +4,7 @@
     python -m stowly_print sample --out /tmp/etiketten
     python -m stowly_print pair --server http://192.168.1.10:8010 --code ABCD-EFGH
     python -m stowly_print selftest
-    python -m stowly_print cert [--own ZERTIFIKAT SCHLÜSSEL | --stowly]
+    python -m stowly_print cert [--own ZERTIFIKAT SCHLÜSSEL [--check | --no-restart] | --stowly]
 
 ``serve`` bedient HTTP und HTTPS im selben Prozess. Der Auftragsspeicher liegt im RAM: Jeder
 Start ist ein neuer Lauf mit neuer ``boot_id`` (docs/etiketten.md, 5.4).
@@ -337,7 +337,9 @@ def selftest(arguments: argparse.Namespace) -> int:
 def cert(arguments: argparse.Namespace) -> int:
     """``cert``: das Zertifikat für HTTPS zeigen, ein eigenes einspielen oder zurück auf das von Stowly (seit 0.8.0).
 
-    Ohne Schalter 0, wenn HTTPS damit geht; sonst 1. Mit ``--own`` oder ``--stowly`` 1, wenn es nichts geändert hat.
+    Ohne Schalter 0, wenn HTTPS damit geht; sonst 1. Mit ``--own`` oder ``--stowly`` 1, wenn es nichts geändert hat;
+    mit ``--own … --check`` 1, wenn eine Prüfung scheitert. pi/install.sh ruft so ``--check`` vor der Installation
+    und ``--no-restart`` danach.
     """
     folder = arguments.config.parent
     paths = pairing.Paths(
@@ -347,8 +349,10 @@ def cert(arguments: argparse.Namespace) -> int:
         own=folder / pairing.OWN_DIR.name,
     )
     try:
-        if arguments.own is not None:
-            lines = pairing.use_own_certificate(paths, *arguments.own)
+        if arguments.own is not None and arguments.check:
+            lines = pairing.own_certificate_check(paths, *arguments.own)
+        elif arguments.own is not None:
+            lines = pairing.use_own_certificate(paths, *arguments.own, restart=not arguments.no_restart)
         elif arguments.stowly:
             lines = pairing.use_stowly_certificate(paths)
         else:
@@ -418,7 +422,19 @@ def main(argv: list[str] | None = None) -> int:
         help="eigenes Zertifikat (mit Kette) und Schlüssel prüfen, nach /etc/stowly-print/eigen legen und nutzen",
     )
     choice.add_argument("--stowly", action="store_true", help="zurück auf das Zertifikat von Stowly in tls/")
+    # Seit 0.8.0, für pi/install.sh --cert: erst nur prüfen, nach der Installation ohne Neustart einspielen.
+    how = cert_parser.add_mutually_exclusive_group()
+    how.add_argument(
+        "--check", action="store_true", help="mit --own: nur prüfen, nichts ändern (auch ohne root)"
+    )
+    how.add_argument(
+        "--no-restart",
+        action="store_true",
+        help="mit --own: den Dienst nicht neu starten; es gilt ab seinem nächsten Start",
+    )
     arguments = parser.parse_args(argv)
+    if arguments.command == "cert" and (arguments.check or arguments.no_restart) and arguments.own is None:
+        cert_parser.error("--check und --no-restart gehen nur mit --own.")
 
     if arguments.command == "sample":
         configure_logging("info")

@@ -31,7 +31,8 @@ import {
   StatsIcon,
 } from "@/ui/icons";
 
-import { primaryDestinations, SECONDARY_DESTINATIONS } from "./destinations";
+import { primaryDestinations, secondaryDestinations } from "./destinations";
+import { useFeatures } from "./features";
 import { CONTENT_ID, refocusContent } from "./focus";
 import { InstallHint } from "./InstallHint";
 import { MobileMenu } from "./MobileMenu";
@@ -162,6 +163,9 @@ function SearchField({ desktop }: { desktop: boolean }) {
  * Desktop: schmale Seitenleiste (Logo, Navigation, unten „Abmelden" und eine Reihe kleiner
  * Symbole), Kopfzeile mit Suchfeld, Sync-Anzeiger, der Pille „MHD-Warnungen" und dem Geräte-Menü.
  * Handy: Suchfeld und Menü-Symbol oben, unten mittig der schwebende Plus-Knopf zum Scannen.
+ *
+ * Seit 0.8.0 fehlt überall, was unter „Funktionen" aus ist (`useFeatures`): „Was koche ich?", die
+ * Einkaufsliste samt ihrer Zahl, die Statistik samt Symbol. Die Adressen bleiben und zeigen einen Hinweis.
  */
 export function Shell() {
   return (
@@ -182,7 +186,9 @@ function ShellFrame() {
   const sync = summarizeSync(useLive(core.sync.status));
   const { warnings, multiZone } = useStock();
   const labels = useOpenLabels();
-  const shopping = useLive(core.data.shoppingItems)?.filter(isOpenItem).length ?? 0;
+  const features = useFeatures();
+  const openItems = useLive(core.data.shoppingItems)?.filter(isOpenItem).length ?? 0;
+  const shopping = features.shopping ? openItems : 0;
   const [menuOpen, setMenuOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
 
@@ -190,7 +196,8 @@ function ShellFrame() {
   // Über http://<LAN-IP> verweigert der Browser die Kamera: keine Zugänge zum Scannen.
   const canScan = app?.secure_context !== false;
   const showFab = !desktop && canScan;
-  const primary = primaryDestinations(multiZone);
+  const primary = primaryDestinations(multiZone, features);
+  const secondary = secondaryDestinations(features);
 
   // Meldungen liegen am Handy über dem schwebenden Knopf, nicht darunter.
   useEffect(() => {
@@ -273,7 +280,7 @@ function ShellFrame() {
               Abmelden
             </Button>
             <nav aria-label="Weitere Bereiche" className={styles.quick}>
-              {SECONDARY_DESTINATIONS.map((item) => {
+              {secondary.map((item) => {
                 // Offene Etiketten stehen als Zahl am Drucker-Symbol; fragt die App nach, in Bernstein.
                 const open = item.to === ROUTES.printers ? labels.open : 0;
                 const label = open > 0 ? `${item.label}: ${plural(open, "Etikett offen", "Etiketten offen")}` : item.label;
@@ -320,9 +327,9 @@ function ShellFrame() {
                   items={[
                     { key: "settings", label: "Einstellungen", icon: <SettingsIcon />, to: ROUTES.settings },
                     { key: "sync", label: "Sync-Status", icon: <RefreshIcon />, to: ROUTES.sync },
-                    { key: "cook", label: "Was koche ich?", icon: <ChefHatIcon />, to: ROUTES.cook },
+                    ...(features.cook ? [{ key: "cook", label: "Was koche ich?", icon: <ChefHatIcon />, to: ROUTES.cook }] : []),
                     { key: "history", label: "Lösch-Historie", icon: <HistoryIcon />, to: ROUTES.history },
-                    { key: "stats", label: "Statistik", icon: <StatsIcon />, to: ROUTES.stats },
+                    ...(features.stats ? [{ key: "stats", label: "Statistik", icon: <StatsIcon />, to: ROUTES.stats }] : []),
                     { key: "printers", label: "Drucker", icon: <PrinterIcon />, to: ROUTES.printers },
                     { key: "logout", label: "Abmelden", icon: <LogOutIcon />, onSelect: logout, tone: "danger", separated: true },
                   ]}
@@ -392,6 +399,7 @@ function ShellFrame() {
           open={menuOpen}
           onClose={() => setMenuOpen(false)}
           primary={primary}
+          secondary={secondary}
           deviceName={deviceName}
           warnings={warnings.total}
           shopping={shopping}

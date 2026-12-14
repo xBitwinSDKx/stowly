@@ -28,7 +28,7 @@ In `web/src`:
 ## Verträge
 
 - [`docs/sync-protokoll.md`](docs/sync-protokoll.md): Datenmodell, Sync-Aufruf, Befehle, Konfliktregeln, Einkaufsliste und automatische Einträge, ID-Vorrat, Anmeldung, Endpunkte, Fehlerformat, Zeit
-- [`docs/integrationen.md`](docs/integrationen.md): Zeitplan, Sicherungen, Web-Push, Home Assistant mit Bring!, Sensor, Umgebungsvariablen und Argumente des Servers, Such-Links und Vorschläge von Claude
+- [`docs/integrationen.md`](docs/integrationen.md): Zeitplan, Sicherungen, Web-Push, Home Assistant mit Bring!, Sensor, Umgebungsvariablen und Argumente des Servers, Such-Links und Vorschläge von Claude, seit 0.8.0 die Lese-Schnittstelle für andere Programme
 - [`docs/etiketten.md`](docs/etiketten.md): QR-Inhalte, Aufbau des Etiketts, Protokoll des Druckdienstes
 - [`docs/openapi.json`](docs/openapi.json) und `web/src/contract/api.gen.ts`: dieselben Datentypen für beide Seiten, erzeugt aus den Python-Modellen in `server/stowly/contract/` und `print/stowly_print/model.py`
 - [`docs/vectors.json`](docs/vectors.json): gemeinsame Beispiele, gegen die Server und Web-App getestet werden (auch Warnstufen nach dem MHD, die Reihenfolge nach FIFO und die automatischen Einträge der Einkaufsliste)

@@ -7,8 +7,9 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { CoreError, ROUTES, type Stats } from "@/contract";
+import { featuresOf } from "@/app/features";
 import { renderApp } from "@/app/render.test-setup";
-import type { MockCore } from "@/mock";
+import { createSampleData, type MockCore } from "@/mock";
 import { deviceTimeZone } from "@/ui";
 import { setTestViewport } from "@/ui/testing";
 
@@ -58,10 +59,16 @@ describe("Statistik", () => {
     expect(card("Anteil entsorgt")).toHaveTextContent(share(stats.discarded_share));
     expect(card("Anteil entsorgt")).toHaveTextContent(`(${String(stats.discarded)} von ${String(stats.consumed + stats.discarded)})`);
 
-    // Säulen mit Beschreibung; „falsch erfasst" zählt nicht, das steht dabei.
+    // Säulen mit Beschreibung; „falsch erfasst" zählt nicht, das steht dabei. Seit 0.8.0 fragt das
+    // Löschen nicht mehr nach dem Grund: Falsch Erfasstes zählt, bis der Grund geändert ist.
     expect(screen.getByRole("img", { name: chartSummary(stats) })).toBeInTheDocument();
     expect(screen.getByRole("list", { name: "Legende" })).toHaveTextContent("VerbrauchtEntsorgt");
-    expect(screen.getByText(/was als „falsch erfasst“ gelöscht wurde, zählt nicht mit/)).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Der Server zählt alle Packungen über die ganze Zeit\. Falsch Erfasstes zählt als verbraucht \(abgelaufen als entsorgt\), bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht\./,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Zur Lösch-Historie" })).toHaveAttribute("href", ROUTES.history);
 
     // Am häufigsten entsorgt, meiste zuerst; Platzhalter beim Barcode.
     const top = within(screen.getByRole("region", { name: "Am häufigsten entsorgt" })).getAllByRole("listitem");
@@ -137,7 +144,9 @@ describe("Statistik", () => {
     renderApp({ scenarios: ["stats-empty"] }, ROUTES.stats);
     await ready();
     expect(await screen.findByRole("heading", { name: "Nichts verbraucht oder entsorgt" })).toBeInTheDocument();
-    expect(screen.getByText(/wurde keine Packung als verbraucht oder entsorgt entnommen/)).toBeInTheDocument();
+    expect(screen.getByText(/wurde keine Packung als verbraucht oder entsorgt entnommen/)).toHaveTextContent(
+      /Sobald das geschieht, steht es hier\. Falsch Erfasstes zählt als verbraucht \(abgelaufen als entsorgt\), bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht\.$/,
+    );
     expect(screen.queryByRole("img")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Je Zone" })).not.toBeInTheDocument();
     // Ein anderer Zeitraum bleibt wählbar.
@@ -239,5 +248,41 @@ describe("Statistik", () => {
     await openFromStock();
     expect(window.location.pathname).toBe(ROUTES.stats);
     expect(document.title).toBe("Statistik · Stowly");
+  });
+});
+
+describe("Statistik ausgeschaltet (seit 0.8.0)", () => {
+  const SETTINGS_LINK = { name: "Zu den Einstellungen" };
+
+  it("zeigt statt der Zahlen den Weg zum Schalter und fragt den Server nicht", async () => {
+    const core = renderApp({ data: { settings: { ...createSampleData().settings, stats_enabled: false } } }, ROUTES.stats);
+    const load = vi.spyOn(core.stats, "load");
+    await ready();
+    expect(screen.getByRole("heading", { name: "Die Statistik ist ausgeschaltet" })).toBeInTheDocument();
+    expect(screen.getByText(/Der Schalter steht in den Einstellungen unter „Funktionen“ und gilt für alle Geräte\./)).toBeInTheDocument();
+    expect(screen.getByRole("link", SETTINGS_LINK)).toHaveAttribute("href", `${ROUTES.settings}#funktionen`);
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(screen.queryByRole("radiogroup", { name: "Zeitraum" })).not.toBeInTheDocument();
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it("wirkt sofort, wenn der Schalter auf diesem Gerät umgelegt wird, und lädt eingeschaltet wieder", async () => {
+    const core = renderApp({}, ROUTES.stats);
+    await loaded(core);
+    await act(() => core.settings.update({ stats_enabled: false }));
+    expect(featuresOf(core.data.settings.get()).stats).toBe(false);
+    expect(screen.getByRole("heading", { name: "Die Statistik ist ausgeschaltet" })).toBeInTheDocument();
+    expect(screen.queryByRole("img", { name: /^Säulen je Monat/ })).not.toBeInTheDocument();
+
+    await act(() => core.settings.update({ stats_enabled: true }));
+    expect(await screen.findByRole("img", { name: /^Säulen je Monat/ })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Die Statistik ist ausgeschaltet" })).not.toBeInTheDocument();
+  });
+
+  it("zählt einen fehlenden Schalter (Server vor 0.8.0) als an", async () => {
+    const { stats_enabled: _stats, ...settings } = createSampleData().settings;
+    const core = renderApp({ data: { settings } }, ROUTES.stats);
+    await loaded(core);
+    expect(screen.queryByRole("heading", { name: "Die Statistik ist ausgeschaltet" })).not.toBeInTheDocument();
   });
 });

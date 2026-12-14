@@ -29,7 +29,10 @@ fremdes in ``tls/``, hält ``pair`` an, bevor es den Code einlöst (``foreign_ce
 zeigt das geltende Zertifikat, spielt ein eigenes ein (``use_own_certificate``) oder stellt zurück auf das von
 Stowly (``use_stowly_certificate``). Bei eingeschaltetem Schreibschutz ändern ``pair`` und ``cert`` nichts.
 
-    python -m stowly_print cert [--own ZERTIFIKAT SCHLÜSSEL | --stowly]
+    python -m stowly_print cert [--own ZERTIFIKAT SCHLÜSSEL [--check | --no-restart] | --stowly]
+
+``pi/install.sh --cert`` nutzt dieselben Prüfungen (``check_own_certificate``) vor der Installation und legt die
+Dateien danach mit ``use_own_certificate`` nach ``eigen/``.
 
 Nur Standardbibliothek und die Kommandozeile von openssl: Auf einem frischen Pi läuft ``pair --start``,
 bevor irgendein Paket installiert ist. Der Server liest Codes mit ``normalise_code`` von hier.
@@ -1896,8 +1899,14 @@ def _config_for_cert(paths: Paths) -> ServiceConfig:
         ) from None
 
 
-def _switch_https(paths: Paths, config: ServiceConfig, certificate: Path, key: Path, now: datetime) -> None:
-    """Stellt ``[https]`` auf ``certificate`` und ``key``; ``host`` und ``port`` bleiben, wie sie sind."""
+def _switch_https(paths: Paths, config: ServiceConfig, certificate: Path, key: Path, now: datetime) -> bool:
+    """Stellt ``[https]`` auf ``certificate`` und ``key``; ``host`` und ``port`` bleiben, wie sie sind. Liefert, ob
+    es die Konfiguration geschrieben hat.
+
+    Nennt ``[https]`` schon genau diese Dateien, bleibt die Datei, wie sie ist, samt ihren Kommentaren: Derselbe
+    Befehl noch einmal lässt die .bak mit der Fassung davor stehen, und eine Konfiguration, die pi/install.sh mit
+    ``--cert`` gleich so angelegt hat, bekommt keine .bak (seit 0.8.0).
+    """
     https = config.https
     listener = Listener(
         host=https.host if https is not None else DEFAULT_HOST,
@@ -1905,14 +1914,13 @@ def _switch_https(paths: Paths, config: ServiceConfig, certificate: Path, key: P
         certificate=certificate,
         key=key,
     )
-    data = config_text(
-        dataclasses.replace(config, https=listener), paths.config.parent, header=CERT_HEADER
-    ).encode("utf-8")
-    if _same_content(paths.config, data):
-        # Derselbe Befehl noch einmal: Die .bak behält die Fassung davor.
-        return
+    switched = dataclasses.replace(config, https=listener)
+    if switched == config:
+        return False
+    data = config_text(switched, paths.config.parent, header=CERT_HEADER).encode("utf-8")
     keep_backup(paths.config, made=pairing_contents(paths), now=now)
     write_file(paths.config, data, mode=0o640, group=SERVICE_USER)
+    return True
 
 
 def _same_content(path: Path, data: bytes) -> bool:
@@ -1931,30 +1939,27 @@ def _own_directory(folder: Path) -> None:
         os.chmod(folder, 0o750)
 
 
-def use_own_certificate(
-    paths: Paths,
-    certificate: Path,
-    key: Path,
-    *,
-    now: Callable[[], datetime] = lambda: datetime.now(UTC),
-    service: ServiceControl | None = None,
-    read_only: Callable[[], bool] | None = None,
-    run: Run = subprocess.run,
-) -> list[str]:
-    """``cert --own``: prüft Zertifikat und Schlüssel, legt sie nach ``eigen/``, stellt ``[https]`` um und startet
-    den Dienst neu.
+@dataclass(frozen=True)
+class OwnCertificate:
+    """Ein eigenes Zertifikat samt Schlüssel, geprüft für ``cert --own`` (seit 0.8.0). ``chain`` und ``secret`` sind
+    genau die geprüften Bytes; sie kommen so nach ``eigen/``."""
 
-    Kopiert wird, damit der Dienst die Dateien sicher lesen kann: Er sieht /home, /root und /tmp nicht, und den
-    Schlüssel bekommt er mit 0600. Geprüft wird vorher: Der Schlüssel passt und hat kein Kennwort, das Zertifikat
-    gilt noch, erlaubt serverAuth und deckt mindestens eine Adresse der App. ``PairingError``, wenn etwas nicht
-    passt; dann ist nichts geändert. Liefert die Zeilen für die Konsole.
+    facts: CertificateFacts
+    chain: bytes
+    secret: bytes
+    notes: tuple[str, ...]  # nicht falsch, aber gut zu wissen
+
+
+def check_own_certificate(
+    paths: Paths, certificate: Path, key: Path, *, moment: datetime, run: Run = subprocess.run
+) -> OwnCertificate:
+    """Die Prüfungen von ``cert --own``, ohne etwas zu ändern: Der Schlüssel passt und hat kein Kennwort, das
+    Zertifikat gilt noch, erlaubt serverAuth, ist nicht das einer CA, enthält keinen privaten Schlüssel und deckt
+    mindestens eine Adresse der App (aus ``paths.state``). ``PairingError`` mit dem Grund, wenn etwas nicht passt.
+
+    Braucht weder root noch eine Konfiguration: So prüft pi/install.sh ``--cert`` und ``--key``, bevor es etwas
+    installiert (``cert --own … --check``), und legt sie danach mit ``use_own_certificate`` ab.
     """
-    command = f"{CERT_COMMAND} --own {certificate} {key}"
-    if not _root_or_windows():
-        raise PairingError(f"Das geht nur als root: {command}")
-    refuse_when_protected(read_only or write_protection, what="cert --own", again=f"{command} wiederholen")
-    config = _config_for_cert(paths)
-    moment = now()
     notes: list[str] = []
     try:
         check_pair(certificate, key)
@@ -1997,29 +2002,85 @@ def use_own_certificate(
             "Welche Adressen die App nutzt, steht noch nicht in pairing.json (das trägt erst neu koppeln mit "
             "0.8.0 ein); geprüft ist nur das Zertifikat selbst."
         )
+    return OwnCertificate(facts=facts, chain=chain, secret=secret, notes=tuple(notes))
+
+
+def own_certificate_check(
+    paths: Paths,
+    certificate: Path,
+    key: Path,
+    *,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    run: Run = subprocess.run,
+) -> list[str]:
+    """``cert --own … --check``: nur prüfen (``check_own_certificate``). Liefert die Zeilen für die Konsole."""
+    moment = now()
+    own = check_own_certificate(paths, certificate, key, moment=moment, run=run)
+    issuer = own.facts.issuer or "unbekannt"
+    return [
+        f"{certificate} und {key} taugen für HTTPS (Aussteller {issuer}, gültig bis "
+        f"{expiry_text(own.facts, moment)}).",
+        *(f"Hinweis: {note}" for note in own.notes),
+        f"Geprüft, geändert ist nichts. Einspielen: {CERT_COMMAND} --own {certificate} {key}",
+    ]
+
+
+def use_own_certificate(
+    paths: Paths,
+    certificate: Path,
+    key: Path,
+    *,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    service: ServiceControl | None = None,
+    read_only: Callable[[], bool] | None = None,
+    run: Run = subprocess.run,
+    restart: bool = True,
+) -> list[str]:
+    """``cert --own``: prüft Zertifikat und Schlüssel, legt sie nach ``eigen/``, stellt ``[https]`` um und startet
+    den Dienst neu.
+
+    Kopiert wird, damit der Dienst die Dateien sicher lesen kann: Er sieht /home, /root und /tmp nicht, und den
+    Schlüssel bekommt er mit 0600. Geprüft wird vorher wie in ``check_own_certificate``. ``PairingError``, wenn
+    etwas nicht passt; dann ist nichts geändert. Liefert die Zeilen für die Konsole.
+
+    ``restart`` False (``--no-restart``): Den Dienst startet pi/install.sh mit ``--cert`` danach selbst, mit dem
+    neuen Programm und dem Systemdienst, den es erst später einspielt.
+    """
+    command = f"{CERT_COMMAND} --own {certificate} {key}"
+    if not _root_or_windows():
+        raise PairingError(f"Das geht nur als root: {command}")
+    refuse_when_protected(read_only or write_protection, what="cert --own", again=f"{command} wiederholen")
+    config = _config_for_cert(paths)
+    moment = now()
+    own = check_own_certificate(paths, certificate, key, moment=moment, run=run)
 
     _own_directory(paths.own)
     target_certificate, target_key = paths.own / "pi.crt", paths.own / "pi.key"
     # Was in eigen/ liegt, stammt nie vom Koppeln: Jede ältere Fassung bleibt als Kopie. Dieselben Dateien noch
     # einmal ersetzen nichts; die .bak behält dann die Fassung davor.
-    for target, data in ((target_certificate, chain), (target_key, secret)):
+    for target, data in ((target_certificate, own.chain), (target_key, own.secret)):
         if not _same_content(target, data):
             keep_backup(target, made=(), now=moment)
-    write_file(target_certificate, chain, mode=0o644)
+    write_file(target_certificate, own.chain, mode=0o644)
     # Den Schlüssel liest nur der Dienst.
-    write_file(target_key, secret, mode=0o600, user=SERVICE_USER, group=SERVICE_USER)
+    write_file(target_key, own.secret, mode=0o600, user=SERVICE_USER, group=SERVICE_USER)
     for path in (target_certificate, target_key):
         problem = service_can_read(path)
         if problem is not None:
             raise PairingError(f"{problem} Die Konfiguration ist unverändert.")
-    _switch_https(paths, config, target_certificate, target_key, moment)
+    switched = _switch_https(paths, config, target_certificate, target_key, moment)
 
+    facts = own.facts
     issuer = facts.issuer or "unbekannt"
     lines = [
         f"Eigenes Zertifikat liegt in {paths.own} (Aussteller {issuer}, gültig bis {expiry_text(facts, moment)}).",
-        f"[https] in {paths.config} nutzt es; die bisherige Konfiguration liegt als {paths.config.name}.bak daneben.",
+        f"[https] in {paths.config} nutzt es; die bisherige Konfiguration liegt als {paths.config.name}.bak daneben."
+        if switched
+        else f"[https] in {paths.config} nutzt es schon.",
     ]
-    if (service or ServiceControl()).restart():
+    if not restart:
+        lines.append("Es gilt ab dem nächsten Start des Dienstes.")
+    elif (service or ServiceControl()).restart():
         lines.append("Der Dienst ist neu gestartet.")
     else:
         lines.append("Jetzt den Dienst neu starten: sudo systemctl restart stowly-print")
@@ -2027,7 +2088,7 @@ def use_own_certificate(
         "Neu koppeln lässt es stehen; das Zertifikat von Stowly liegt dann nur als Rückweg in tls/ "
         f"(zurück mit {CERT_COMMAND} --stowly)."
     )
-    lines += [f"Hinweis: {note}" for note in notes]
+    lines += [f"Hinweis: {note}" for note in own.notes]
     lines.append(f"Prüfen: {SELFTEST_COMMAND}")
     return lines
 

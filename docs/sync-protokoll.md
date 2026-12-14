@@ -92,7 +92,13 @@ Ein einziger Datensatz für alle Geräte.
 | `trash_retention_days` | Zahl 1–3650 | 30 | Aufbewahrungsdauer der Lösch-Historie |
 | `default_printer_id` | UUID \| null | null | Drucker für Zonen ohne eigenen |
 | `notify_time` | Text `"HH:MM"` | `"17:00"` | Uhrzeit der täglichen Push-Nachricht, `00:00` bis `23:59`, zweistellig. Sie gilt in der Zeitzone des Servers (`STOWLY_TIMEZONE`), nicht in der des Geräts ([`integrationen.md`](integrationen.md), Abschnitt 4.8). Seit Protokoll 2. |
+| `cook_enabled` | Wahrheitswert | `true` | „Was koche ich?“ an. Seit 0.8.0, wie die drei folgenden. |
+| `ai_enabled` | Wahrheitswert | `true` | Vorschläge von Claude an; wirksam nur zusammen mit `cook_enabled`. Aus lehnt der Server Vorschläge und die Prüfung des Schlüssels ab (11.13). |
+| `shopping_enabled` | Wahrheitswert | `true` | Einkaufsliste an. Aus ruht sie: Bring! bekommt nichts, und der Sensor meldet sie leer ([`integrationen.md`](integrationen.md), 5.4 und 6.1). |
+| `stats_enabled` | Wahrheitswert | `true` | Statistik an; nur für die App. |
 | `updated_at` | Zeitstempel | | |
+
+Die vier Schalter haben je eine eigene Feld-Uhr wie `notify_time`; so überschreiben sich zwei Geräte nicht, die verschiedene Schalter umlegen. Nur ein ausdrückliches `false` schaltet aus. Fehlt ein Wert oder ist er unlesbar, gilt die Funktion als an, in der App (`featuresOf`, `web/src/app/features.ts`) wie am Server (`stowly/features.py`). Was jeweils verschwindet: [`betrieb.md`](betrieb.md), Abschnitt 22.
 
 Verweise auf Zonen und Drucker in Einstellungen und Zonen prüft der Server nicht. Zeigt ein Verweis ins Leere oder auf etwas Gelöschtes, gilt er als `null` (Primärzone: die erste Zone der Reihenfolge).
 
@@ -295,6 +301,12 @@ Derzeit `2`. Jede Änderung, die eine ältere App oder einen älteren Server fal
 
 **Der Umstieg in der App:** Ihre lokale Datenbank (Version 3) lädt beim ersten Start einmal alles neu (`dataset_id: null`, `cursor: 0`, 6.4), behält aber Outbox, Geräte-Einstellungen und Anmeldung: Ihre gespeicherten Datensätze aus Protokoll 1 kennen `min_stock`, `notify_time` und die Einkaufsliste noch nicht. Antwortet der Server mit 409 `protocol_mismatch` und meldet eine höhere Version (`details.server` größer als die eigene), sucht die App sofort nach einer neuen Version von sich selbst (Service Worker), nicht erst beim stündlichen Nachsehen (`web/src/core/pwa/updates.ts`). Der Server legt beim Hochziehen der Datenbank (Migration 0003) nichts in die Änderungsfolge: Geräte mit Protokoll 1 können ohnehin nicht abgleichen, und jede App mit Protokoll 2 lädt beim Umstieg alles neu.
 
+**Seit 0.8.0 bleibt es bei Protokoll 2.** Alles Neue ist freiwillig:
+
+- Die vier Schalter (3.4) sind neue Schlüssel in `HouseholdSettings` und in `settings.update` (6.6). Eine ältere App sendet ihre Befehle ohne sie und ändert sie damit nicht; die zusätzlichen Felder in den Antworten stören sie nicht.
+- Läuft nach einem Rückweg ein Server vor 0.8.0, lehnt er nur den Befehl ab, der einen der neuen Schlüssel enthält (`invalid`, ein unbekanntes Feld). Die übrigen Befehle gelten wie sonst. Die App nimmt den Schalter dann zurück und sagt es.
+- Die Lese-Schnittstelle (11.14) liegt außerhalb des Sync.
+
 ### 6.6 Katalog der Befehle
 
 Jeder Befehl hat `id` (UUID, vom Gerät erzeugt), `at` (Geräteuhr im Moment der Änderung) und `type`. Unbekannte Felder sind ein Fehler (`invalid`). Maßgeblich für Feldnamen und Formate ist `server/stowly/contract/commands.py`.
@@ -315,7 +327,7 @@ Jeder Befehl hat `id` (UUID, vom Gerät erzeugt), `at` (Geräteuhr im Moment der
 | `zone.create` | `zone_id`, `name`, `icon` ("box"), `color` (null), `sort` (0), `printer_id` (null) | Legt die Zone an | `id_conflict` |
 | `zone.update` | `zone_id`, `changes { name?, icon?, color?, sort?, printer_id? }` | Feldänderungen (7.1). Eine neue Reihenfolge sind mehrere `zone.update` mit `sort`. | `not_found` (auch gelöscht) |
 | `zone.delete` | `zone_id`, `move_to` | Löscht die Zone und verschiebt ihre Packungen (7.4); ohne Wirkung, wenn sie schon gelöscht ist | `not_found`, `invalid` (`move_to` ist dieselbe Zone), `last_zone` |
-| `settings.update` | `changes { zone_mode?, primary_zone_id?, warn_days?, trash_retention_days?, default_printer_id?, notify_time? }` | Feldänderungen (7.1) | – |
+| `settings.update` | `changes { zone_mode?, primary_zone_id?, warn_days?, trash_retention_days?, default_printer_id?, notify_time?, cook_enabled?, ai_enabled?, shopping_enabled?, stats_enabled? }` (die vier Schalter seit 0.8.0, 3.4) | Feldänderungen (7.1) | – |
 | `printer.create` | `printer_id`, `name`, `connection`, `server` oder `direct` | Legt den Drucker an | `id_conflict` |
 | `printer.update` | `printer_id`, `changes { name?, server?, direct? }` | Feldänderungen (7.1); die Art der Verbindung ändert sich nie | `not_found` (auch gelöscht), `invalid` (Objekt passt nicht zur Verbindung) |
 | `printer.delete` | `printer_id` | Markiert den Drucker als gelöscht und setzt Verweise in Zonen und Einstellungen auf `null`; ohne Wirkung, wenn schon gelöscht | `not_found` |
@@ -646,6 +658,11 @@ Alle Pfade, Parameter und Schemata stehen maschinenlesbar in [`openapi.json`](op
 | `POST /api/server-config/ai/check` | Token | `AiCheckInput { key, model }`; 200 `AiCheck`, `Cache-Control: no-store`; 422, 429 `rate_limited`, 503 `not_configured` (11.13) |
 | `POST /api/cook/ideas` | Token | `CookIdeasInput { wish, focus }`; 202 `CookJob`, `Cache-Control: no-store`; 409 `conflict` bei leerem Bestand, 422, 429 `rate_limited`, 503 `not_configured` (11.13) |
 | `GET /api/cook/ideas/{job_id}` | Token | 200 `CookJob`, `Cache-Control: no-store`; 404 (11.13) |
+| `GET /api/read-tokens` | Token | 200 `ReadTokenList`, `Cache-Control: no-store` (11.14) |
+| `POST /api/read-tokens` | Token | `ReadTokenCreate { name, kind }`; 201 `ReadTokenCreated`, `Cache-Control: no-store`; 409 `conflict` bei 20 Zugängen, 422 (11.14) |
+| `DELETE /api/read-tokens/{id}` | Token | 204; 404 (11.14) |
+| `GET /api/read/v1/expiring?days=&expired=&zone=` | Lese-Zugang der Art `api`, kein Geräte-Token | 200 `ReadExpiring`, `Cache-Control: no-store`; 400, 401, 422, 429 `rate_limited` (11.14) |
+| `GET /api/read/v1/calendar/{schlüssel}.ics` | Lese-Zugang der Art `calendar`, in der Adresse | 200 `text/calendar`, `Cache-Control: no-store`; 404, 429 `rate_limited` (11.14) |
 | `PUT /api/restore/upload` | Token, beim ersten Start offen | Rumpf: die Datei (`application/octet-stream`), höchstens 512 MiB; 201 `RestoreUpload { upload_id, kind, size }`; 400, 401, 409, 413, 422, 429 (11.9) |
 | `POST /api/restore/check` | wie oben | `RestoreCheckInput { upload_id, identity }`; 200 `RestorePreview`; 400, 401, 404, 409, 413, 422 mit `details.reason`, 429 (11.9) |
 | `POST /api/restore/apply` | wie oben | `RestoreApplyInput { restore_id, password, device_name }`; 202 `RestoreApplied { login }`; 400, 401 (auch `invalid_password`), 404, 409, 422, 429, 503 (11.9) |
@@ -664,7 +681,7 @@ Alle Pfade, Parameter und Schemata stehen maschinenlesbar in [`openapi.json`](op
 - **Bilder sind ohne Anmeldung abrufbar**, weil `<img>` keinen `Authorization`-Kopf senden kann. Die Kennung ist der Hash des Inhalts und nicht zu erraten; ausgeliefert werden nur Vorschaubilder aus Open Food Facts, als JPEG, PNG oder WebP und nur, wenn die Bytes zum Typ passen, so, dass der Browser sie nur als Bild nimmt (`sandbox`, `nosniff`). Selbst ein Bild aus einer gefälschten Sicherung liefe so nie als Seite unter dem Ursprung von Stowly.
 - **Sicherung:** eine in sich stimmige Kopie der ganzen Datenbank (`sqlite3.Connection.backup`), seit 0.4.0 nur noch verschlüsselt im Ordner der Sicherungen ([`integrationen.md`](integrationen.md), 3); die unverschlüsselte (`GET /api/backup`) gibt es nicht mehr. Die Kopie bekommt eine **neue `dataset_id`**. Wird sie eingespielt (11.9), antwortet der Server allen Geräten mit `reset: true`; sie holen den Bestand vollständig neu und senden ihre Outbox erneut. Befehle, die schon in der Sicherung stecken, erkennt der Server als bekannt.
 - Unbekannte Pfade unter `/api` antworten mit 404 im Fehlerformat. Alles außerhalb von `/api` und `/print` liefert die Web-App (Datei oder `index.html`).
-- **Seit Stufe 2** kommen Statistik, Sensor, Push und der Zustand der Integrationen dazu (11.1 bis 11.4), seit 0.4.0 Sicherung jetzt, Zurückspielen und Home Assistant aus der App (11.9, 11.10), seit 0.6.0 die Vorschläge von Claude (11.13). Die Pfade, Methoden, `operation_id`, Modelle und die Beschreibungen in `server/stowly/api/` sind Vertrag (sie stehen in `openapi.json`); umsetzen heißt, den Rumpf der Funktion zu füllen.
+- **Seit Stufe 2** kommen Statistik, Sensor, Push und der Zustand der Integrationen dazu (11.1 bis 11.4), seit 0.4.0 Sicherung jetzt, Zurückspielen und Home Assistant aus der App (11.9, 11.10), seit 0.6.0 die Vorschläge von Claude (11.13), seit 0.8.0 die Lese-Schnittstelle (11.14). Die Pfade, Methoden, `operation_id`, Modelle und die Beschreibungen in `server/stowly/api/` sind Vertrag (sie stehen in `openapi.json`); umsetzen heißt, den Rumpf der Funktion zu füllen.
 
 ### 11.1 Statistik
 
@@ -908,7 +925,7 @@ Vorschläge von Claude über die Anthropic-API, mit dem API-Schlüssel des Haush
 | `GET /api/server-config/ai` | `AiConfig`: `source` des Schlüssels (`app`: aus der App; `default`: keiner), `key_set`, `key_set_at`, `model` mit `model_source`, `configured`, `problem`, `used_today` und `daily_limit`. Nie der Schlüssel, auch kein Teil davon. |
 | `PATCH /api/server-config/ai` mit `AiConfigChanges { key, model }` | Nur vorhandene Felder zählen; `key: null` entfernt den Schlüssel. Antwort `AiConfig`. 422 an `["body", "key"]` bei falscher Form, nie mit dem Wert; 500, wenn er sich nicht speichern lässt, dann ändert sich nichts. `server.config_changed` nennt `ai_key_set_at` oder `ai_model` (Abschnitt 12). |
 | `POST /api/server-config/ai/check` mit `AiCheckInput { key, model }` | Prüft bei Anthropic und speichert nichts; ohne Felder Schlüssel und Modell, die wirken. Antwort `AiCheck { state, message, model }`: Was Anthropic sagt, steht in `state`, nicht im HTTP-Status. 422 bei falscher Form; 429 `rate_limited`, wenn schon eine Prüfung läuft oder die letzte weniger als 3 Sekunden her ist; 503 `not_configured` ohne Schlüssel. |
-| `POST /api/cook/ideas` mit `CookIdeasInput { wish, focus }` | 202 `CookJob` mit `state: running`. Geprüft in dieser Reihenfolge: 422 bei falscher Eingabe (`wish` höchstens 200 Zeichen, `focus` höchstens 5 Kennungen); 503 `not_configured` ohne wirksamen Schlüssel, mit `details.reason` `missing` oder `lost` (nach dem Zurückspielen); 409 `conflict`, wenn kein Produkt mit Namen im Bestand ist; 429 `rate_limited` mit `details.reason` `busy`, `too_soon` oder `daily_limit` und `retry_after_s`. Erst danach zählt die Anfrage für heute. |
+| `POST /api/cook/ideas` mit `CookIdeasInput { wish, focus }` | 202 `CookJob` mit `state: running`. Geprüft in dieser Reihenfolge: 422 bei falscher Eingabe (`wish` höchstens 200 Zeichen, `focus` höchstens 5 Kennungen); 503 `not_configured` mit `details.reason` `disabled`, wenn die KI ausgeschaltet ist (seit 0.8.0), sonst ohne wirksamen Schlüssel mit `missing` oder `lost` (nach dem Zurückspielen); 409 `conflict`, wenn kein Produkt mit Namen im Bestand ist; 429 `rate_limited` mit `details.reason` `busy`, `too_soon` oder `daily_limit` und `retry_after_s`. Erst danach zählt die Anfrage für heute. |
 | `GET /api/cook/ideas/{job_id}` | 200 `CookJob`: `running`, `done` mit `result` oder `failed` mit `problem`, dazu `used_today` und `daily_limit`. 404, wenn es den Auftrag nicht (mehr) gibt oder er einem anderen Gerät gehört. |
 
 - **`focus`:** die gewählten Zutaten als Kennungen von Produkten. Nur Produkte im Bestand zählen; die übrigen übergeht der Server.
@@ -920,6 +937,13 @@ Vorschläge von Claude über die Anthropic-API, mit dem API-Schlüssel des Haush
 - **`CookProblem { reason, message, retry_after_s, category }`:** Fehler von Anthropic sind kein HTTP-Fehler, sondern stehen hier. `reason` ist eine von `refused`, `key_rejected`, `forbidden`, `billing`, `model_unavailable`, `busy`, `unavailable`, `unreachable`, `timeout`, `incomplete` und `error` ([`integrationen.md`](integrationen.md), 13.6); `category` nur bei `refused`.
 - **Aufträge** leben nur im Speicher des Servers: 15 Minuten lang (`COOK_JOB_TTL_S`) und nur bis zum Neustart; danach 404.
 - **Außerhalb des Sync:** Protokoll 2 bleibt. „Fehlendes auf die Einkaufsliste“ schreibt gewöhnliche Befehle `shopping_item.create` mit `text` (6.6).
+- **KI aus** (seit 0.8.0, `ai_enabled` oder `cook_enabled` ist `false`, 3.4): `GET /api/server-config/ai` meldet `configured: false` und in `problem` einen Satz; `key_set` bleibt. `POST /api/cook/ideas` (nach 422) und `POST /api/server-config/ai/check` (nach 422 für einen Schlüssel in falscher Form) antworten vor allem anderen mit 503 `not_configured` und `details.reason: "disabled"`, auch für eine ältere App. Der Schlüssel bleibt gespeichert. Die Sätze: [`integrationen.md`](integrationen.md), 13.2.
+
+### 11.14 Lese-Schnittstelle (seit 0.8.0)
+
+Andere Programme lesen über eigene Zugänge, was bald abläuft: `GET /api/read/v1/expiring` als JSON und `GET /api/read/v1/calendar/{schlüssel}.ics` als Kalender-Abo. Ein Lese-Zugang ist kein Gerät: Er gilt nur zum Lesen und je Art nur für einen der beiden Pfade, und dort gilt weder ein Geräte- noch der Sensor-Token. Verwaltet werden die Zugänge mit einem Geräte-Token unter `/api/read-tokens`: Liste, Anlegen (höchstens 20, den Schlüssel gibt es nur in dieser Antwort) und Löschen. Alle Antworten tragen `Cache-Control: no-store`, auch Fehler; CORS gibt es nicht. Vertrag mit Parametern, Feldern, Fehlern und Bremse: [`integrationen.md`](integrationen.md), Abschnitt 14.
+
+Außerhalb des Sync: Protokoll 2 bleibt. Die Zugänge stehen in der Tabelle `read_tokens` (15); die Geräte sehen sie nur über `GET /api/read-tokens`.
 
 ## 12. Ereignisprotokoll
 
@@ -963,7 +987,7 @@ Der Server schreibt zu jeder Wirkung eines Befehls mindestens einen Eintrag in `
 | `product.shopping_lock` | `product` | `lock`: der Zeitpunkt der Sperre oder `null` (aufgehoben), `old` |
 | `printer.paired` | `printer` | `created` (neu angelegt oder übernommen), `name`, `direct` ohne Token, `token_changed`, `hostname`, `addresses` (gemeldet), `sans` (signiert), `serial`, `not_after`, `pairing_id` (11.8) |
 
-**Einrichtung und Kopplung** (11.6 bis 11.8) stehen mit dem Gerät, das sie ausgelöst hat, ohne `command_id`:
+**Einrichtung und Kopplung** (11.6 bis 11.8, seit 0.8.0 auch die Lese-Zugänge, 11.14) stehen mit dem Gerät, das sie ausgelöst hat, ohne `command_id`:
 
 | `type` | `entity` | `data` |
 |---|---|---|
@@ -974,6 +998,7 @@ Der Server schreibt zu jeder Wirkung eines Befehls mindestens einen Eintrag in `
 | `pi_pairing.created` | `pi_pairing` | `printer_id` (gewählt oder `null`) |
 | `pi_pairing.cancelled` | `pi_pairing` | `reason`: `user` oder `replaced` (ein neuerer Code) |
 | `labels.changed` | `labels` (`entity_id`: `design`) | `paper`, `default` (`true` nach dem Zurücksetzen oder wenn genau die Vorgabe gespeichert wurde), `templates`: die Schlüssel der Vorlagen mit neuem `hash`; seit 0.5.0, 11.11. Ein Speichern ohne Wirkung schreibt keinen Eintrag |
+| `read_token.created`, `read_token.deleted` | `read_token` | `name`, `kind`; nie der Schlüssel (seit 0.8.0, 11.14) |
 
 Das Zusammenführen vermerkt die mitgewanderten Einträge in `product.merged` (`shopping_items`: Anzahl).
 
@@ -997,10 +1022,10 @@ Jede Fehlerantwort unter `/api` hat denselben Rumpf (`ErrorBody`):
 | 409 | `conflict` | Zustand passt nicht zur Anfrage (etwa: Update schon angefordert, kein Produkt im Bestand für Vorschläge von Claude) | `conflict` |
 | 409 | `protocol_mismatch` | verschiedene Protokollversionen; `details: { server, client }` | `protocol_mismatch` |
 | 413 | `payload_too_large` | zu viele Befehle, zu großer Rumpf, auch ohne `Content-Length`; eine Sicherung über 512 MiB bzw. entpackt über 2 GiB (11.9) | `internal` |
-| 429 | `rate_limited` | zu viele Fehlversuche bei der Anmeldung (auch beim Passwort zum Zurückspielen oder zum Hinzufügen eines Schlüssels), zu viele Testnachrichten (11.3), zu häufiges Suchen nach Updates (11.5), „Jetzt sichern" öfter als einmal je Minute, Zurückspielen (11.9), Prüfung der Verbindung zu HA (11.10), Vorschläge von Claude (eine Anfrage zugleich, 30 Sekunden je Gerät, 20 am Tag; `details.reason`) und die Prüfung des API-Schlüssels (11.13); `Retry-After`, `details.retry_after_s` | `rate_limited` mit `details.retry_after_s` |
+| 429 | `rate_limited` | zu viele Fehlversuche bei der Anmeldung (auch beim Passwort zum Zurückspielen oder zum Hinzufügen eines Schlüssels), zu viele Testnachrichten (11.3), zu häufiges Suchen nach Updates (11.5), „Jetzt sichern" öfter als einmal je Minute, Zurückspielen (11.9), Prüfung der Verbindung zu HA (11.10), Vorschläge von Claude (eine Anfrage zugleich, 30 Sekunden je Gerät, 20 am Tag; `details.reason`) und die Prüfung des API-Schlüssels (11.13), seit 0.8.0 die Lese-Schnittstelle (60 Abrufe je Minute und Zugang, 11.14); `Retry-After`, `details.retry_after_s` | `rate_limited` mit `details.retry_after_s` |
 | 500 | `internal` | Fehler im Server; Einzelheiten nur im Log | `internal` |
 | 501 | `not_implemented` | Endpunkt ist noch nicht umgesetzt | `not_supported` |
-| 503 | `not_configured` | Es gibt noch kein Passwort, oder eine Integration, die der Aufruf braucht, ist nicht eingerichtet: Push (kein Kontakt), Sensor (kein Sensor-Token), Updates (aus, oder der Updater meldet sich nicht), Pi koppeln (keine nutzbare CA oder kein Paket), „Jetzt sichern" (kein Schlüssel oder kein brauchbarer Ordner), Zurückspielen (kein Neustart möglich), Vorschläge von Claude und ihre Prüfung (kein API-Schlüssel, 11.13) | `not_configured` |
+| 503 | `not_configured` | Es gibt noch kein Passwort, oder eine Integration, die der Aufruf braucht, ist nicht eingerichtet: Push (kein Kontakt), Sensor (kein Sensor-Token), Updates (aus, oder der Updater meldet sich nicht), Pi koppeln (keine nutzbare CA oder kein Paket), „Jetzt sichern" (kein Schlüssel oder kein brauchbarer Ordner), Zurückspielen (kein Neustart möglich), Vorschläge von Claude und ihre Prüfung (kein API-Schlüssel, 11.13; seit 0.8.0 auch ausgeschaltet, mit `details.reason: "disabled"`) | `not_configured` |
 
 `message` ist deutscher Klartext und als Rückfall anzeigbar. Die App unterscheidet nach `code` und zeigt dazu ihren eigenen Text; die letzte Spalte nennt, als welchen Fehler ihr Kern die Antwort an die Oberfläche weitergibt (`web/src/core/http.ts`). Eine Fehlerantwort ohne diesen Rumpf stammt nicht vom Stowly-Server und gilt in der App als `offline` (Abschnitt 9.2). Im Server: `raise ApiError(status, ErrorCode.X, "…")` aus `stowly/errors.py`. Unbekannte Pfade unter `/api` und `/print` antworten bei jeder Methode mit 404, ein bekannter Pfad mit falscher Methode mit 405 und der Kopfzeile `Allow`; 401 trägt `WWW-Authenticate: Bearer`.
 
@@ -1052,6 +1077,8 @@ Das Schema steht in `server/stowly/migrations/` und ist Teil dieses Vertrags: `0
 | `0003_shopping_push_jobs.sql` | Stufe 2: `products.min_stock` und `products.shopping_lock_at` (Sperre, 7.6), die Tabellen `shopping_items`, `push_subscriptions`, `push_notices`, `ha_links` und `job_runs`, die Einstellung `notify_time` (`"17:00"`) für Datenbanken, die schon Einstellungen haben. Ändert nichts an der Änderungsfolge. |
 | `0004_setup.sql` | Einrichtung: die Tabellen `server_config` (Einstellungen des Servers aus der App und was er über sich lernt) und `pi_pairings` (Kopplungen eines Pi). Datenbanken, die schon Geräte haben, gelten als eingerichtet (`setup_finished_at`). Ändert nichts an der Änderungsfolge. |
 | `0005_application_id.sql` | Stufe B der Einrichtung: `PRAGMA application_id` = „STOW" (`0x53544F57`). Daran erkennt das Zurückspielen eine Datenbank von Stowly (11.9); ältere Kopien haben 0 und gelten ebenso. Ändert keine Tabelle und nichts an der Änderungsfolge. |
+| `0006_label_design.sql` | Etiketten gestalten (0.5.0): die Tabelle `label_design` mit der Gestaltung des Haushalts, höchstens eine Zeile, nicht im Sync (11.11). Ändert nichts an der Änderungsfolge. |
+| `0007_features_read_tokens.sql` | 0.8.0: die vier Schalter (3.4) mit `true` für Datenbanken, die schon Einstellungen haben; `updated_at` bleibt der bisherige Stand, und `settings_rev` steigt nicht. Dazu die Tabelle `read_tokens` (11.14). Ändert nichts an der Änderungsfolge. |
 
 | Tabelle | Inhalt |
 |---|---|
@@ -1067,11 +1094,13 @@ Das Schema steht in `server/stowly/migrations/` und ist Teil dieses Vertrags: `0
 | `id_reservations` | reservierte, noch unbenutzte Packungs-IDs |
 | `off_lookups`, `images` | Open Food Facts: Warteschlange, Ergebnisse, Bilder |
 | `printers`, `printer_status`, `print_jobs`, `label_templates` | Druck |
+| `label_design` | die Gestaltung der Etiketten des Haushalts, eine Zeile, nicht im Sync (11.11) |
 | `push_subscriptions`, `push_notices` | Push: Abo je Gerät; welche Packung schon in einer Tagesnachricht stand ([`integrationen.md`](integrationen.md), 4) |
 | `ha_links` | Home Assistant und Bring!: was Stowly je Artikel zuletzt geschrieben und gesehen hat ([`integrationen.md`](integrationen.md), 5.3) |
 | `job_runs` | Zeitplan: je Aufgabe der letzte Lauf ([`integrationen.md`](integrationen.md), 1) |
 | `server_config` | Einstellungen des Servers aus der App und Gelerntes (Adressen, Ports, Fortschritt des Assistenten), seit 0.4.0 auch Sicherung, Adresse und Liste von HA und Merker ohne Geheimnis (`ha_token_set_at`, `ha_sensor_set_at`, `ha_links_entity`), je Schlüssel ein JSON-Wert; nie ein Geheimnis (11.6, 11.7, 11.10) |
 | `pi_pairings` | Kopplungen eines Pi: Hash des Codes, Fristen, was der Pi gemeldet hat, die Antwort an ihn (11.8) |
+| `read_tokens` | Lese-Zugänge (seit 0.8.0): Name, Art, SHA-256 des Schlüssels, angelegt wann und auf welchem Gerät (Kennung und Name von damals, ohne Fremdschlüssel), zuletzt benutzt, gelöscht. Gelöscht wird nie physisch. Nicht im Sync (11.14) |
 
 Nicht in der Datenbank, aber im selben Datenordner: `/data/tls` (CA und Zertifikat), `/data/secrets` (Tokens aus der App, 11.10), `/data/restore` (Zurückspielen, 11.9), `/data/print` und `/data/update`. Keiner davon steht in einer Sicherung.
 

@@ -377,6 +377,8 @@ BASH = shutil.which("bash")
         (["--pair", SERVER, "AB"], "kein Kopplungscode"),
         (["--pair", SERVER, "ABCD-EFGH;reboot"], "kein Kopplungscode"),
         (["--pair", SERVER, "ABCD-EFGH", "--cert", "pi.crt", "--key", "pi.key"], "passen nicht zu --pair"),
+        # Seit 0.8.0: Ein eigenes Zertifikat kommt nach dem Koppeln mit cert --own.
+        (["--pair", SERVER, "ABCD-EFGH", "--cert", "pi.crt", "--key", "pi.key"], "danach cert --own ein"),
     ],
 )
 def test_install_sh_checks_the_pairing_arguments_before_anything_else(tmp_path, arguments, message):

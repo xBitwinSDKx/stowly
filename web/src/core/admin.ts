@@ -1,15 +1,20 @@
 /**
  * Verwaltung des Servers aus der App (Einrichtung, Stufe B; docs/plan-einrichtung-b.md, 1 und 3):
- * „Jetzt sichern", die Sicherungen im Ordner und Home Assistant samt Sensor-Token.
+ * „Jetzt sichern", die Sicherungen im Ordner und Home Assistant samt Sensor-Token. Seit 0.8.0 die
+ * Zugänge für andere Programme (docs/plan-0.8.md, Teil 6).
  *
  * Ein eigener, nachgeladener Teil des Kerns: `createCore` holt ihn erst beim ersten Aufruf
  * (index.ts, `later`). So bleibt er aus dem Hauptpaket. Alles braucht den Server und eine
  * Anmeldung (`CoreRuntime.server`); gespeichert wird hier nichts.
  */
 import {
+  checkReadTokenCreate,
   CoreError,
   ENDPOINTS,
+  isCoreError,
   LIMITS,
+  READ_TOKEN_TEXTS,
+  readTokensFull,
   type BackupApi,
   type BackupFile,
   type HaCheck,
@@ -18,6 +23,11 @@ import {
   type HaConfigApi,
   type HaConfigChanges,
   type HaSensorToken,
+  type ReadToken,
+  type ReadTokenCreate,
+  type ReadTokenCreated,
+  type ReadTokenList,
+  type ReadTokensApi,
 } from "@/contract";
 
 import type { CoreRuntime } from "./api/runtime";
@@ -75,6 +85,46 @@ function isHaCheck(value: unknown): value is HaCheck {
 
 function isSensorToken(value: unknown): value is HaSensorToken {
   return isRecord(value) && isText(value.token) && value.token !== "";
+}
+
+function isReadToken(value: unknown): value is ReadToken {
+  return (
+    isRecord(value) &&
+    isText(value.id) &&
+    isText(value.name) &&
+    (value.kind === "api" || value.kind === "calendar") &&
+    isText(value.created_at) &&
+    isTextOrNull(value.created_by) &&
+    isTextOrNull(value.created_by_id) &&
+    isTextOrNull(value.last_used_at)
+  );
+}
+
+function isReadTokenList(value: unknown): value is ReadTokenList {
+  return isRecord(value) && Array.isArray(value.tokens) && value.tokens.every(isReadToken) && isCount(value.limit);
+}
+
+function isReadTokenCreated(value: unknown): value is ReadTokenCreated {
+  return isRecord(value) && isReadToken(value.token) && isText(value.secret) && value.secret !== "" && isText(value.path) && value.path.startsWith("/");
+}
+
+/**
+ * Die Fehler der Zugänge in klaren Sätzen. Ein Server vor 0.8.0 kennt die Pfade nicht und antwortet
+ * 404 wie auf jeden unbekannten Aufruf (die Nachbildung mit 501): Beim Lesen und Anlegen heißt das
+ * „kennt er noch nicht", beim Löschen „gibt es nicht mehr".
+ */
+function readTokenError(error: unknown, removing: boolean): unknown {
+  if (isCoreError(error, "not_found")) {
+    return removing ? new CoreError("not_found", READ_TOKEN_TEXTS.gone, error.details) : new CoreError("not_supported", READ_TOKEN_TEXTS.unsupported, error.details);
+  }
+  if (isCoreError(error, "not_supported")) {
+    return new CoreError("not_supported", READ_TOKEN_TEXTS.unsupported, error.details);
+  }
+  if (isCoreError(error, "conflict")) {
+    const limit = typeof error.details.limit === "number" ? error.details.limit : LIMITS.read_tokens;
+    return new CoreError("conflict", readTokensFull(limit), { ...error.details, limit });
+  }
+  return error;
 }
 
 function invalid(field: "url" | "entity" | "token", message: string): CoreError {
@@ -142,6 +192,19 @@ class AdminClient extends ApiClient {
   async deleteSensorToken(token: string): Promise<void> {
     await this.call(ENDPOINTS.delete_ha_sensor_token, ENDPOINTS.delete_ha_sensor_token.path, { token, timeoutMs: REQUEST_TIMEOUT_MS }, async () => undefined);
   }
+
+  readTokens(token: string): Promise<ReadTokenList> {
+    return this.checked(ENDPOINTS.list_read_tokens, ENDPOINTS.list_read_tokens.path, { token, timeoutMs: REQUEST_TIMEOUT_MS }, isReadTokenList);
+  }
+
+  createReadToken(token: string, input: ReadTokenCreate): Promise<ReadTokenCreated> {
+    return this.checked(ENDPOINTS.create_read_token, ENDPOINTS.create_read_token.path, { token, body: input, timeoutMs: REQUEST_TIMEOUT_MS }, isReadTokenCreated);
+  }
+
+  async deleteReadToken(token: string, id: string): Promise<void> {
+    const path = ENDPOINTS.delete_read_token.path.replace("{token_id}", encodeURIComponent(id));
+    await this.call(ENDPOINTS.delete_read_token, path, { token, timeoutMs: REQUEST_TIMEOUT_MS }, async () => undefined);
+  }
 }
 
 /** Nur die vorhandenen Felder, vorab geprüft und ohne Leerraum am Rand; null bleibt null (entfernen). */
@@ -173,12 +236,21 @@ function cleanCheck(input: HaCheckInput | undefined): HaCheckInput {
 export interface Admin {
   backup: BackupApi;
   haConfig: HaConfigApi;
+  readTokens: ReadTokensApi;
 }
 
-/** Sicherung und Home Assistant für `createCore`; `fetchFn` ist das `fetch` des Kerns. */
+/** Sicherung, Home Assistant und die Zugänge für andere Programme für `createCore`; `fetchFn` ist das `fetch` des Kerns. */
 export function createAdmin(runtime: CoreRuntime, fetchFn: FetchLike): Admin {
   const client = new AdminClient(fetchFn);
   const server = runtime.server.bind(runtime);
+  /** Ein Aufruf der Zugänge, mit den Fehlern in ihren Sätzen. */
+  const readTokens = async <T>(run: (token: string) => Promise<T>, removing = false): Promise<T> => {
+    try {
+      return await server(run);
+    } catch (error) {
+      throw readTokenError(error, removing);
+    }
+  };
   return {
     backup: {
       run: () => server((token) => client.runBackup(token)),
@@ -202,6 +274,19 @@ export function createAdmin(runtime: CoreRuntime, fetchFn: FetchLike): Admin {
       sensorToken: () => server((token) => client.sensorToken(token, false)),
       createSensorToken: () => server((token) => client.sensorToken(token, true)),
       deleteSensorToken: () => server((token) => client.deleteSensorToken(token)),
+    },
+    readTokens: {
+      list: () => readTokens((token) => client.readTokens(token)),
+      async create(input) {
+        const wanted = checkReadTokenCreate(input);
+        return readTokens((token) => client.createReadToken(token, wanted));
+      },
+      async remove(id) {
+        if (typeof id !== "string" || id === "") {
+          throw new CoreError("not_found", READ_TOKEN_TEXTS.gone);
+        }
+        return readTokens((token) => client.deleteReadToken(token, id), true);
+      },
     },
   };
 }

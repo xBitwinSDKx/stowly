@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 
-import { formatTimestamp, HA_MIRROR_DELAY_S, HA_SYNC_INTERVAL_S, useCore, type HaConfig, type HaStatus } from "@/contract";
-import { List, ListRow, Notice, plural, Section, timeAgo, useNow, useVisibleInterval } from "@/ui";
+import { formatTimestamp, HA_MIRROR_DELAY_S, HA_SYNC_INTERVAL_S, ROUTES, useCore, type HaConfig, type HaStatus } from "@/contract";
+import { useFeatures } from "@/app/features";
+import { List, ListRow, Notice, plural, Section, TextLink, timeAgo, useNow, useVisibleInterval } from "@/ui";
 import { Button, Spinner } from "@/ui/base";
 import { CloudOffIcon, WarningIcon } from "@/ui/icons";
 
@@ -19,7 +20,15 @@ export interface HaText {
   hint: string;
   /** Ein Hinweis über der Liste, wenn der Abgleich nicht läuft; sonst null. */
   notice: { tone: "warn" | "danger"; title: string; text: string } | null;
+  /** Seit 0.8.0: Zum Satz gehört der Weg zum Schalter unter „Funktionen“. */
+  features?: boolean;
 }
+
+/** Seit 0.8.0: wo die Einkaufsliste ein- und ausgeschaltet wird. */
+const FEATURES = { pathname: ROUTES.settings, hash: "#funktionen" };
+
+/** Seit 0.8.0: Die Einkaufsliste ist aus; der Server schreibt dann nichts nach Bring! (`bring.py`). */
+const SHOPPING_OFF = "Die Einkaufsliste ist unter „Funktionen“ ausgeschaltet: Bring! bekommt nichts, bis sie wieder an ist.";
 
 /** Was bei einer Störung beruhigt: Die Liste in Stowly hängt nicht an Home Assistant. */
 const SAFE = "Die Einkaufsliste in Stowly bleibt vollständig; was inzwischen geschieht, gleicht der nächste gelungene Abgleich ab.";
@@ -64,8 +73,25 @@ function lastOkText(ha: Pick<HaStatus, "last_ok_at">, now: number): string {
  * Ein Satz je Zustand des Abgleichs mit Home Assistant (`HaStatus.state`, docs/integrationen.md, 5.6).
  * Was zu tun ist, ändert das Formular darunter. Nie ein Token.
  * @param now jetzt, in Millisekunden (für „vor 5 Minuten")
+ * @param shopping seit 0.8.0: Die Einkaufsliste ist unter „Funktionen“ an. Ist sie aus, ruht der Weg
+ *   nach Bring!, gleich wie er steht; der Sensor bleibt, wie er ist.
  */
-export function describeHa(ha: HaStatus, now: number): HaText {
+export function describeHa(ha: HaStatus, now: number, shopping = true): HaText {
+  if (!shopping) {
+    if (ha.configured) {
+      // Der letzte Stand des Abgleichs gilt nicht mehr: Der Server fragt Home Assistant für Bring! nicht.
+      return { value: "ruht", hint: SHOPPING_OFF, notice: null, features: true };
+    }
+    // Was an der Einrichtung fehlt, bleibt gesagt: Es kann auch den Sensor betreffen.
+    return ha.problem
+      ? {
+          value: "aus",
+          hint: `Nur halb eingerichtet: Unten fehlt noch etwas. ${SHOPPING_OFF}`,
+          notice: { tone: "warn", title: "Der Abgleich mit Bring! ist aus", text: ha.problem },
+          features: true,
+        }
+      : { value: "aus", hint: `Nicht eingerichtet. ${SHOPPING_OFF}`, notice: null, features: true };
+  }
   if (!ha.configured) {
     return ha.problem
       ? {
@@ -122,7 +148,8 @@ export function describeHa(ha: HaStatus, now: number): HaText {
 
 function HomeAssistant({ ha }: { ha: HaStatus }) {
   const now = useNow();
-  const text = describeHa(ha, now);
+  const { shopping } = useFeatures();
+  const text = describeHa(ha, now, shopping);
   return (
     <>
       {text.notice ? (
@@ -131,7 +158,18 @@ function HomeAssistant({ ha }: { ha: HaStatus }) {
         </Notice>
       ) : null}
       <List>
-        <ListRow label="Bring! über Home Assistant" hint={text.hint}>
+        <ListRow
+          label="Bring! über Home Assistant"
+          hint={
+            text.features ? (
+              <>
+                {text.hint} <TextLink to={FEATURES}>Zu den Funktionen</TextLink>
+              </>
+            ) : (
+              text.hint
+            )
+          }
+        >
           <span className={styles.value}>{text.value}</span>
         </ListRow>
         {ha.configured && ha.last_error ? (

@@ -5,7 +5,7 @@ import { List, ListLink } from "@/ui";
 import { Badge, Button, Dialog } from "@/ui/base";
 import { LogOutIcon, SmartphoneIcon } from "@/ui/icons";
 
-import { SECONDARY_DESTINATIONS, type Destination } from "./destinations";
+import type { Destination } from "./destinations";
 import styles from "./MobileMenu.module.css";
 
 export interface MobileMenuProps {
@@ -13,6 +13,8 @@ export interface MobileMenuProps {
   onClose: () => void;
   /** Die Navigation des Entwurfs (Bestand, Einkaufsliste, Zonen, Einstellungen). */
   primary: readonly Destination[];
+  /** Die weiteren Bereiche; seit 0.8.0 ohne das, was unter „Funktionen“ aus ist (`secondaryDestinations`). */
+  secondary: readonly Destination[];
   deviceName: string;
   /** Zahl der Packungen mit MHD-Warnung. */
   warnings: number;
@@ -28,7 +30,7 @@ export interface MobileMenuProps {
  * Das Menü am Handy: schiebt sich von unten ein, damit jeder Eintrag mit dem Daumen
  * erreichbar ist. Enthält alles, was am Desktop Seitenleiste und Geräte-Menü zeigen.
  */
-export function MobileMenu({ open, onClose, primary, deviceName, warnings, shopping, labels, sync, onLogout }: MobileMenuProps) {
+export function MobileMenu({ open, onClose, primary, secondary, deviceName, warnings, shopping, labels, sync, onLogout }: MobileMenuProps) {
   function value(item: Destination) {
     if (item.to === ROUTES.shopping) {
       return shopping > 0 ? <Badge tone="accent">{shopping} offen</Badge> : undefined;
@@ -62,7 +64,7 @@ export function MobileMenu({ open, onClose, primary, deviceName, warnings, shopp
           ))}
         </List>
         <List>
-          {SECONDARY_DESTINATIONS.map((item) => (
+          {secondary.map((item) => (
             <ListLink key={item.to} to={item.to} label={item.label} icon={<item.icon size={20} />} value={value(item)} onClick={onClose} />
           ))}
         </List>

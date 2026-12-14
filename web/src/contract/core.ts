@@ -74,6 +74,9 @@ import type {
   Product,
   ProductChanges,
   PushTestResult,
+  ReadTokenCreate,
+  ReadTokenCreated,
+  ReadTokenList,
   RejectCode,
   RemovalReason,
   RestoreApplyInput,
@@ -525,6 +528,11 @@ export interface SettingsApi {
    * Haushalts-Einstellungen ändern (gelten für alle Geräte). Nur vorhandene Schlüssel.
    * `notify_time` ist die Uhrzeit der täglichen Push-Nachricht als "HH:MM" in der Zeitzone des
    * Servers (`IntegrationStatus.timezone`), nicht in der des Geräts.
+   *
+   * Seit 0.8.0 auch die Schalter der Funktionen (`cook_enabled`, `ai_enabled`, `shopping_enabled`,
+   * `stats_enabled`; nur true oder false). Sie wirken wie alles hier sofort auf diesem Gerät, auch
+   * offline. Ein Server vor 0.8.0 kennt sie nicht und lehnt den Befehl ab (`sync.problems`, Code
+   * "invalid"); dann gilt wieder, was er hat.
    * @throws CoreError invalid | not_found (Zone, Drucker)
    */
   update(changes: SettingsChanges): Promise<void>;
@@ -895,7 +903,12 @@ export interface CookWaitOptions {
 }
 
 export interface AiApi {
-  /** `GET /api/server-config/ai`: Quelle des Schlüssels, Modell, Tageszähler; nie der Schlüssel. @throws CoreError offline | unauthorized | not_supported */
+  /**
+   * `GET /api/server-config/ai`: Quelle des Schlüssels, Modell, Tageszähler; nie der Schlüssel. Sind die
+   * Vorschläge in den Einstellungen ausgeschaltet (seit 0.8.0), meldet der Server `configured: false` und
+   * den Satz dazu in `problem`; `key_set` bleibt, wie es ist.
+   * @throws CoreError offline | unauthorized | not_supported
+   */
   load(): Promise<AiConfig>;
   /**
    * `PATCH /api/server-config/ai`: nur die vorhandenen Felder; `key: null` entfernt den Schlüssel. Einen
@@ -908,7 +921,8 @@ export interface AiApi {
    * `POST /api/server-config/ai/check`: prüft Schlüssel und Modell bei Anthropic, ohne Tokens zu kosten;
    * ohne Felder die wirksamen. Was Anthropic antwortet, ist kein Fehler dieses Aufrufs: Es steht in `state`.
    * @throws CoreError rate_limited (eine Prüfung zugleich, mit 3 Sekunden Abstand; `details.retry_after_s`)
-   *   | not_configured (kein Schlüssel) | invalid | offline | unauthorized
+   *   | not_configured (kein Schlüssel; seit 0.8.0 mit `details.reason` "disabled", wenn die Vorschläge in
+   *   den Einstellungen ausgeschaltet sind, auch mit einem Schlüssel in der Anfrage) | invalid | offline | unauthorized
    */
   check(input?: AiCheckInput): Promise<AiCheck>;
   /**
@@ -916,7 +930,8 @@ export interface AiApi {
    * den Rändern gekürzt, doppelte Kennungen in `focus` fallen weg; ein zu langer Wunsch oder mehr als
    * `LIMITS.cook_focus` Zutaten scheitern ohne Anfrage. Erst wenn der Server den Auftrag annimmt, zählt er
    * für heute. Der Kern merkt sich seine Kennung (`lastJob`).
-   * @throws CoreError invalid | not_configured (kein wirksamer Schlüssel; `details.reason` "missing" oder "lost")
+   * @throws CoreError invalid | not_configured (kein wirksamer Schlüssel; `details.reason` "missing" oder "lost";
+   *   seit 0.8.0 vor allem anderen "disabled", wenn die Vorschläge in den Einstellungen ausgeschaltet sind)
    *   | conflict (kein Produkt mit Namen im Bestand) | rate_limited (`details.reason` "busy", "too_soon" oder
    *   "daily_limit", dazu `details.retry_after_s`) | offline | unauthorized
    */
@@ -1331,9 +1346,55 @@ export interface DevicesApi {
   rename(id: string, name: string): Promise<Device>;
   /**
    * Sperrt das Token eines Geräts. Braucht den Server. Sperrt ein Gerät sich selbst, wechselt
-   * es sofort nach `signed_out` mit Grund "revoked"; Daten und Outbox bleiben.
+   * es sofort nach `signed_out` mit Grund "revoked"; Daten und Outbox bleiben. Die Zugänge für
+   * andere Programme, die das Gerät angelegt hat (`ReadToken.created_by_id`), gelten weiter.
    */
   revoke(id: string): Promise<void>;
+}
+
+/**
+ * Zugänge für andere Programme (seit 0.8.0; docs/plan-0.8.md, Teil 6): ein Schlüssel, der nur lesen
+ * darf, nur unter `/api/read/v1/` und je Art nur dort. Mit `api` liest ein Programm (Homepage, Home
+ * Assistant, Node-RED) `GET /api/read/v1/expiring` und schickt den Schlüssel als
+ * `Authorization: Bearer`; mit `calendar` ist der Schlüssel Teil der Adresse eines Kalender-Abos.
+ *
+ * Den Schlüssel gibt es nur in der Antwort auf `create`, nie wieder; der Server speichert nur seinen
+ * Hash. Höchstens `LIMITS.read_tokens` gültige Zugänge. Ein Server vor 0.8.0 kennt keine: Dort
+ * scheitert jeder Aufruf mit "not_supported". Alles braucht den Server; gespeichert wird hier nichts.
+ */
+export interface ReadTokensApi {
+  /**
+   * `GET /api/read-tokens`: die gültigen Zugänge, neueste zuerst, und die Höchstzahl (`limit`).
+   * `created_by` ist der heutige Name des Geräts, das ihn angelegt hat.
+   * @throws CoreError offline | unauthorized | not_supported (Server vor 0.8.0)
+   */
+  list(): Promise<ReadTokenList>;
+  /**
+   * `POST /api/read-tokens`: legt einen Zugang an. Der Name wird an den Rändern gekürzt; leer, länger als
+   * `LIMITS.read_token_name` oder eine unbekannte Art scheitert ohne Anfrage (`checkReadTokenCreate`).
+   * Die Antwort trägt den Schlüssel (`secret`) und wo er gilt (`path`, ohne Ursprung).
+   * @throws CoreError invalid | conflict (schon `LIMITS.read_tokens`; `details.limit`) | offline | unauthorized
+   *   | not_supported (Server vor 0.8.0)
+   */
+  create(input: ReadTokenCreate): Promise<ReadTokenCreated>;
+  /**
+   * `DELETE /api/read-tokens/{id}`: Der Zugang gilt sofort nicht mehr.
+   * @throws CoreError not_found (gibt es nicht mehr) | offline | unauthorized
+   */
+  remove(id: string): Promise<void>;
+}
+
+/** Die Sätze der Zugänge für andere Programme, gleich in Kern und Attrappe (seit 0.8.0). */
+export const READ_TOKEN_TEXTS = {
+  /** Ein Server vor 0.8.0 kennt sie nicht (er antwortet 404 wie auf jeden unbekannten Aufruf). */
+  unsupported: "Das braucht Stowly 0.8.0 am Server. Der Server hier ist älter und kennt noch keine Zugänge für andere Programme.",
+  /** Beim Löschen: schon gelöscht, auch von einem anderen Gerät. */
+  gone: "Diesen Zugang gibt es nicht mehr.",
+} as const;
+
+/** Die Höchstzahl als Satz, wie die Antwort 409 sie nennt (`details.limit`). */
+export function readTokensFull(limit: number): string {
+  return `Es gibt schon ${String(limit)} Zugänge für andere Programme. Bitte erst einen löschen.`;
 }
 
 // --------------------------------------------------------------------------------------
@@ -1402,6 +1463,8 @@ export interface Core {
   readonly printers: PrintersApi & PiNetworkApi;
   readonly print: PrintApi;
   readonly devices: DevicesApi;
+  /** Zugänge für andere Programme (seit 0.8.0): nur lesen, unter `/api/read/v1/`. Braucht den Server. */
+  readonly readTokens: ReadTokensApi;
   /** Die verschlüsselte Sicherung im Ordner des Servers (Stufe B). Braucht den Server. */
   readonly backup: BackupApi;
   readonly app: AppApi;

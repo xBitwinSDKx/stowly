@@ -28,10 +28,10 @@ import { Button, cx, Dialog, IconButton, Spinner, useToast } from "@/ui/base";
 import { ManualEntry } from "./ManualEntry";
 import { QuantityStepper } from "./QuantityStepper";
 import { labelStatus, labelStatusText } from "./label-status";
-import { evaluateScan, fifoHint, isOnShoppingList, offersShoppingList } from "./scan-flow";
+import { evaluateScan, fifoHint, isOnShoppingList, offersShoppingList, shoppingEnabled } from "./scan-flow";
 import styles from "./ScanPage.module.css";
 import { StoreSheet, type StoreDecision, type StoreLookup, type StoreRequest } from "./StoreSheet";
-import { CAMERA_PROBLEMS, CLOSER_HINT, MANUAL_HINT, RESCAN_HINT, SHOPPING_TEXTS } from "./texts";
+import { CAMERA_CHOICE_TEXTS, CAMERA_PROBLEMS, CLOSER_HINT, MANUAL_HINT, RESCAN_HINT, SHOPPING_TEXTS } from "./texts";
 import { useScanner } from "./useScanner";
 import { ZoneBar } from "./ZoneBar";
 import { afterStore, chooseZone, currentZoneId, isTemporary, neighbourZoneId, primaryZoneId, showsZones, type ZoneContext, type ZoneOverride } from "./zone-logic";
@@ -128,6 +128,7 @@ export function describeDiagnostics(info: ScannerDiagnostics, build: string = fo
     `iPhone/iPad erkannt: ${info.apple_mobile ? "ja" : "nein"}`,
     `Erkennung: ${info.engine ?? "–"} · zuletzt ${describeValue(info.detect_ms.last)} ms · Mittel ${describeValue(info.detect_ms.average)} ms`,
     `Kamera: ${info.camera ?? "–"}`,
+    `Wahl: ${info.camera_choice ? CAMERA_CHOICE_TEXTS[info.camera_choice] : "–"}`,
     `Kameras: ${info.cameras.length > 0 ? info.cameras.join(" | ") : "–"}`,
     `Bild: ${info.video ?? "–"} · Ausschnitt ${describeValue(info.frame)} · angezeigt ${info.display ?? "–"}`,
     `Bilder je Sekunde: ${describeValue(info.fps)} · Kamera geöffnet: ${String(info.starts)}× · ${info.paused ? "angehalten" : "wertet aus"}`,
@@ -559,9 +560,11 @@ export function ScanPage() {
   const labels = last?.kind === "stored" ? labelStatus(printJobs, last.jobIds) : null;
   // Nach der letzten Packung eines Produkts ohne Mindestbestand: anbieten oder sagen, dass es schon
   // auf der Liste steht. Mit Mindestbestand weder das eine noch das andere: Den Eintrag legt der
-  // Server an (Protokoll 7.6). Nach dem Rückgängig des Einlagerns ("mistake") steht hier nichts.
+  // Server an (Protokoll 7.6). Nach dem Rückgängig des Einlagerns ("mistake") steht hier nichts,
+  // und seit 0.8.0 auch nicht, solange die Einkaufsliste ausgeschaltet ist.
   const removed = last?.kind === "removed" ? last : null;
-  const listed = removed !== null && removed.empty && isOnShoppingList(removed.product_id, shoppingItems);
+  const offer = removed !== null && removed.empty && shoppingEnabled(settings);
+  const listed = offer && isOnShoppingList(removed.product_id, shoppingItems);
   const zoom = state.zoom;
   const zoomTarget = zoom ? (zoom.value > 1.5 ? Math.max(1, zoom.min) : Math.min(2, zoom.max)) : 1;
 
@@ -678,9 +681,9 @@ export function ScanPage() {
               {removed?.fifo ? <p className={styles.fifo}>{removed.fifo}</p> : null}
               {listed ? <p className={styles.lastNote}>{removed.listed || listing ? SHOPPING_TEXTS.added : SHOPPING_TEXTS.already}</p> : null}
             </div>
-            {removed && ((removed.empty && !listed) || removed.reason === "consumed") ? (
+            {removed && ((offer && !listed) || removed.reason === "consumed") ? (
               <div className={styles.lastActions}>
-                {removed.empty && !listed ? (
+                {offer && !listed ? (
                   <Button size="sm" busy={listing} onClick={() => void addToShoppingList()}>
                     {SHOPPING_TEXTS.add}
                   </Button>

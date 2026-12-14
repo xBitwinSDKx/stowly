@@ -24,6 +24,11 @@ const DEFAULT_SETTINGS: HouseholdSettings = {
   trash_retention_days: 30,
   default_printer_id: null,
   notify_time: "17:00",
+  // Seit 0.8.0: alle Funktionen an, wie beim Server (`DEFAULT_SETTINGS` in db.py).
+  cook_enabled: true,
+  ai_enabled: true,
+  shopping_enabled: true,
+  stats_enabled: true,
   updated_at: "1970-01-01T00:00:00.000Z",
 };
 

@@ -40,3 +40,17 @@ export function shiftMonth(month: string, n: number): string {
   const current = Number(month.slice(0, 4)) * 12 + Number(month.slice(5, 7)) - 1 + n;
   return `${String(Math.floor(current / 12)).padStart(4, "0")}-${String((current % 12) + 1).padStart(2, "0")}`;
 }
+
+/**
+ * Seit 0.8.0: eine Zeitzone, in der es gerade Mittag ist (zwischen 12 und 13 Uhr). Ein Server in dieser
+ * Zone hat für die nächsten elf Stunden dasselbe „heute“: Tests, die Tage wörtlich erwarten, laufen so zu
+ * jeder Tageszeit gleich und nie über Mitternacht. Die IANA-Namen `Etc/GMT±N` haben das umgekehrte
+ * Vorzeichen: `Etc/GMT-3` liegt drei Stunden vor UTC.
+ */
+export function noonZone(now: Date = new Date()): string {
+  const offset = 12 - now.getUTCHours();
+  if (offset === 0) {
+    return "Etc/GMT";
+  }
+  return offset > 0 ? `Etc/GMT-${String(offset)}` : `Etc/GMT+${String(-offset)}`;
+}

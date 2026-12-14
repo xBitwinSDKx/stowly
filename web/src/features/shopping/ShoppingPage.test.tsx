@@ -5,12 +5,14 @@
  * Beispieldaten (src/mock/sample.ts): offen Olivenöl (1×), H-Milch (automatisch, fehlt 2),
  * Backpapier, Kaffeebohnen (2×); erledigt Butter (automatisch) und Spülmittel.
  */
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import { isOpenItem, ROUTES, type Core, type Live, type ShoppingItem } from "@/contract";
+import { featuresOf } from "@/app/features";
 import { renderApp } from "@/app/render.test-setup";
+import { createSampleData } from "@/mock";
 import { setTestViewport } from "@/ui/testing";
 
 function value<T>(live: Live<T>): T {
@@ -376,5 +378,36 @@ describe("Automatische Einträge und Betrieb ohne Netz", () => {
     core.control.setOnline(true);
     expect(await within(openList()).findByRole("checkbox", { name: "Spaghetti, fehlt 2" })).toBeInTheDocument();
     expect(screen.queryByText("Der Server ist nicht erreichbar")).not.toBeInTheDocument();
+  });
+});
+
+describe("Einkaufsliste ausgeschaltet (seit 0.8.0)", () => {
+  it("zeigt statt der Liste den Weg zum Schalter; die Einträge bleiben", async () => {
+    const core = renderApp({ data: { settings: { ...createSampleData().settings, shopping_enabled: false } } }, ROUTES.shopping);
+    await ready();
+    expect(screen.getByRole("heading", { name: "Die Einkaufsliste ist ausgeschaltet" })).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "Sie ruht auf allen Geräten: Nichts wird gelöscht, und wer sie wieder einschaltet, sieht die aktuelle Liste. Der Schalter steht in den Einstellungen unter „Funktionen“.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Zu den Einstellungen" })).toHaveAttribute("href", `${ROUTES.settings}#funktionen`);
+    expect(screen.queryByRole("list", { name: "Offene Einträge" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(value(core.data.shoppingItems).filter(isOpenItem)).toHaveLength(4);
+  });
+
+  it("wirkt sofort, wenn der Schalter auf diesem Gerät umgelegt wird, und zeigt eingeschaltet die aktuelle Liste", async () => {
+    const core = renderApp({}, ROUTES.shopping);
+    await ready();
+    expect(names(openList())).toHaveLength(4);
+
+    await act(() => core.settings.update({ shopping_enabled: false }));
+    expect(featuresOf(value(core.data.settings)).shopping).toBe(false);
+    expect(screen.getByRole("heading", { name: "Die Einkaufsliste ist ausgeschaltet" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Offene Einträge" })).not.toBeInTheDocument();
+
+    await act(() => core.settings.update({ shopping_enabled: true }));
+    expect(names(openList())).toHaveLength(4);
   });
 });

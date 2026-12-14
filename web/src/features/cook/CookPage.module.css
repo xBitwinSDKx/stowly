@@ -252,6 +252,12 @@
   display: grid;
 }
 
+/* Seit 0.8.0: ohne Einkaufsliste nur der Text, ohne Ankreuzfelder */
+.missingPlain {
+  gap: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
 .steps {
   display: grid;
   gap: var(--space-2);

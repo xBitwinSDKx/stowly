@@ -44,12 +44,30 @@ export function waitText(seconds: number): string {
   return hours === 1 ? "in einer Stunde" : `in ${String(hours)} Stunden`;
 }
 
+/**
+ * Seit 0.8.0: Der Server meldet die Vorschläge als ausgeschaltet (503 `not_configured`, Grund `disabled`,
+ * oder eingerichtet ohne `configured`), dieses Gerät aber noch nicht. Das ist der Augenblick, bis der
+ * Abgleich den Schalter überall hingebracht hat, in die eine oder die andere Richtung.
+ */
+export const AI_SWITCHED_OFF =
+  "Am Server sind die Vorschläge von Claude ausgeschaltet (Einstellungen, „Funktionen“). Wurde der Schalter eben umgelegt, gilt das nach dem nächsten Abgleich auf allen Geräten.";
+
+/**
+ * Seit 0.8.0: der Satz, wenn die Vorschläge auf diesem Gerät ausgeschaltet sind. Wie der Server
+ * (`aiconfig.py`, `AI_OFF`): Ein gespeicherter Schlüssel bleibt, und das sagt der Satz.
+ */
+export function aiOffText(keySet: boolean): string {
+  return `Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet${keySet ? "; der API-Schlüssel bleibt gespeichert." : "."}`;
+}
+
 /** Was die Seite zu einem Fehlschlag sagt: Überschrift, Satz, und ob der Weg in die Einstellungen hilft. */
 export interface CookNotice {
   title: string;
   text: string;
   /** Der Weg führt über die Einstellungen (Schlüssel, Guthaben, Modell). */
   settings: boolean;
+  /** Seit 0.8.0: Der Weg führt zum Schalter unter „Funktionen“ (statt zu den KI-Vorschlägen). */
+  features?: boolean;
   /** Ein Satz, wann es wieder geht: kein „Noch einmal" vorher. */
   later: boolean;
 }
@@ -98,6 +116,10 @@ export function startNotice(error: unknown, dailyLimit: number | null): CookNoti
     }
   }
   if (isCoreError(error, "not_configured")) {
+    if (error.details.reason === "disabled") {
+      // Nicht „Kein API-Schlüssel“: Der Schlüssel bleibt gespeichert, aus ist der Schalter.
+      return { title: "Ausgeschaltet", text: AI_SWITCHED_OFF, settings: false, features: true, later: false };
+    }
     return error.details.reason === "lost"
       ? { title: "API-Schlüssel fehlt", text: "Der API-Schlüssel fehlt nach dem Zurückspielen einer Sicherung; er steht in keiner. In den Einstellungen neu eintragen.", settings: true, later: false }
       : { title: "Kein API-Schlüssel", text: "Für Vorschläge von Claude braucht Stowly einen API-Schlüssel von Anthropic. In den Einstellungen eintragen.", settings: true, later: false };

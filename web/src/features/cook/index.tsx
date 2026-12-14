@@ -2,12 +2,13 @@ import { useMemo, useState } from "react";
 import { useLocation } from "react-router";
 
 import { ROUTES } from "@/contract";
+import { useFeatures } from "@/app/features";
 import { Page, PageLoading } from "@/app/Page";
 import { groupByProduct } from "@/features/stock/model";
 import { useStock, type StockData } from "@/features/stock/useStock";
 import { EmptyState, Section } from "@/ui";
 import { ButtonLink } from "@/ui/base";
-import { ChefHatIcon } from "@/ui/icons";
+import { ChefHatIcon, SettingsIcon } from "@/ui/icons";
 
 import { AiIdeas } from "./AiIdeas";
 import { Ingredients } from "./Ingredients";
@@ -17,13 +18,16 @@ import { SearchLinks } from "./SearchLinks";
 const TITLE = "Was koche ich?";
 const DESCRIPTION = "Rezeptideen aus dem Vorrat, zuerst mit dem, was bald abläuft.";
 
+/** Seit 0.8.0: wo „Was koche ich?“ und die Vorschläge von Claude ein- und ausgeschaltet werden. */
+const FEATURES = { pathname: ROUTES.settings, hash: "#funktionen" };
+
 /** Eine gewählte Zutat, wie die Seite sie sich merkt: welcher Kandidat, mit welchem Begriff. */
 interface Choice {
   key: string;
   term: string;
 }
 
-function CookContent({ stock, search }: { stock: StockData; search: string }) {
+function CookContent({ stock, search, ai }: { stock: StockData; search: string; ai: boolean }) {
   const groups = useMemo(() => groupByProduct(stock.entries, stock.zones), [stock.entries, stock.zones]);
   const byProduct = useMemo(() => new Map(groups.map((group) => [group.product_id, group])), [groups]);
   const candidates = useMemo(() => cookCandidates(groups), [groups]);
@@ -61,9 +65,11 @@ function CookContent({ stock, search }: { stock: StockData; search: string }) {
       <Section title="Rezepte suchen" description="Bei Cookidoo (Thermomix) und Chefkoch, mit den Begriffen der Zutaten. Das geht auch ohne Verbindung zum Server.">
         <SearchLinks terms={ingredientTerms(ingredients)} />
       </Section>
-      <Section title="Vorschläge von Claude" id="claude" description="Drei Gerichte, die den Vorrat aufbrauchen, mit den gewählten Zutaten vorn.">
-        <AiIdeas ingredients={ingredients} groups={byProduct} />
-      </Section>
+      {ai ? (
+        <Section title="Vorschläge von Claude" id="claude" description="Drei Gerichte, die den Vorrat aufbrauchen, mit den gewählten Zutaten vorn.">
+          <AiIdeas ingredients={ingredients} groups={byProduct} />
+        </Section>
+      ) : null}
     </>
   );
 }
@@ -72,13 +78,43 @@ function CookContent({ stock, search }: { stock: StockData; search: string }) {
  * Was koche ich? (seit 0.6.0; docs/plan-0.6.md): Zutaten aus dem Vorrat, vorgewählt nach Dringlichkeit,
  * als Chips mit Suchbegriff; Such-Links zu Cookidoo und Chefkoch, die die App selbst baut (auch offline);
  * darunter Vorschläge von Claude über den Server. `?mit=<Produkt-ID>` wählt genau diese Zutaten vor.
+ *
+ * Seit 0.8.0 lässt sich beides unter „Funktionen“ ausschalten (`useFeatures`): „Was koche ich?“ ganz,
+ * dann zeigt die Adresse nur den Weg zum Schalter; oder nur die Vorschläge von Claude, dann bleiben
+ * Zutaten und Such-Links.
  */
 export function CookPage() {
+  const features = useFeatures();
+  return features.cook ? <CookView ai={features.ai} /> : <CookOff />;
+}
+
+/** Die Seite selbst, solange „Was koche ich?“ an ist. */
+function CookView({ ai }: { ai: boolean }) {
   const stock = useStock();
   const { search } = useLocation();
   return (
     <Page title={TITLE} description={DESCRIPTION}>
-      {stock.ready ? <CookContent key={search} stock={stock} search={search} /> : <PageLoading label="Vorrat wird geladen …" />}
+      {stock.ready ? <CookContent key={search} stock={stock} search={search} ai={ai} /> : <PageLoading label="Vorrat wird geladen …" />}
+    </Page>
+  );
+}
+
+/** Ausgeschaltet: was das heißt und wo es wieder angeht. Fragt weder den Bestand noch den Server. */
+function CookOff() {
+  return (
+    <Page title={TITLE}>
+      <EmptyState
+        icon={<ChefHatIcon size={26} />}
+        title="„Was koche ich?“ ist ausgeschaltet"
+        actions={
+          <ButtonLink to={FEATURES} icon={<SettingsIcon />}>
+            Zu den Einstellungen
+          </ButtonLink>
+        }
+      >
+        Der Schalter steht in den Einstellungen unter „Funktionen“ und gilt für alle Geräte. Mit ihm ruhen auch die Vorschläge von Claude; ein gespeicherter API-Schlüssel
+        bleibt.
+      </EmptyState>
     </Page>
   );
 }

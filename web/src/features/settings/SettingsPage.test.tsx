@@ -194,12 +194,17 @@ describe("Geräte", () => {
   it("meldet ein anderes Gerät nach Rückfrage ab", async () => {
     const core = renderApp({}, ROUTES.settings);
     await ready();
+    // Seit 0.8.0 nennt die Rückfrage die Zugänge des Geräts; Kalender-Adressen sind vorgewählt.
+    await within(section("Zugänge für andere Programme")).findByText("Kalender Handy");
     await userEvent.click(await screen.findByRole("button", { name: "Abmelden: Handy Küche" }));
     const dialog = screen.getByRole("dialog", { name: "„Handy Küche“ abmelden?" });
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "„Kalender Handy“ (Kalender-Adresse)" }));
     await userEvent.click(within(dialog).getByRole("button", { name: "Abmelden" }));
 
     await waitFor(() => expect(core.control.snapshot().devices.find((device) => device.id === DEVICE_IDS.phone)?.revoked_at).not.toBeNull());
     expect(await screen.findByText("„Handy Küche“ ist abgemeldet")).toBeInTheDocument();
+    // Abgewählt: Der Zugang bleibt.
+    expect((await core.readTokens.list()).tokens.map((token) => token.name)).toContain("Kalender Handy");
     await waitFor(() => expect(screen.queryByRole("button", { name: "Abmelden: Handy Küche" })).not.toBeInTheDocument());
     // Dieses Gerät bleibt angemeldet.
     expect(value(core.session.state).status).toBe("signed_in");

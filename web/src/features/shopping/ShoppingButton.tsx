@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { productTitle, ROUTES, useCore, useLive, type Product } from "@/contract";
+import { useFeatures } from "@/app/features";
 import { Button, ButtonLink, useToast, type ButtonSize, type ButtonVariant } from "@/ui/base";
 import { AddToListIcon, CheckIcon } from "@/ui/icons";
 
@@ -19,10 +20,12 @@ export interface ShoppingButtonProps {
 /**
  * „Auf die Einkaufsliste" für ein Produkt. Steht es dort schon offen (eigener oder automatischer
  * Eintrag), steht an derselben Stelle ein Verweis zur Liste: So entsteht kein zweiter Eintrag.
+ * Seit 0.8.0 fehlt beides, solange die Einkaufsliste ausgeschaltet ist.
  */
 export function ShoppingButton({ product, size = "sm", variant = "ghost" }: ShoppingButtonProps) {
   const core = useCore();
   const toast = useToast();
+  const features = useFeatures();
   const items = useLive(core.data.shoppingItems);
   const [busy, setBusy] = useState(false);
   const [added, setAdded] = useState(false);
@@ -48,6 +51,10 @@ export function ShoppingButton({ product, size = "sm", variant = "ghost" }: Shop
     } finally {
       setBusy(false);
     }
+  }
+
+  if (!features.shopping) {
+    return null;
   }
 
   return (

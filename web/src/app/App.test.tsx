@@ -145,6 +145,54 @@ describe("App", () => {
   });
 });
 
+describe("Funktionen (seit 0.8.0)", () => {
+  it("blendet in Seitenleiste, kleinen Symbolen und Geräte-Menü aus, was aus ist", async () => {
+    renderApp({ scenarios: ["features-off"] });
+    await screen.findByRole("heading", { name: "Bestand" });
+    expect(within(mainNavigation()).getAllByRole("link").map((link) => link.textContent)).toEqual(["Bestand", "Zonen", "Einstellungen"]);
+    const more = screen.getByRole("navigation", { name: "Weitere Bereiche" });
+    expect(within(more).getAllByRole("link").map((link) => link.getAttribute("aria-label"))).toEqual(["Warnungen", "Lösch-Historie", "Drucker: 4 Etiketten offen", "Sync-Status"]);
+
+    await userEvent.click(screen.getByRole("button", { name: /Dieses Gerät/ }));
+    const menu = screen.getByRole("menu", { name: "Geräte-Menü" });
+    expect(within(menu).getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Einstellungen", "Sync-Status", "Lösch-Historie", "Drucker", "Abmelden"]);
+  });
+
+  it("blendet es auch im Menü am Handy aus, samt der Zahl der Einkaufsliste", async () => {
+    setTestViewport(375);
+    renderApp({ scenarios: ["features-off"] });
+    await screen.findByRole("heading", { name: "Bestand" });
+    await userEvent.click(screen.getByRole("button", { name: "Menü" }));
+    const menu = screen.getByRole("dialog", { name: "Menü" });
+    expect(within(menu).getAllByRole("link").map((link) => link.textContent?.replace(/\d+$/, ""))).toEqual([
+      "Bestand",
+      "Zonen",
+      "Einstellungen",
+      "Warnungen",
+      "Lösch-Historie",
+      "Drucker4 offen",
+      "Sync-StatusAktuell",
+    ]);
+  });
+
+  it("lässt die Adressen stehen: /kochen führt zum Schalter, und wieder an ist alles zurück", async () => {
+    const core = renderApp({ scenarios: ["features-off"] }, ROUTES.cook);
+    expect(await screen.findByRole("heading", { name: "Was koche ich?", level: 1 })).toBeInTheDocument();
+    expect(screen.getByText("„Was koche ich?“ ist ausgeschaltet")).toBeInTheDocument();
+    // Ausgeschaltet ist keine Ansicht aktiv: Der Menüpunkt fehlt.
+    expect(within(mainNavigation()).queryByRole("link", { name: "Was koche ich?" })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("link", { name: "Zu den Einstellungen" }));
+    expect(window.location.pathname).toBe(ROUTES.settings);
+    expect(window.location.hash).toBe("#funktionen");
+    await userEvent.click(within(await screen.findByRole("region", { name: "Funktionen" })).getByRole("switch", { name: "Was koche ich?" }));
+    expect(core.data.settings.get()?.cook_enabled).toBe(true);
+
+    await userEvent.click(within(mainNavigation()).getByRole("link", { name: "Was koche ich?" }));
+    expect(await screen.findByRole("region", { name: "Rezepte suchen" })).toBeInTheDocument();
+  });
+});
+
 describe("Anmeldung", () => {
   it("führt nicht angemeldete Geräte zur Anmeldung und nach dem richtigen Passwort in die App", async () => {
     renderApp({ scenarios: ["signed-out"] });
@@ -613,11 +661,8 @@ describe("Ende der Sitzung", () => {
   it("schließt offene Meldungen samt „Rückgängig“, wenn das Gerät gesperrt wird", async () => {
     const core = renderApp();
     await screen.findByRole("heading", { name: "Bestand" });
-    // Eine Packung entnehmen: Die Meldung bietet „Rückgängig" an.
-    await userEvent.click(screen.getByRole("button", { name: "Löschen: Butter" }));
-    const dialog = screen.getByRole("dialog");
-    await userEvent.click(within(dialog).getByRole("checkbox", { name: /Alle 2 Packungen/ }));
-    await userEvent.click(within(dialog).getByRole("button", { name: /2 entnehmen/ }));
+    // Eine Packung entnehmen: Die Meldung bietet „Rückgängig" an. Seit 0.8.0 geht eine einzelne ohne Dialog.
+    await userEvent.click(screen.getByRole("button", { name: "Löschen: Olivenöl" }));
     expect(await screen.findByRole("button", { name: "Rückgängig" })).toBeInTheDocument();
 
     act(() => core.control.revoke());
@@ -634,8 +679,8 @@ describe("Ende der Sitzung", () => {
     const core = renderApp();
     await screen.findByRole("heading", { name: "Bestand" });
     await core.print.cancel(sampleUuid(4, 1));
+    // Seit 0.8.0 geht eine einzelne Packung ohne Dialog.
     await userEvent.click(screen.getByRole("button", { name: "Löschen: Olivenöl" }));
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Entnehmen" }));
     expect(await screen.findByRole("button", { name: "Rückgängig" })).toBeInTheDocument();
     await core.session.logout({ discard_pending: true });
     expect(await screen.findByText("Abgemeldet")).toBeInTheDocument();

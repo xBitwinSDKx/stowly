@@ -1,12 +1,14 @@
 /**
  * MHD-Warnungen auf der Attrappe: die Liste, ihre Zahl und die Aktionen.
  */
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { addDays, formatDate, ROUTES, todayLocal, type Live } from "@/contract";
+import { featuresOf } from "@/app/features";
 import { renderApp } from "@/app/render.test-setup";
+import { createSampleData } from "@/mock";
 import { setTestViewport } from "@/ui/testing";
 
 function value<T>(live: Live<T>): T {
@@ -75,19 +77,43 @@ describe("Warnungen", () => {
     expect(screen.getByText("6 Packungen")).toBeInTheDocument();
   });
 
-  it("entnimmt aus der Liste, mit „entsorgt“ als Vorgabe für Abgelaufenes", async () => {
+  it("entnimmt eine einzelne Packung mit einem Tipp, Abgelaufenes als entsorgt", async () => {
     const core = renderApp({}, ROUTES.warnings);
     await ready();
     await userEvent.click(screen.getByRole("button", { name: "Entnehmen: Haferflocken" }));
-    const dialog = screen.getByRole("dialog", { name: "Packungen entnehmen" });
-    expect(within(dialog).getByRole("radio", { name: "Entsorgt" })).toBeChecked();
-    await userEvent.click(within(dialog).getByRole("button", { name: "Entnehmen" }));
+    // Seit 0.8.0 ohne Dialog und ohne Frage nach dem Grund.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     await waitFor(() => expect(listed()).not.toContain("Haferflocken"));
+    expect(screen.getByText("„Haferflocken“ entnommen")).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Abgelaufen" })).not.toBeInTheDocument();
     expect(value(core.data.removedPackages)[0]?.removal_reason).toBe("discarded");
     // Die Pille der Kopfzeile zählt mit.
     expect(screen.getByRole("link", { name: /MHD-Warnungen/ })).toHaveTextContent("7");
+    // Der Eintrag ist fort, mit ihm der Knopf: Der Fokus geht an den Inhalt.
+    await waitFor(() => expect(screen.getByRole("main")).toHaveFocus());
+  });
+
+  it("fragt bei mehreren Packungen nur, welche, mit allen vorgewählt", async () => {
+    const core = renderApp({}, ROUTES.warnings);
+    const remove = vi.spyOn(core.stock, "remove");
+    await ready();
+    const tomatoes = value(core.data.products).find((product) => product.name === "Passierte Tomaten");
+    const ids = value(core.data.packages)
+      .filter((pkg) => pkg.product_id === tomatoes?.id && pkg.best_before === addDays(todayLocal(), 9))
+      .map((pkg) => pkg.id);
+
+    await userEvent.click(screen.getByRole("button", { name: "Entnehmen: Passierte Tomaten" }));
+    const dialog = screen.getByRole("dialog", { name: "Packungen entnehmen" });
+    expect(within(dialog).queryByRole("radio")).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("checkbox", { name: "Alle 2 Packungen" })).toBeChecked();
+    await userEvent.click(within(dialog).getByRole("button", { name: "2 entnehmen" }));
+
+    await waitFor(() => expect(listed()).not.toContain("Passierte Tomaten"));
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(remove.mock.calls[0]?.[1]).toBe("consumed");
+    expect([...(remove.mock.calls[0]?.[0] ?? [])].sort()).toEqual([...ids].sort());
+    expect(screen.getByText("2 Packungen „Passierte Tomaten“ entnommen")).toBeInTheDocument();
   });
 
   it("korrigiert das MHD; der Eintrag verschwindet dann von selbst", async () => {
@@ -125,7 +151,27 @@ describe("Warnungen", () => {
     renderApp({}, ROUTES.warnings);
     await ready();
     expect(listed()).toHaveLength(6);
-    await userEvent.click(screen.getByRole("button", { name: "Entnehmen: Butter" }));
+    await userEvent.click(screen.getByRole("button", { name: "Entnehmen: Passierte Tomaten" }));
     expect(screen.getByRole("dialog", { name: "Packungen entnehmen" })).toBeInTheDocument();
+  });
+});
+
+describe("Warnungen ohne „Was koche ich?“ (seit 0.8.0)", () => {
+  it("zeigt „Was koche ich daraus?“ nur, solange „Was koche ich?“ eingeschaltet ist", async () => {
+    const core = renderApp({}, ROUTES.warnings);
+    await ready();
+    expect(screen.getByRole("link", { name: "Was koche ich daraus?" })).toBeInTheDocument();
+
+    // Auf diesem Gerät ausgeschaltet: sofort, ohne auf den Server zu warten.
+    await act(() => core.settings.update({ cook_enabled: false }));
+    expect(featuresOf(value(core.data.settings))).toMatchObject({ cook: false, ai: false });
+    expect(screen.queryByRole("link", { name: "Was koche ich daraus?" })).not.toBeInTheDocument();
+    expect(listed()).toHaveLength(6);
+  });
+
+  it("kommt ausgeschaltet schon so vom Server", async () => {
+    renderApp({ data: { settings: { ...createSampleData().settings, cook_enabled: false } } }, ROUTES.warnings);
+    await ready();
+    expect(screen.queryByRole("link", { name: "Was koche ich daraus?" })).not.toBeInTheDocument();
   });
 });

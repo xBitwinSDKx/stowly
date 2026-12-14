@@ -199,6 +199,19 @@ describe("Lösch-Historie", () => {
     expect(value(core.data.removedPackages).find((pkg) => pkg.id === id)?.removed_at).toBe(target?.removed_at);
   });
 
+  it("sagt, dass Stowly den Grund beim Entnehmen setzt und er sich hier ändern lässt, auch auf „falsch erfasst“ (seit 0.8.0)", async () => {
+    const core = renderApp({}, ROUTES.history);
+    await ready();
+    expect(
+      screen.getByText(/Den Grund setzt Stowly beim Entnehmen selbst: Abgelaufenes ist entsorgt, alles andere verbraucht\. Hier lässt er sich ändern, auch auf „falsch erfasst“\./),
+    ).toBeInTheDocument();
+
+    const target = value(core.data.removedPackages).find((pkg) => pkg.removal_reason === "consumed");
+    const id = target?.id ?? "";
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: `Grund für ${id}` }), "falsch erfasst");
+    await waitFor(() => expect(value(core.data.removedPackages).find((pkg) => pkg.id === id)?.removal_reason).toBe("mistake"));
+  });
+
   it("zeigt einen Leerzustand", async () => {
     renderApp({ scenarios: ["empty"] }, ROUTES.history);
     await ready();

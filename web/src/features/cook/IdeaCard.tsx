@@ -1,10 +1,11 @@
 import { useId, useState } from "react";
 
 import { useCore, type CookIdea } from "@/contract";
+import { useFeatures } from "@/app/features";
 import type { ProductGroup } from "@/features/stock/model";
 import { addTextsToShopping } from "@/features/shopping/actions";
 import { Checkbox, ExpiryLabel } from "@/ui";
-import { Badge, Button, useToast } from "@/ui/base";
+import { Badge, Button, cx, useToast } from "@/ui/base";
 import { AddToListIcon, ChevronDownIcon, ChevronUpIcon, ExternalLinkIcon } from "@/ui/icons";
 
 import styles from "./CookPage.module.css";
@@ -26,10 +27,14 @@ export interface IdeaCardProps {
  *
  * Alles von Claude steht als Text da (React maskiert es). Verweise gibt es nur die, die die App selbst
  * baut, zu den beiden festen Rechnern.
+ *
+ * Seit 0.8.0 steht, was fehlt, ohne Ankreuzfelder und Knopf da, solange die Einkaufsliste unter
+ * „Funktionen“ aus ist.
  */
 export function IdeaCard({ idea, model, groups }: IdeaCardProps) {
   const core = useCore();
   const toast = useToast();
+  const { shopping } = useFeatures();
   const titleId = useId();
   const stepsId = useId();
   const [checked, setChecked] = useState<boolean[]>(() => idea.missing.map(() => true));
@@ -82,20 +87,26 @@ export function IdeaCard({ idea, model, groups }: IdeaCardProps) {
       {idea.missing.length > 0 ? (
         <div className={styles.part}>
           <h4 className={styles.partTitle}>Fehlt</h4>
-          <ul className={styles.missing}>
+          <ul className={cx(styles.missing, !shopping && styles.missingPlain)}>
             {idea.missing.map((text, index) => (
               <li key={`${String(index)}-${text}`}>
-                <Checkbox checked={checked[index] === true} onChange={(value) => setChecked((current) => current.map((entry, at) => (at === index ? value : entry)))}>
-                  {text}
-                </Checkbox>
+                {shopping ? (
+                  <Checkbox checked={checked[index] === true} onChange={(value) => setChecked((current) => current.map((entry, at) => (at === index ? value : entry)))}>
+                    {text}
+                  </Checkbox>
+                ) : (
+                  text
+                )}
               </li>
             ))}
           </ul>
-          <div>
-            <Button size="sm" icon={<AddToListIcon />} busy={adding} disabled={picked.length === 0} onClick={() => void addMissing()}>
-              Fehlendes auf die Einkaufsliste
-            </Button>
-          </div>
+          {shopping ? (
+            <div>
+              <Button size="sm" icon={<AddToListIcon />} busy={adding} disabled={picked.length === 0} onClick={() => void addMissing()}>
+                Fehlendes auf die Einkaufsliste
+              </Button>
+            </div>
+          ) : null}
         </div>
       ) : null}
 

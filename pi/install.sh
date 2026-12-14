@@ -16,7 +16,10 @@
 #
 # Was das Skript tut, sagt es vor jedem Schritt. Es ist wiederholbar: Ein zweiter Lauf bringt
 # Programm, Dienst und Regeln auf den Stand dieses Ordners und lässt eine vorhandene
-# Konfiguration samt Token stehen. Bei einem Fehler bricht es ab.
+# Konfiguration samt Token stehen; mit --cert stellt er nur [https] auf das neue Zertifikat. Bei einem
+# Fehler bricht es ab (Exit-Code 1). Seit 0.8.0 hält es auch bewusst an, mit Exit-Code 3 und einer Meldung,
+# wie es weitergeht: bei Schreibschutz und wenn das Koppeln ein Zertifikat ersetzen würde, das nicht von
+# Stowly stammt. Konfiguration und Zertifikate bleiben dann, wie sie sind.
 #
 # Es braucht Internet für fehlende Pakete (Debian/Raspberry Pi) und die Brother-Bibliothek von PyPI,
 # außer mit --offline. Das eigene WLAN richtet erst access-point.sh ein: erst installieren, dann
@@ -25,18 +28,25 @@ set -euo pipefail
 # Python läuft überall mit -P: Der Arbeitsordner (etwa das Home des Benutzers) kommt so nicht in
 # sys.path, und keine Datei dort ersetzt ein Modul wie json oder ssl. (python3 --version braucht es nicht.)
 
-PREFIX=/opt/stowly-print
-CONFIG_DIR=/etc/stowly-print
+# Nur für Tests: alle Orte unter einem anderen Wurzelverzeichnis (die Befehle kommen dann aus dem PATH).
+ROOT="${STOWLY_PI_ROOT:-}"
+PREFIX="$ROOT/opt/stowly-print"
+CONFIG_DIR="$ROOT/etc/stowly-print"
 CONFIG="$CONFIG_DIR/stowly-print.toml"
 TLS_DIR="$CONFIG_DIR/tls"
+# Seit 0.8.0: Ein eigenes Zertifikat (--cert, cert --own) liegt hier und nicht in tls/; neu koppeln ersetzt
+# nur, was in tls/ liegt.
+OWN_DIR="$CONFIG_DIR/eigen"
 STATE_DIR=/var/lib/stowly-print
 SERVICE_USER=stowly-print
-UNIT=/etc/systemd/system/stowly-print.service
-UDEV_RULE=/etc/udev/rules.d/99-stowly-brother.rules
-JOURNALD_CONF=/etc/systemd/journald.conf.d/stowly.conf
+UNIT="$ROOT/etc/systemd/system/stowly-print.service"
+UDEV_RULE="$ROOT/etc/udev/rules.d/99-stowly-brother.rules"
+JOURNALD_CONF="$ROOT/etc/systemd/journald.conf.d/stowly.conf"
 # Das eigene WLAN aus 0.7.x: Solange es diese Datei gibt, startet es beim Start von selbst (access-point.sh
 # --migrate übernimmt es ins neue Schema).
-OLD_AP_MARKER=/etc/dnsmasq.d/stowly-ap.conf
+OLD_AP_MARKER="$ROOT/etc/dnsmasq.d/stowly-ap.conf"
+# Exit-Code für „bewusst angehalten, nichts geändert" (seit 0.8.0), wie pairing.STOPPED im Druckdienst.
+STOPPED=3
 # Seit 0.8.0: der WLAN-Helfer (pi/network.sh) und seine Units. hostapd und dnsmasq starten nur durch ihn.
 NETWORK_UNITS=(
   stowly-network.service stowly-network-request.path stowly-network-request.service
@@ -90,8 +100,10 @@ Aufruf: sudo bash pi/install.sh [Angaben]
                        bei mehreren am USB usb://04f9:209b, im Netz tcp://192.168.1.60:9100;
                        ohne --pair nur beim ersten Lauf, mit --pair nur für eine neue
                        Konfiguration, danach in der Konfiguration)
-  --cert DATEI         Zertifikat für HTTPS (aus pi/make-cert.sh), zusammen mit --key
-  --key DATEI          Schlüssel dazu
+  --cert DATEI         eigenes Zertifikat für HTTPS samt Kette (etwa aus pi/make-cert.sh), zusammen
+                       mit --key; geprüft und abgelegt wie mit cert --own: nach /etc/stowly-print/eigen,
+                       [https] zeigt darauf (nicht mit --pair, dann danach cert --own)
+  --key DATEI          Schlüssel dazu, ohne Kennwort
   --without-brother    ohne die Brother-Bibliothek (nur Bild-Treiber)
   --offline            ohne Internet: keine Pakete, keine Brother-Bibliothek laden, nur das
                        Programm aus diesem Ordner neu einspielen (zum Aktualisieren)
@@ -104,6 +116,11 @@ note() { printf '    %s\n' "$*"; }
 fail() {
   printf '\nFEHLER: %s\n' "$*" >&2
   exit 1
+}
+# Seit 0.8.0: bewusst angehalten. Kein Fehler; die Meldung darüber sagt, was zu tun ist.
+stopped() {
+  printf '\n%s\n' "$*" >&2
+  exit "$STOPPED"
 }
 
 CALL="$0 $*"
@@ -150,7 +167,7 @@ if [ -n "$PAIR_SERVER" ]; then
   [[ "$PAIR_SERVER" =~ ^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?$ ]] \
     || fail "--pair $PAIR_SERVER: erwartet die Adresse von Stowly, etwa http://192.168.1.10:8010"
   [[ "$PAIR_CODE" =~ ^[A-Za-z0-9\ -]{8,20}$ ]] || fail "--pair: '$PAIR_CODE' ist kein Kopplungscode (etwa ABCD-EFGH)."
-  [ -z "$CERT$KEY" ] || fail "--cert und --key passen nicht zu --pair: Das Zertifikat kommt beim Koppeln von Stowly."
+  [ -z "$CERT$KEY" ] || fail "--cert und --key passen nicht zu --pair: Das Zertifikat kommt beim Koppeln von Stowly. Ein eigenes spielt danach cert --own ein (pi/README.md, „Eigenes Zertifikat\")."
 elif [ -n "$CERT$KEY" ]; then
   [ -n "$CERT" ] && [ -n "$KEY" ] || fail "--cert und --key gehören zusammen."
   [ -f "$CERT" ] || fail "Zertifikat $CERT gibt es nicht."
@@ -169,7 +186,7 @@ fi
 # ---------------------------------------------------------------- System
 step "System prüfen"
 # shellcheck disable=SC1091
-. /etc/os-release
+. "$ROOT/etc/os-release"
 note "System: ${PRETTY_NAME:-unbekannt}, Architektur $(uname -m)"
 if [ "${VERSION_CODENAME:-}" != "trixie" ]; then
   note "Hinweis: gedacht für Raspberry Pi OS Trixie; hier ist es ${VERSION_CODENAME:-unbekannt}. Weiter auf eigene Gefahr."
@@ -177,6 +194,45 @@ fi
 python3 -P -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' \
   || fail "Python 3.12 oder neuer wird gebraucht (gefunden: $(python3 --version 2>&1))."
 note "$(python3 --version)"
+
+# Seit 0.8.0, ohne --pair (mit --pair prüft das pair --start unten): Bei Schreibschutz wäre alles, was dieses
+# Skript schreibt, nach dem nächsten Neustart fort. Dieselbe Prüfung wie beim Koppeln, mit dem python3 des
+# Systems und dem Druckdienst aus diesem Ordner; installiert ist noch nichts.
+if [ -z "$PAIR_SERVER" ]; then
+  # overlay.sh aus einer früheren Installation; ohne sie (Schreibschutz über raspi-config) das aus diesem Ordner.
+  overlay="/opt/stowly-print/pi/overlay.sh"
+  [ -f "$PREFIX/pi/overlay.sh" ] || overlay="$SCRIPT_DIR/overlay.sh"
+  status=0
+  PYTHONPATH="$REPO_DIR/print" PYTHONDONTWRITEBYTECODE=1 \
+    python3 -P - "$ROOT/" "sudo bash $CALL" "$overlay" <<'PYEOF' || status=$?
+import sys
+from pathlib import Path
+
+from stowly_print import pairing
+
+root, call, overlay = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+if pairing.write_protection(root):
+    again = f"noch einmal: {call}"
+    print(pairing.PROTECTED.format(what="install.sh", again=again, overlay=overlay), file=sys.stderr)
+    sys.exit(pairing.STOPPED)
+PYEOF
+  case "$status" in
+    0) ;;
+    "$STOPPED") stopped "Angehalten, geändert ist nichts (Meldung oben)." ;;
+    *) fail "Der Schreibschutz ließ sich nicht prüfen (Meldung oben)." ;;
+  esac
+fi
+
+# Seit 0.8.0: --cert und --key prüft cert --own selbst, vor allem anderen (nur prüfen, nichts ändern). So bricht
+# ein Zertifikat, das nicht taugt, ab, bevor dieses Skript etwas installiert oder überschreibt. Abgelegt wird es
+# unten, bei der Konfiguration, mit demselben Befehl.
+if [ -n "$CERT" ]; then
+  step "Eigenes Zertifikat prüfen (wie cert --own)"
+  PYTHONPATH="$REPO_DIR/print" PYTHONDONTWRITEBYTECODE=1 \
+    python3 -P -m stowly_print cert --own "$CERT" "$KEY" --check --config "$CONFIG" --tls-dir "$TLS_DIR" \
+    >/dev/null || fail "--cert $CERT und --key $KEY taugen nicht für HTTPS (Grund oben). Geändert ist nichts."
+  note "$CERT und $KEY taugen für HTTPS; sie kommen nach $OWN_DIR."
+fi
 
 # ---------------------------------------------------------------- Bei Stowly melden
 if [ -n "$PAIR_SERVER" ]; then
@@ -189,9 +245,16 @@ if [ -n "$PAIR_SERVER" ]; then
   fi
   step "Bei Stowly melden ($PAIR_SERVER)"
   # Noch mit dem python3 des Systems und dem Druckdienst aus diesem Ordner: Installiert ist noch nichts.
+  # Exit-Code 3 (seit 0.8.0): Es hielt bewusst an, bei Schreibschutz oder einem Zertifikat in tls/, das nicht
+  # von Stowly stammt. Die Meldung sagt, wie es weitergeht; geändert ist nichts, der Code aus der App gilt weiter.
+  status=0
   PYTHONPATH="$REPO_DIR/print" PYTHONDONTWRITEBYTECODE=1 \
-    python3 -P -m stowly_print pair --start --server "$PAIR_SERVER" --code "$PAIR_CODE" \
-    || fail "Koppeln abgebrochen (Meldung oben)."
+    python3 -P -m stowly_print pair --start --server "$PAIR_SERVER" --code "$PAIR_CODE" || status=$?
+  case "$status" in
+    0) ;;
+    "$STOPPED") stopped "Angehalten, geändert ist nichts (Meldung oben)." ;;
+    *) fail "Koppeln abgebrochen (Meldung oben)." ;;
+  esac
 fi
 
 # ---------------------------------------------------------------- Pakete
@@ -325,24 +388,27 @@ install -d -m 755 "$CONFIG_DIR"
 NEW_TOKEN=""
 if [ -z "$PAIR_SERVER" ]; then
   step "Konfiguration $CONFIG"
-  if [ -n "$CERT" ]; then
-    install -d -m 750 -o root -g "$SERVICE_USER" "$TLS_DIR"
-    install -m 644 -o root -g root "$CERT" "$TLS_DIR/pi.crt"
-    # Den Schlüssel liest nur der Dienst.
-    install -m 600 -o "$SERVICE_USER" -g "$SERVICE_USER" "$KEY" "$TLS_DIR/pi.key"
-    note "Zertifikat und Schlüssel liegen in $TLS_DIR"
-  fi
-  if [ -f "$CONFIG" ]; then
+  if [ -f "$CONFIG" ] && [ -n "$CERT" ]; then
+    note "gibt es schon; Token, Ursprünge und Drucker bleiben, [https] nutzt gleich das Zertifikat aus --cert."
+  elif [ -f "$CONFIG" ]; then
     note "gibt es schon; sie bleibt, wie sie ist (Token, Ursprünge, Drucker)."
     if [ -f "$TLS_DIR/pi.crt" ] && ! grep -q '^\[https\]' "$CONFIG"; then
       note "Hinweis: Ein Zertifikat liegt bereit, die Konfiguration nennt aber kein [https] (README, „Konfiguration\")."
     fi
   else
     NEW_TOKEN="$(python3 -P -c 'import secrets; print(secrets.token_urlsafe(24))')"
-    HTTPS=0
-    [ -f "$TLS_DIR/pi.crt" ] && [ -f "$TLS_DIR/pi.key" ] && HTTPS=1
+    HTTPS_CERT=""
+    HTTPS_KEY=""
+    if [ -n "$CERT" ]; then
+      # Seit 0.8.0 gleich auf eigen/: cert --own legt die Dateien gleich danach dorthin.
+      HTTPS_CERT="$OWN_DIR/pi.crt"
+      HTTPS_KEY="$OWN_DIR/pi.key"
+    elif [ -f "$TLS_DIR/pi.crt" ] && [ -f "$TLS_DIR/pi.key" ]; then
+      HTTPS_CERT="$TLS_DIR/pi.crt"
+      HTTPS_KEY="$TLS_DIR/pi.key"
+    fi
     umask 027
-    TOKEN="$NEW_TOKEN" MODEL="$MODEL" ADDRESS="$ADDRESS" HTTPS="$HTTPS" TLS_DIR="$TLS_DIR" \
+    TOKEN="$NEW_TOKEN" MODEL="$MODEL" ADDRESS="$ADDRESS" HTTPS_CERT="$HTTPS_CERT" HTTPS_KEY="$HTTPS_KEY" \
       python3 -P - "${ORIGINS[@]}" >"$CONFIG.neu" <<'PYEOF'
 import json
 import os
@@ -375,14 +441,13 @@ lines = [
     "port = 8080",
     "",
 ]
-if os.environ["HTTPS"] == "1":
-    tls = os.environ["TLS_DIR"]
+if os.environ["HTTPS_CERT"]:
     lines += [
         "[https]",
         'host = "0.0.0.0"',
         "port = 8443",
-        f"certificate = {text(tls + '/pi.crt')}",
-        f"key = {text(tls + '/pi.key')}",
+        f"certificate = {text(os.environ['HTTPS_CERT'])}",
+        f"key = {text(os.environ['HTTPS_KEY'])}",
         "",
     ]
 lines += [
@@ -411,6 +476,19 @@ PYEOF
       note "Hinweis: kein --origin angegeben. Ohne Ursprung kann die App nicht direkt drucken (nur über die Seite /p)."
     fi
   fi
+  if [ -n "$CERT" ]; then
+    # Seit 0.8.0 genau wie cert --own: noch einmal geprüft, nach eigen/ kopiert (der Dienst sieht /home und /tmp
+    # nicht), [https] darauf; host und port bleiben. Den Dienst startet dieses Skript unten selbst neu, mit dem
+    # neuen Programm.
+    status=0
+    "$PREFIX/venv/bin/python" -P -m stowly_print cert --own "$CERT" "$KEY" --no-restart \
+      --config "$CONFIG" --tls-dir "$TLS_DIR" || status=$?
+    if [ "$status" -ne 0 ]; then
+      # Eine eben angelegte Konfiguration nennte sonst Dateien, die es nicht gibt.
+      [ -z "$NEW_TOKEN" ] || rm -f "$CONFIG"
+      fail "Das Zertifikat ließ sich nicht einspielen (Meldung oben)."
+    fi
+  fi
   "$PREFIX/venv/bin/python" -P -c "from stowly_print.config import load_config; load_config('$CONFIG')" \
     || fail "Die Konfiguration $CONFIG ist nicht brauchbar (Meldung oben)."
 fi
@@ -429,7 +507,7 @@ systemctl daemon-reload
 # ---------------------------------------------------------------- WLAN-Helfer
 step "WLAN-Helfer: Heim-WLAN oder eigenes WLAN, umschaltbar aus Stowly (network.sh)"
 for unit in "${NETWORK_UNITS[@]}"; do
-  install -m 644 "$SCRIPT_DIR/$unit" "/etc/systemd/system/$unit"
+  install -m 644 "$SCRIPT_DIR/$unit" "$ROOT/etc/systemd/system/$unit"
 done
 systemctl daemon-reload
 # Ein eigenes WLAN aus 0.7.x kommt ins neue Schema; sein Modus bleibt (ab dem nächsten Neustart).
@@ -443,6 +521,7 @@ bash "$PREFIX/pi/network.sh" refresh >/dev/null || note "Hinweis: Der WLAN-Helfe
 note "$(bash "$PREFIX/pi/network.sh" status --short 2>/dev/null || echo "WLAN: unbekannt")"
 
 # ---------------------------------------------------------------- Koppeln
+PAIR_STATUS=0
 if [ -n "$PAIR_SERVER" ]; then
   step "Mit Stowly koppeln (Schlüssel und Zertifikat, Token, Drucker in Stowly)"
   pair_args=(--server "$PAIR_SERVER" --code "$PAIR_CODE")
@@ -455,8 +534,17 @@ if [ -n "$PAIR_SERVER" ]; then
   if [ "$ADDRESS_SET" -eq 1 ]; then
     pair_args+=(--address "$ADDRESS")
   fi
-  "$PREFIX/venv/bin/python" -P -m stowly_print pair "${pair_args[@]}" \
-    || fail "Das Koppeln ging nicht (Meldung oben). Die bisherige Konfiguration ist unverändert."
+  "$PREFIX/venv/bin/python" -P -m stowly_print pair "${pair_args[@]}" || PAIR_STATUS=$?
+  case "$PAIR_STATUS" in
+    0) ;;
+    "$STOPPED")
+      # Seit 0.8.0: Das Koppeln hielt bewusst an (Meldung oben), etwa nach einem Update von 0.7.x mit einem
+      # Zertifikat in tls/, das nicht von Stowly stammt. Das Programm ist schon neu; Konfiguration und
+      # Zertifikate sind unverändert. Der Dienst startet trotzdem neu, damit das neue Programm läuft.
+      note "Der Dienst startet trotzdem neu: mit dem neuen Programm und der bisherigen Konfiguration."
+      ;;
+    *) fail "Das Koppeln ging nicht (Meldung oben). Die bisherige Konfiguration ist unverändert." ;;
+  esac
 fi
 
 systemctl enable stowly-print.service
@@ -467,8 +555,12 @@ if ! systemctl is-active --quiet stowly-print.service; then
   fail "Der Dienst läuft nicht (Meldungen oben)."
 fi
 
-if [ -n "$PAIR_SERVER" ]; then
-  step "Selbsttest: HTTP, HTTPS mit dem Zertifikat von Stowly, Testetikett"
+if [ "$PAIR_STATUS" -eq "$STOPPED" ]; then
+  # Ohne Selbsttest und Testetikett: Gekoppelt ist nichts. Beides kommt mit dem nächsten Lauf, wenn das Koppeln
+  # durchgeht.
+  stopped "Angehalten (Meldung oben). Das Programm ist neu und der Dienst läuft damit; Konfiguration und Zertifikate sind unverändert."
+elif [ -n "$PAIR_SERVER" ]; then
+  step "Selbsttest: HTTP, HTTPS, Rolle, Testetikett"
   "$PREFIX/venv/bin/python" -P -m stowly_print selftest \
     || fail "Der Selbsttest ging nicht durch (Meldungen oben; Journal: journalctl -u stowly-print -e)."
 else
@@ -499,7 +591,7 @@ fi
 if [ -n "$PAIR_SERVER" ]; then
   step "Fertig: Der Pi ist mit Stowly gekoppelt"
   note "Der Drucker steht in Stowly unter Einstellungen → Drucker; die App zeigt die Kopplung als fertig."
-  note "Neu koppeln (neue IP-Adresse, Zertifikat läuft ab): denselben Befehl mit einem neuen Code aus der App."
+  note "Neu koppeln (neue IP-Adresse, Zertifikat von Stowly läuft ab): denselben Befehl mit einem neuen Code aus der App."
   note "Später, wenn alles läuft (README): eigenes WLAN einrichten mit sudo bash $PREFIX/pi/access-point.sh"
   note "(umschalten dann in Stowly), zuletzt der Schreibschutz mit sudo bash $PREFIX/pi/overlay.sh on."
   exit 0
