@@ -66,11 +66,13 @@ async def check_ai(
 ) -> AiCheck:
     """Prüft Schlüssel und Modell bei Anthropic (``GET /v1/models/{id}``; kostet keine Tokens).
 
-    Ohne Felder die wirksamen Werte. 422 bei einem Schlüssel in falscher Form. Seit 0.8.0 danach vor allem
-    anderen 503 ``not_configured`` mit ``details.reason`` ``disabled``, wenn die KI in den Einstellungen aus
-    ist (``ai_enabled`` oder ``cook_enabled``), auch mit einem Schlüssel in der Anfrage; dann geht nichts an
-    Anthropic. 429 ``rate_limited``, wenn schon eine Prüfung läuft oder die letzte weniger als 3 s her ist;
-    503 ``not_configured`` ohne Schlüssel.
+    Ohne Felder die wirksamen Werte. 422, wenn der Rumpf nicht dem Vertrag entspricht (etwa ein leerer oder zu
+    langer Schlüssel oder ein unbekanntes Modell). Seit 0.8.0 danach vor allem anderen 503 ``not_configured``
+    mit ``details.reason`` ``disabled``, wenn die KI in den Einstellungen aus ist (``ai_enabled`` oder
+    ``cook_enabled``), auch vor der Prüfung der Form eines mitgeschickten Schlüssels; dann geht nichts an
+    Anthropic. Sonst 422 an ``["body","key"]`` bei einem Schlüssel in falscher Form; 429 ``rate_limited``,
+    wenn schon eine Prüfung läuft oder die letzte weniger als 3 s her ist; 503 ``not_configured`` ohne
+    Schlüssel.
     """
     settings = get_settings(request)
     current = await run_in_threadpool(aiconfig.effective, settings, con, _store(request))

@@ -50,6 +50,12 @@ SYS_NET="$ROOT/sys/class/net"
 OLD_DNSMASQ_CONF="$ROOT/etc/dnsmasq.d/stowly-ap.conf"
 # Ebenso; ohne sie startet hostapd aus Debian nicht.
 OLD_HOSTAPD_CONF="$ROOT/etc/hostapd/hostapd.conf"
+# Ebenso: Sie hält NetworkManager von wlan0 fern, und zwar strikt ([keyfile] unmanaged-devices): „managed yes"
+# hebt das nicht auf, und eine Laufzeit-Konfiguration unter /run auch nicht, denn NetworkManager liest
+# /run/NetworkManager/conf.d vor /etc/NetworkManager/conf.d (NetworkManager.conf(5)). Solange sie liegt, nimmt er
+# wlan0 nicht zurück, also lehnt dieser Helfer den Wechsel ins Heim-WLAN ab (refused). Entfernen tut sie erst
+# access-point.sh: die Übernahme (--migrate aus install.sh) oder --remove.
+OLD_NM_CONF="$ROOT/etc/NetworkManager/conf.d/99-stowly-ap.conf"
 SERVICE_USER=stowly-print
 MANUAL_UNIT=stowly-network-manual
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")"
@@ -416,6 +422,33 @@ set_power() { # STUFE
   [ "$POWER_ERROR" = - ]
 }
 
+# Ob ein Wechsel nach MODUS abgelehnt wird, bevor etwas anhält: 0 = ja. Dann steht der Grund in REFUSED (ein
+# Schlüssel aus stowly_print.network.ERRORS) und der Satz dazu in REFUSAL.
+REFUSED=""
+REFUSAL=""
+refused() { # MODUS
+  REFUSED=""
+  REFUSAL=""
+  if [ "$1" = own ] && [ "$SET_UP" -ne 1 ]; then
+    REFUSED=not_set_up
+    REFUSAL="Das eigene WLAN ist nicht eingerichtet: erst access-point.sh."
+  elif [ "$1" = home ] && [ "$SET_UP" -ne 1 ] \
+    && { [ -f "$OLD_NM_CONF" ] || { old_own_enabled && systemctl is-active --quiet hostapd.service; }; }; then
+    # Seit 0.8.0: Das eigene WLAN aus 0.7.x läuft, seine Übernahme scheiterte. Verbände das Heim-WLAN nicht,
+    # brächte der Rückfall es nicht wieder (start_own kennt nur das Eingerichtete), und der Pi bliebe bis zum
+    # nächsten Start ohne WLAN; solange OLD_NM_CONF liegt, verbindet es ohnehin nicht.
+    REFUSED=not_set_up
+    REFUSAL="Das eigene WLAN aus 0.7.x ist nicht übernommen: erst access-point.sh mit denselben Angaben,"
+    REFUSAL+=" oder access-point.sh --remove und neu starten."
+  elif [ "$1" = home ] && [ -f "$OLD_NM_CONF" ]; then
+    # Seit 0.8.0: eingerichtet, aber die Übernahme aus 0.7.x endete mittendrin (install.sh abgebrochen).
+    # NetworkManager nähme wlan0 nicht zurück, und nach 2 Minuten ginge es zurück ins eigene WLAN.
+    REFUSED=takeover_unfinished
+    REFUSAL="Die Übernahme des eigenen WLANs aus 0.7.x ist nicht fertig: erst install.sh noch einmal laufen lassen."
+  fi
+  [ -n "$REFUSED" ]
+}
+
 switch_to() { # MODUS
   local now
   now=$(current_mode)
@@ -424,9 +457,9 @@ switch_to() { # MODUS
     say "Der Pi ist schon im $([ "$now" = own ] && echo "eigenen WLAN" || echo "Heim-WLAN")."
     return 0
   fi
-  if [ "$1" = own ] && [ "$SET_UP" -ne 1 ]; then
-    write_state "$now" 0 not_set_up
-    say "Das eigene WLAN ist nicht eingerichtet: erst access-point.sh."
+  if refused "$1"; then
+    write_state "$now" 0 "$REFUSED"
+    say "$REFUSAL"
     return 1
   fi
   if [ "$1" = own ]; then to_own; else to_home; fi
@@ -565,6 +598,13 @@ detach() { # MODUS
 
 cmd_switch() { # MODUS
   if [ "$HERE" -eq 0 ] && command -v systemd-run >/dev/null 2>&1; then
+    # Was ohnehin abgelehnt wird, gleich hier: Der Satz steht dann auf dem Terminal, nicht nur im Journal der
+    # Unit, und es heißt nicht erst „Der Pi wechselt jetzt …". Gewechselt wird hier nie, nur in der Unit.
+    if [ "$1" != "$(current_mode)" ] && refused "$1"; then
+      lock || fail "Ein anderer Wechsel läuft noch."
+      write_state "$(current_mode)" 0 "$REFUSED"
+      fail "$REFUSAL"
+    fi
     detach "$1"
   fi
   lock || fail "Ein anderer Wechsel läuft noch."

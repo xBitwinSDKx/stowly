@@ -79,6 +79,12 @@ ERRORS: dict[str, str] = {
     ),
     "boot_failed": "Das eigene WLAN ließ sich beim Start nicht einschalten. Der Pi ist im Heim-WLAN.",
     "not_set_up": "Das eigene WLAN ist nicht eingerichtet.",
+    # Seit 0.8.0: Eingerichtet, aber install.sh endete mitten in der Übernahme aus 0.7.x. Bis sie fertig ist, nimmt
+    # NetworkManager wlan0 nicht zurück (pi/network.sh, OLD_NM_CONF); der Helfer wechselt gar nicht erst.
+    "takeover_unfinished": (
+        "Die Übernahme des eigenen WLANs aus 0.7.x ist nicht fertig: am Pi install.sh noch einmal laufen lassen. "
+        "Bis dahin bleibt der Pi im eigenen WLAN."
+    ),
     "invalid_request": "Ein ungültiger Auftrag kam an und wurde verworfen.",
     "power_failed": "Die Reichweite ließ sich nicht einstellen.",
 }

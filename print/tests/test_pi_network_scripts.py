@@ -99,17 +99,47 @@ echo "nmcli $*" >>"$FAKE/calls"
 [ ! -e "$FAKE/timed" ] || echo "${EPOCHREALTIME:-$(date +%s.%N)} nmcli $*" >>"$FAKE/times"
 state="$FAKE/nm-wlan0"
 [ -f "$state" ] || echo connected >"$state"
+# Streng wie NetworkManager.conf(5): Nennt [keyfile] unmanaged-devices wlan0, ist es strikt unmanaged; „managed
+# yes" und „device connect" heben das nicht auf. Gelesen wird /run/NetworkManager/conf.d vor
+# /etc/NetworkManager/conf.d (eine gleichnamige Datei unter /etc verdeckt die unter /run), je Ordner nach dem
+# Namen; „=" setzt die Liste, „+=" und „-=" ändern die bisher gelesene.
+strict() {
+  local run="$STOWLY_PI_ROOT/run/NetworkManager/conf.d" etc="$STOWLY_PI_ROOT/etc/NetworkManager/conf.d" f files=()
+  for f in "$run"/*.conf; do [ -f "$f" ] && [ ! -e "$etc/${f##*/}" ] && files+=("$f"); done
+  for f in "$etc"/*.conf; do [ -f "$f" ] && files+=("$f"); done
+  [ "${#files[@]}" -gt 0 ] || return 1
+  awk '
+    FNR == 1 { section = "" }
+    /^\[/ { section = $0; next }
+    section == "[keyfile]" && /^unmanaged-devices[+-]?=/ {
+      op = substr($0, 18, 1)
+      value = $0
+      sub(/^unmanaged-devices[+-]?=/, "", value)
+      n = split(value, items, /[,;]/)
+      if (op == "=") split("", list)
+      for (i = 1; i <= n; i++) {
+        if (op == "-") delete list[items[i]]
+        else if (items[i] != "") list[items[i]] = 1
+      }
+    }
+    END { exit !("interface-name:wlan0" in list) }
+  ' "${files[@]}"
+}
 wait=0
 while [ "${1:-}" = --wait ] || [ "${1:-}" = -w ]; do wait=$2; shift 2; done
 case "$*" in
   "-t -f DEVICE,TYPE,STATE device")
-    echo "wlan0:wifi:$(cat "$state")"
+    if strict; then echo "wlan0:wifi:unmanaged"; else echo "wlan0:wifi:$(cat "$state")"; fi
     if [ -f "$FAKE/nm-eth0" ]; then echo "eth0:ethernet:$(cat "$FAKE/nm-eth0")"; fi
     echo "lo:loopback:connected (externally)"
     ;;
+  "general reload conf") if strict; then echo unmanaged >"$state"; fi ;;
   "device set wlan0 managed no") echo unmanaged >"$state" ;;
   "device set wlan0 managed yes" | "device connect wlan0")
-    if [ -e "$FAKE/home-fails" ]; then
+    if strict; then
+      echo unmanaged >"$state"
+      if [ "$1" = device ] && [ "$2" = connect ]; then exit 4; fi
+    elif [ -e "$FAKE/home-fails" ]; then
       echo disconnected >"$state"
       if [ "$1" = device ] && [ "$2" = connect ]; then
         # Hängt die Aktivierung (etwa an DHCP), wartet nmcli die ganze Zeit, die --wait erlaubt.
@@ -1036,6 +1066,163 @@ def test_remove_keeps_everything_if_the_home_network_fails(pi):
     assert pi.state().mode is NetworkMode.OWN
 
 
+@pytest.mark.parametrize("before", ["frisch", "im-heim-wlan"])
+def test_remove_without_an_own_network_running_needs_no_switch(pi, before):
+    """Ein frischer Pi oder einer, der schon im Heim-WLAN ist: kein Wechsel, kein Neustart nötig."""
+    if before == "im-heim-wlan":
+        pi.set_up()
+        pi.save("home")
+        assert_ok(pi.network("boot"))
+    result = pi.access_point("--remove", "--yes")
+    assert_ok(result)
+    assert "Ist er gerade im eigenen WLAN, wechselt er zuerst" in result.stdout
+    assert result.stdout.rstrip().endswith(
+        "==> Entfernt. Der Pi bleibt im Heim-WLAN, auch nach dem Neustart."
+    )
+    assert not any(call.startswith("systemd-run") for call in pi.calls())
+    assert pi.saved().mode is NetworkMode.HOME and not (pi.etc / "access-point.conf").exists()
+
+
+def failed_takeover(pi: Pi) -> None:
+    """Ein Pi aus 0.7.x, dessen Übernahme scheiterte (hostapd.conf von Hand bearbeitet, ohne die Kennzeile), nach dem
+    nächsten Start: Das alte eigene WLAN läuft wie bisher, mit hostapd und dnsmasq aus Debian; nicht eingerichtet."""
+    install_07(pi)
+    hostapd = HOSTAPD_07.replace("geschrieben von pi/access-point.sh", "Keller")
+    pi.write(pi.root / "etc/hostapd/hostapd.conf", hostapd)
+    assert pi.access_point("--migrate", "--yes").returncode == 1
+    assert_ok(pi.network("refresh"))
+    pi.reboot()
+    pi.write(pi.fake / "addr-wlan0", "")
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "Beim Start: eigenes WLAN aus 0.7.x (nicht übernommen)" in result.stdout
+    old_own_network_starts(pi)
+
+
+def old_own_network_starts(pi: Pi) -> None:
+    """Nach dem Helfer startet systemd das alte eigene WLAN: hostapd und dnsmasq aus Debian, die feste Adresse."""
+    for name in ("hostapd.service", "dnsmasq.service", "stowly-ap-address.service"):
+        pi.write(pi.fake / "active" / name, "")
+    pi.write(pi.fake / "addr-wlan0", f"{OLD_AP}/24\n")
+    pi.forget_calls()
+
+
+def test_the_home_network_is_refused_while_an_own_network_of_0_7_is_not_taken_over(pi):
+    """Seit 0.8.0: Die Übernahme aus 0.7.x scheiterte, das alte eigene WLAN läuft. Scheiterte der Wechsel ins
+    Heim-WLAN, brächte der Rückfall es nicht wieder (start_own kennt nur das Eingerichtete), und der Pi wäre bis zum
+    nächsten Start ohne WLAN. Also lehnt der Helfer ab, bevor er etwas anhält, mit einem Satz, der den Weg nennt; von
+    Hand gleich auf dem Terminal, nicht erst im Journal der Unit."""
+    failed_takeover(pi)
+    pi.fail("home-fails")
+    result = pi.network("home")
+    assert result.returncode == 1
+    assert (
+        "FEHLER: Das eigene WLAN aus 0.7.x ist nicht übernommen: erst access-point.sh mit denselben Angaben, "
+        "oder access-point.sh --remove und neu starten.\n"
+    ) in result.stderr
+    assert "wechselt jetzt" not in result.stdout
+    state = pi.state()
+    assert (state.mode, state.own_ssid, state.error, state.switching) == (
+        NetworkMode.OWN,
+        None,
+        "not_set_up",
+        False,
+    )
+    assert pi.active("hostapd.service") and pi.active("dnsmasq.service")
+    assert pi.address() == f"{OLD_AP}/24"
+    assert not any(call.startswith(("systemctl stop", "systemd-run", "ip address")) for call in pi.calls())
+
+    # Ebenso der Auftrag des Druckdienstes (die App bietet ihn ohne own_ssid gar nicht an).
+    assert_ok(pi.place(b"mode=home\n"))
+    state = pi.state()
+    assert (state.mode, state.own_ssid, state.error) == (NetworkMode.OWN, None, "not_set_up")
+    assert pi.info().error == network.ERRORS["not_set_up"]
+    assert pi.active("hostapd.service") and pi.address() == f"{OLD_AP}/24"
+    assert not any(call.startswith("systemctl stop") for call in pi.calls())
+
+
+def test_remove_takes_an_own_network_of_0_7_that_was_not_taken_over_away_at_the_reboot(pi):
+    """Seit 0.8.0: Wie bis 0.7.x, ohne Wechsel. Modus home speichern, die Units aus 0.7.x abschalten, 99-stowly-ap.conf
+    entfernen; das alte eigene WLAN läuft bis zum Neustart weiter, danach gilt das Heim-WLAN. Der Hinweis vor der
+    Rückfrage sagt das so."""
+    failed_takeover(pi)
+    asked = pi.access_point("--remove", stdin="n\n")
+    assert asked.returncode == 1 and "Abgebrochen, nichts geändert." in asked.stderr
+    assert "==> Eigenes WLAN entfernen: Ab dem Neustart ist der Pi im Heim-WLAN" in asked.stdout
+    assert "Wie bis 0.7.x gilt das erst ab dem Neustart" in asked.stdout
+    assert "wechselt er zuerst" not in asked.stdout
+    assert (pi.fake / "enabled" / "hostapd.service").exists()
+
+    result = pi.access_point("--remove", "--yes")
+    assert_ok(result)
+    assert result.stdout.rstrip().endswith("==> Entfernt. Jetzt neu starten: sudo reboot")
+    assert pi.saved().mode is NetworkMode.HOME
+    assert not (pi.fake / "enabled" / "hostapd.service").exists() and pi.active("hostapd.service")
+    assert not (pi.root / "etc/NetworkManager/conf.d/99-stowly-ap.conf").exists()
+    assert not any(call.startswith(("systemctl stop", "systemd-run")) for call in pi.calls())
+    # Bis zum Neustart übernimmt install.sh nichts mehr; das alte eigene WLAN behält seine Dateien bis dahin.
+    again = pi.access_point("--migrate", "--yes")
+    assert_ok(again)
+    assert "übernehmen" not in again.stdout and not (pi.etc / "access-point.conf").exists()
+    assert (pi.root / "etc/dnsmasq.d/stowly-ap.conf").exists()
+
+    pi.reboot()
+    pi.forget_calls()
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "Beim Start: Heim-WLAN.\n" in result.stdout
+    assert pi.state().mode is NetworkMode.HOME and not started(pi, "stowly-hostapd.service")
+    # Danach räumt install.sh die Reste weg, ohne etwas zu übernehmen.
+    assert_ok(pi.access_point("--migrate", "--yes"))
+    assert not (pi.root / "etc/dnsmasq.d/stowly-ap.conf").exists()
+    assert not (pi.etc / "access-point.conf").exists() and pi.saved().mode is NetworkMode.HOME
+
+
+def test_after_an_interrupted_takeover_the_home_network_waits_for_install_sh(pi):
+    """Seit 0.8.0: Übernahme unterbrochen, das alte eigene WLAN läuft. 99-stowly-ap.conf aus 0.7.x hält NetworkManager
+    strikt von wlan0 fern; das heben weder „managed yes“ noch eine Laufzeit-Konfiguration auf (die liest er vor
+    /etc). Ein Wechsel ins Heim-WLAN fände also nie eins: Der Helfer lehnt ab, bevor er etwas anhält, bis install.sh
+    die Übernahme zu Ende bringt. Danach geht es hin und zurück."""
+    interrupted_takeover(pi, saved=True)
+    assert_ok(pi.network("boot"))
+    old_own_network_starts(pi)
+    assert_ok(pi.place(b"mode=home\n"))
+    state = pi.state()
+    assert (state.mode, state.own_ssid, state.error) == (
+        NetworkMode.OWN,
+        "Stowly-Keller",
+        "takeover_unfinished",
+    )
+    assert pi.info().error == network.ERRORS["takeover_unfinished"]
+    assert pi.active("hostapd.service") and pi.address() == f"{OLD_AP}/24"
+    assert not any(call.startswith("systemctl stop") for call in pi.calls())
+    by_hand = pi.network("home")
+    assert by_hand.returncode == 1
+    assert "Die Übernahme des eigenen WLANs aus 0.7.x ist nicht fertig: erst install.sh" in by_hand.stderr
+    removed = pi.access_point("--remove", "--yes")
+    assert removed.returncode == 1 and "Nichts entfernt." in removed.stderr
+    assert (pi.etc / "access-point.conf").exists() and (pi.fake / "enabled" / "hostapd.service").exists()
+    assert pi.active("hostapd.service")
+
+    # Nach dem Neustart wieder „Übernahme unterbrochen“.
+    pi.reboot()
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "eigenes WLAN aus 0.7.x (Übernahme unterbrochen)" in result.stdout
+    old_own_network_starts(pi)
+    # install.sh bringt die Übernahme zu Ende; danach geht der Wechsel ins Heim-WLAN, ins eigene und zurück.
+    assert_ok(pi.access_point("--migrate", "--yes"))
+    assert_ok(pi.place(b"mode=home\n"))
+    state = pi.state()
+    assert (state.mode, state.error) == (NetworkMode.HOME, None)
+    assert not pi.active("hostapd.service")
+    assert_ok(pi.place(b"mode=own\n"))
+    assert pi.state().mode is NetworkMode.OWN and pi.active("stowly-hostapd.service")
+    assert_ok(pi.place(b"mode=home\n"))
+    state = pi.state()
+    assert (state.mode, state.error) == (NetworkMode.HOME, None)
+
+
 def test_with_write_protection_access_point_sh_refuses(pi):
     pi.overlay()
     result = pi.access_point("--ssid", "Stowly-Keller", "--password", PASSWORD, "--yes")
@@ -1092,6 +1279,49 @@ def install_07(pi: Pi) -> None:
         pi.write(pi.fake / "enabled" / name, "")
     pi.write(pi.fake / "addr-wlan0", "10.71.83.1/24\n")
     pi.write(pi.fake / "nm-wlan0", "unmanaged\n")
+
+
+@pytest.mark.parametrize(
+    ("in_etc", "in_run", "strict"),
+    [
+        ("unmanaged-devices=interface-name:wlan0", None, True),
+        ("unmanaged-devices=interface-name:wlan0", "unmanaged-devices-=interface-name:wlan0", True),
+        (None, "unmanaged-devices+=interface-name:wlan0", True),
+        ("unmanaged-devices=interface-name:eth1", "unmanaged-devices+=interface-name:wlan0", False),
+        (None, None, False),
+    ],
+    ids=["aus-0.7", "minus-zur-laufzeit", "plus-zur-laufzeit", "etc-ersetzt", "keine"],
+)
+def test_the_fake_network_manager_reads_run_before_etc(pi, in_etc, in_run, strict):
+    """Die Attrappe wie NetworkManager.conf(5): /run/NetworkManager/conf.d liest er vor /etc/NetworkManager/conf.d.
+    „-=“ zur Laufzeit nimmt wlan0 aus 99-stowly-ap.conf von 0.7.x deshalb nicht heraus, und „=“ unter /etc ersetzt,
+    was zur Laufzeit dazukam. Strikt unmanaged hebt „managed yes“ nicht auf. Am Gerät: NetworkManager --print-config."""
+    if in_etc is not None:
+        pi.write(pi.root / "etc/NetworkManager/conf.d/99-stowly-ap.conf", f"[keyfile]\n{in_etc}\n")
+    if in_run is not None:
+        pi.write(pi.root / "run/NetworkManager/conf.d/99-stowly-network.conf", f"[keyfile]\n{in_run}\n")
+    assert BASH is not None
+    environment = {
+        **os.environ,
+        "PATH": os.pathsep.join([str(pi.bin), str(Path(BASH).parent), os.environ.get("PATH", "")]),
+        "STOWLY_PI_ROOT": pi.root.as_posix(),
+        "FAKE": pi.fake.as_posix(),
+    }
+    for command in (
+        ["general", "reload", "conf"],
+        ["device", "set", "wlan0", "managed", "yes"],
+        ["-t", "-f", "DEVICE,TYPE,STATE", "device"],
+    ):
+        result = subprocess.run(
+            [BASH, str(pi.bin / "nmcli"), *command],
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+    assert ("wlan0:wifi:unmanaged" in result.stdout) is strict
+    assert ("wlan0:wifi:connected" in result.stdout) is not strict
 
 
 def test_a_setup_of_0_7_is_taken_over_and_keeps_its_mode(pi):

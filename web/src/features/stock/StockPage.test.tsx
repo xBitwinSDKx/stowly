@@ -13,6 +13,7 @@ import { renderApp } from "@/app/render.test-setup";
 import { createMockCore, createSampleData, MockScanPage, sampleBarcode, sampleUuid, ZONE_IDS, type MockCore } from "@/mock";
 import { setTestViewport } from "@/ui/testing";
 
+import { SETTLE_MS } from "./dialogs";
 import { UNDO_MS } from "./removal";
 
 function value<T>(live: Live<T>): T {
@@ -515,42 +516,50 @@ describe("Entnehmen und löschen", () => {
   });
 
   it("entnimmt einzelne Packungen einer Charge; eine einzelne mit einem Tipp", async () => {
-    const core = renderApp();
-    await ready();
-    const today = todayLocal();
-    const rice = packagesOf(core, "Basmati Reis");
-    const batch = rice
-      .filter((pkg) => pkg.best_before === addDays(today, 132))
-      .map((pkg) => pkg.id)
-      .sort();
-    const [single] = rice.filter((pkg) => pkg.best_before === addDays(today, 135)).map((pkg) => pkg.id);
-    expect(batch).toHaveLength(2);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      await ready();
+      const today = todayLocal();
+      const rice = packagesOf(core, "Basmati Reis");
+      const batch = rice
+        .filter((pkg) => pkg.best_before === addDays(today, 132))
+        .map((pkg) => pkg.id)
+        .sort();
+      const [single] = rice.filter((pkg) => pkg.best_before === addDays(today, 135)).map((pkg) => pkg.id);
+      expect(batch).toHaveLength(2);
 
-    await userEvent.click(screen.getByRole("button", { name: "Details: Basmati Reis" }));
-    const panel = screen.getByRole("region", { name: "Bestand im Detail: Basmati Reis" });
-    const opener = within(panel).getByRole("button", { name: `Entnehmen: MHD ${formatDate(addDays(today, 132))}, Keller` });
-    await userEvent.click(opener);
+      await user.click(screen.getByRole("button", { name: "Details: Basmati Reis" }));
+      const panel = screen.getByRole("region", { name: "Bestand im Detail: Basmati Reis" });
+      const opener = within(panel).getByRole("button", { name: `Entnehmen: MHD ${formatDate(addDays(today, 132))}, Keller` });
+      await user.click(opener);
 
-    const dialog = screen.getByRole("dialog", { name: "Packungen entnehmen" });
-    expect(within(dialog).getAllByRole("checkbox")).toHaveLength(3);
-    await userEvent.click(within(dialog).getByRole("checkbox", { name: new RegExp(batch[0] ?? "") }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "Entnehmen" }));
+      const dialog = screen.getByRole("dialog", { name: "Packungen entnehmen" });
+      expect(within(dialog).getAllByRole("checkbox")).toHaveLength(3);
+      await user.click(within(dialog).getByRole("checkbox", { name: new RegExp(batch[0] ?? "") }));
+      await user.click(within(dialog).getByRole("button", { name: "Entnehmen" }));
 
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(packagesOf(core, "Basmati Reis").map((pkg) => pkg.id)).not.toContain(batch[0]);
-    expect(packagesOf(core, "Basmati Reis").map((pkg) => pkg.id)).toContain(batch[1]);
-    expect(value(core.data.removedPackages).find((pkg) => pkg.id === batch[0])?.removal_reason).toBe("consumed");
-    expect(screen.getByText("„Basmati Reis“ entnommen")).toBeInTheDocument();
-    // Die Charge bleibt mit einer Packung: Der Fokus kehrt an ihren Knopf zurück.
-    await waitFor(() => expect(within(panel).getByRole("button", { name: `Entnehmen: MHD ${formatDate(addDays(today, 132))}, Keller` })).toHaveFocus());
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      expect(packagesOf(core, "Basmati Reis").map((pkg) => pkg.id)).not.toContain(batch[0]);
+      expect(packagesOf(core, "Basmati Reis").map((pkg) => pkg.id)).toContain(batch[1]);
+      expect(value(core.data.removedPackages).find((pkg) => pkg.id === batch[0])?.removal_reason).toBe("consumed");
+      expect(screen.getByText("„Basmati Reis“ entnommen")).toBeInTheDocument();
+      // Die Charge bleibt mit einer Packung: Der Fokus kehrt an ihren Knopf zurück.
+      await waitFor(() => expect(within(panel).getByRole("button", { name: `Entnehmen: MHD ${formatDate(addDays(today, 132))}, Keller` })).toHaveFocus());
 
-    await userEvent.click(within(panel).getByRole("button", { name: `Entnehmen: MHD ${formatDate(addDays(today, 135))}, Keller` }));
-    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    await waitFor(() => expect(value(core.data.removedPackages).find((pkg) => pkg.id === single)?.removal_reason).toBe("consumed"));
-    // Die Meldung der ersten ist noch offen: Sie nimmt die zweite auf, statt eine zweite Meldung danebenzustellen.
-    expect(await screen.findByText("2 Packungen „Basmati Reis“ entnommen")).toBeInTheDocument();
-    expect(screen.queryByText("„Basmati Reis“ entnommen")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Rückgängig" })).toHaveLength(1);
+      // Kein Doppeltipp: Die Frist nach dem Blatt ist um, sonst fragte es auch bei einer Packung.
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(within(panel).getByRole("button", { name: `Entnehmen: MHD ${formatDate(addDays(today, 135))}, Keller` }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      await waitFor(() => expect(value(core.data.removedPackages).find((pkg) => pkg.id === single)?.removal_reason).toBe("consumed"));
+      // Die Meldung der ersten ist noch offen: Sie nimmt die zweite auf, statt eine zweite Meldung danebenzustellen.
+      expect(await screen.findByText("2 Packungen „Basmati Reis“ entnommen")).toBeInTheDocument();
+      expect(screen.queryByText("„Basmati Reis“ entnommen")).not.toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: "Rückgängig" })).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("macht nichts doppelt, wenn eine einzelne Packung zweimal schnell angetippt wird", async () => {
@@ -564,6 +573,267 @@ describe("Entnehmen und löschen", () => {
     });
     await screen.findByText("„Weizenmehl Type 405“ gelöscht");
     expect(remove).toHaveBeenCalledTimes(1);
+  });
+
+  // Nach dem ersten Klick eines Doppelklicks ist die Zeile fort, und an ihrer Stelle steht die nächste: Der
+  // zweite Klick trifft sie. Gleich nach einem Tipp fragt deshalb das Blatt, statt ungefragt zu entnehmen.
+  it("nimmt bei einem Doppeltipp nicht die nachgerückte Zeile mit: Gleich nach dem Löschen fragt das Blatt, nach der Frist geht es wieder mit einem Tipp", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      const remove = vi.spyOn(core.stock, "remove");
+      await ready();
+      const [oil] = packagesOf(core, "Olivenöl");
+
+      act(() => screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }).click());
+      await waitFor(() => expect(screen.queryByRole("button", { name: "Details: Weizenmehl Type 405" })).not.toBeInTheDocument());
+      act(() => screen.getByRole("button", { name: "Löschen: Olivenöl" }).click());
+
+      // Das Blatt für die eine Packung, mit dem Wort des gedrückten Knopfs; entnommen ist nur das Mehl.
+      const dialog = screen.getByRole("dialog", { name: "Packungen löschen" });
+      expect(within(dialog).getByText(oil?.id ?? "")).toBeInTheDocument();
+      expect(within(dialog).queryByRole("checkbox")).not.toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Löschen" })).toBeAvailable();
+      expect(remove).toHaveBeenCalledTimes(1);
+      // „Abbrechen“ lässt die Packung, wo sie ist.
+      await user.click(within(dialog).getByRole("button", { name: "Abbrechen" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(packagesOf(core, "Olivenöl").map((pkg) => pkg.id)).toEqual([oil?.id]);
+      expect(screen.getByRole("button", { name: "Details: Olivenöl" })).toBeInTheDocument();
+      expect(screen.getByText("„Weizenmehl Type 405“ gelöscht")).toBeInTheDocument();
+
+      // Nach der Frist geht es wieder mit einem Tipp, in dieselbe Meldung.
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(screen.getByRole("button", { name: "Löschen: Olivenöl" }));
+      expect(await screen.findByText("2 Packungen gelöscht")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(packagesOf(core, "Olivenöl")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("nimmt ebenso unter „Details“ bei einem Doppeltipp auf „Entnehmen“ nicht die nachgerückte Charge mit", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      const remove = vi.spyOn(core.stock, "remove");
+      await ready();
+      const today = todayLocal();
+      // Haferflocken: zwei Chargen mit je einer Packung, die abgelaufene zuerst.
+      const fresh = packagesOf(core, "Haferflocken").find((pkg) => pkg.best_before === addDays(today, 45));
+      const expiredLabel = `Entnehmen: MHD ${formatDate(addDays(today, -3))}, Vorratsregal`;
+      const freshLabel = `Entnehmen: MHD ${formatDate(addDays(today, 45))}, Vorratsregal`;
+      await user.click(screen.getByRole("button", { name: "Details: Haferflocken" }));
+      const panel = screen.getByRole("region", { name: "Bestand im Detail: Haferflocken" });
+      const takes = () => within(panel).getAllByRole("button", { name: /^Entnehmen: / });
+      expect(takes().map((button) => button.getAttribute("aria-label"))).toEqual([expiredLabel, freshLabel]);
+
+      act(() => takes()[0]?.click());
+      // Die nächste Charge rückt an die Stelle der entnommenen, und der zweite Tipp trifft sie.
+      await waitFor(() => expect(takes().map((button) => button.getAttribute("aria-label"))).toEqual([freshLabel]));
+      act(() => takes()[0]?.click());
+      const dialog = screen.getByRole("dialog", { name: "Packungen entnehmen" });
+      expect(within(dialog).getByText(fresh?.id ?? "")).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Entnehmen" })).toBeAvailable();
+      expect(remove).toHaveBeenCalledTimes(1);
+      await user.click(within(dialog).getByRole("button", { name: "Abbrechen" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(packagesOf(core, "Haferflocken").map((pkg) => pkg.id)).toEqual([fresh?.id]);
+      expect(screen.getByText("„Haferflocken“ entnommen")).toBeInTheDocument();
+
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(within(panel).getByRole("button", { name: freshLabel }));
+      expect(await screen.findByText("2 Packungen „Haferflocken“ entnommen")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(packagesOf(core, "Haferflocken")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("fragt auch, solange ein Entnehmen noch läuft; die Frist beginnt erst, wenn es fertig ist", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      await ready();
+      // Der Server lässt sich mit dem Mehl Zeit.
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const original = core.stock.remove.bind(core.stock);
+      const remove = vi.spyOn(core.stock, "remove").mockImplementation(async (ids, reason) => {
+        await held;
+        await original(ids, reason);
+      });
+
+      act(() => screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }).click());
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      act(() => screen.getByRole("button", { name: "Löschen: Olivenöl" }).click());
+      // Das Mehl ist noch nicht fort: Auch dann fragt ein Tipp auf eine andere Zeile.
+      expect(screen.getByRole("dialog", { name: "Packungen löschen" })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Details: Weizenmehl Type 405" })).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Abbrechen" }));
+      // Auch die Frist nach dem Blatt verstreicht, während das Mehl noch nicht fort ist.
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+
+      await act(async () => {
+        release();
+      });
+      // Die Meldung kommt erst, wenn das Entnehmen fertig ist.
+      expect(await screen.findByText("„Weizenmehl Type 405“ gelöscht")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Details: Weizenmehl Type 405" })).not.toBeInTheDocument();
+      // Länger als die Frist nach dem ersten Tipp und nach dem Blatt, aber gleich nach dem Ende des Entnehmens:
+      // Es fragt weiter.
+      act(() => screen.getByRole("button", { name: "Löschen: Olivenöl" }).click());
+      expect(screen.getByRole("dialog", { name: "Packungen löschen" })).toBeInTheDocument();
+      expect(remove).toHaveBeenCalledTimes(1);
+      expect(packagesOf(core, "Olivenöl")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Nach dem Blatt geht der Fokus an den Knopf zurück, der es geöffnet hat. Bleibt dort eine Packung, nähme
+  // ein zweites Enter gleich danach sie ungefragt mit; in 0.7.1 öffnete es wieder das Blatt.
+  it("fragt auch gleich nach dem Blatt „Welche?“: Ein zweites Enter nimmt nicht die übrige Packung mit", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      const remove = vi.spyOn(core.stock, "remove");
+      await ready();
+      const today = todayLocal();
+      const expired = packagesOf(core, "Haferflocken").find((pkg) => pkg.best_before === addDays(today, -3));
+      const fresh = packagesOf(core, "Haferflocken").find((pkg) => pkg.best_before === addDays(today, 45));
+
+      screen.getByRole("button", { name: "Löschen: Haferflocken" }).focus();
+      await user.keyboard("{Enter}");
+      const dialog = screen.getByRole("dialog", { name: "Packungen löschen" });
+      await user.click(within(dialog).getByRole("checkbox", { name: new RegExp(expired?.id ?? "") }));
+      await user.click(within(dialog).getByRole("button", { name: "Löschen" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      // Die Zeile bleibt mit einer Packung, und der Fokus ist zurück an ihrem Knopf.
+      await waitFor(() => expect(screen.getByRole("button", { name: "Löschen: Haferflocken" })).toHaveFocus());
+      expect(remove).toHaveBeenCalledTimes(1);
+
+      // Das zweite Enter eines Doppeldrucks: Das Blatt fragt nach der übrigen Packung, entnommen ist nichts.
+      await user.keyboard("{Enter}");
+      const again = screen.getByRole("dialog", { name: "Packungen löschen" });
+      expect(within(again).getByText(fresh?.id ?? "")).toBeInTheDocument();
+      expect(within(again).queryByRole("checkbox")).not.toBeInTheDocument();
+      expect(within(again).getByRole("button", { name: "Löschen" })).toBeAvailable();
+      expect(remove).toHaveBeenCalledTimes(1);
+      await user.click(within(again).getByRole("button", { name: "Abbrechen" }));
+      expect(packagesOf(core, "Haferflocken").map((pkg) => pkg.id)).toEqual([fresh?.id]);
+
+      // Nach der Frist geht es wieder mit einem Tipp, in dieselbe Meldung.
+      await waitFor(() => expect(screen.getByRole("button", { name: "Löschen: Haferflocken" })).toHaveFocus());
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.keyboard("{Enter}");
+      expect(await screen.findByText("2 Packungen „Haferflocken“ gelöscht")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(remove).toHaveBeenCalledTimes(2);
+      expect(packagesOf(core, "Haferflocken")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Ist ein Blatt zu, trifft der zweite Tipp eines Doppeltipps auf seinen Knopf, was darunter lag: am Handy
+  // etwa „Löschen“ einer Karte, das wie „2 löschen“ und „Speichern“ rechts unten steht.
+  it("fragt auch gleich nach einem Blatt, das mit „2 löschen“ oder „Speichern“ zugeht", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      const remove = vi.spyOn(core.stock, "remove");
+      await ready();
+      const [oil] = packagesOf(core, "Olivenöl");
+
+      await user.click(screen.getByRole("button", { name: "Löschen: Rote Linsen" }));
+      const dialog = screen.getByRole("dialog", { name: "Packungen löschen" });
+      await user.click(within(dialog).getByRole("checkbox", { name: "Alle 2 Packungen" }));
+      await user.click(within(dialog).getByRole("button", { name: "2 löschen" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      act(() => screen.getByRole("button", { name: "Löschen: Olivenöl" }).click());
+      const sheet = screen.getByRole("dialog", { name: "Packungen löschen" });
+      expect(within(sheet).getByText(oil?.id ?? "")).toBeInTheDocument();
+      expect(remove).toHaveBeenCalledTimes(1);
+      await user.click(within(sheet).getByRole("button", { name: "Abbrechen" }));
+      expect(packagesOf(core, "Olivenöl").map((pkg) => pkg.id)).toEqual([oil?.id]);
+
+      // Ebenso nach „Speichern“ in „Bearbeiten“, auch wenn sich nichts geändert hat.
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(screen.getByRole("button", { name: "Bearbeiten: Olivenöl" }));
+      await user.click(within(screen.getByRole("dialog", { name: "Produkt bearbeiten" })).getByRole("button", { name: "Speichern" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      act(() => screen.getByRole("button", { name: "Löschen: Olivenöl" }).click());
+      expect(within(screen.getByRole("dialog", { name: "Packungen löschen" })).getByText(oil?.id ?? "")).toBeInTheDocument();
+      expect(remove).toHaveBeenCalledTimes(1);
+      await user.click(screen.getByRole("button", { name: "Abbrechen" }));
+      expect(packagesOf(core, "Olivenöl").map((pkg) => pkg.id)).toEqual([oil?.id]);
+
+      // Nach der Frist geht es wieder mit einem Tipp.
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(screen.getByRole("button", { name: "Löschen: Olivenöl" }));
+      await waitFor(() => expect(packagesOf(core, "Olivenöl")).toEqual([]));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(remove).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Am Handy liegt die Meldung unten über den Karten, ✕ und ihre Schaltflächen rechts wie „Löschen“. Ein Tipp
+  // darauf schließt sie, und der zweite Tipp eines Doppeltipps träfe die Karte darunter.
+  it.each([
+    ["✕ an der Meldung", "Meldung schließen"],
+    ["„Rückgängig“", "Rückgängig"],
+    ["„Auf die Einkaufsliste“", "Auf die Einkaufsliste"],
+  ] as const)("fragt auch gleich nach einem Tipp auf eine Meldung: %s", async (_title, name) => {
+    setTestViewport(375);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      const remove = vi.spyOn(core.stock, "remove");
+      await ready();
+      const [oil] = packagesOf(core, "Olivenöl");
+
+      await user.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
+      const toast = (await screen.findByText("„Weizenmehl Type 405“ gelöscht")).parentElement;
+      if (!toast) {
+        throw new Error("Meldung fehlt");
+      }
+      // Der Anwender liest erst die Meldung: Die Frist nach dem Löschen ist um.
+      act(() => vi.advanceTimersByTime(2 * SETTLE_MS));
+      const target = name === "Meldung schließen" ? within(toast).getByRole("button", { name }) : screen.getByRole("button", { name });
+      act(() => target.click());
+      act(() => screen.getByRole("button", { name: "Löschen: Olivenöl" }).click());
+
+      const sheet = screen.getByRole("dialog", { name: "Packungen löschen" });
+      expect(within(sheet).getByText(oil?.id ?? "")).toBeInTheDocument();
+      expect(remove).toHaveBeenCalledTimes(1);
+      await user.click(within(sheet).getByRole("button", { name: "Abbrechen" }));
+      expect(packagesOf(core, "Olivenöl").map((pkg) => pkg.id)).toEqual([oil?.id]);
+
+      // Nach der Frist geht es wieder mit einem Tipp.
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(screen.getByRole("button", { name: "Löschen: Olivenöl" }));
+      await waitFor(() => expect(packagesOf(core, "Olivenöl")).toEqual([]));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(remove).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("meldet, wenn sich eine Packung nicht entnehmen lässt", async () => {
@@ -689,24 +959,32 @@ describe("Entnehmen und löschen", () => {
   }
 
   it("beginnt nach ✕ eine neue Meldung; deren „Rückgängig“ holt nur ihre Packung zurück", async () => {
-    const core = renderApp();
-    await ready();
-    await act(() => core.stock.remove([packagesOf(core, "Rote Linsen")[0]?.id ?? ""], "consumed"));
-    const [lentils] = packagesOf(core, "Rote Linsen");
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      await ready();
+      await act(() => core.stock.remove([packagesOf(core, "Rote Linsen")[0]?.id ?? ""], "consumed"));
+      const [lentils] = packagesOf(core, "Rote Linsen");
 
-    await userEvent.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
-    // Der Anwender schließt die Meldung: Das Löschen ist ihm recht.
-    await closeToast("„Weizenmehl Type 405“ gelöscht");
-    await userEvent.click(screen.getByRole("button", { name: "Löschen: Rote Linsen" }));
-    expect(await screen.findByText("„Rote Linsen“ gelöscht")).toBeInTheDocument();
-    // Das Angebot für das Mehl ging mit der Meldung nicht zu: Es nimmt die Linsen dazu.
-    expect(screen.getByText("„Weizenmehl Type 405“ und „Rote Linsen“ sind nicht mehr im Bestand.")).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: "Rückgängig" })).toHaveLength(1);
+      await user.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
+      // Der Anwender schließt die Meldung: Das Löschen ist ihm recht.
+      await closeToast("„Weizenmehl Type 405“ gelöscht", user);
+      // Kein Doppeltipp: Die Frist nach dem Löschen ist um, sonst fragte das Blatt.
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(screen.getByRole("button", { name: "Löschen: Rote Linsen" }));
+      expect(await screen.findByText("„Rote Linsen“ gelöscht")).toBeInTheDocument();
+      // Das Angebot für das Mehl ging mit der Meldung nicht zu: Es nimmt die Linsen dazu.
+      expect(screen.getByText("„Weizenmehl Type 405“ und „Rote Linsen“ sind nicht mehr im Bestand.")).toBeInTheDocument();
+      expect(screen.getAllByRole("button", { name: "Rückgängig" })).toHaveLength(1);
 
-    await userEvent.click(screen.getByRole("button", { name: "Rückgängig" }));
-    expect(await screen.findByRole("button", { name: "Details: Rote Linsen" })).toBeInTheDocument();
-    expect(packagesOf(core, "Rote Linsen").map((pkg) => pkg.id)).toEqual([lentils?.id]);
-    expect(packagesOf(core, "Weizenmehl Type 405")).toEqual([]);
+      await user.click(screen.getByRole("button", { name: "Rückgängig" }));
+      expect(await screen.findByRole("button", { name: "Details: Rote Linsen" })).toBeInTheDocument();
+      expect(packagesOf(core, "Rote Linsen").map((pkg) => pkg.id)).toEqual([lentils?.id]);
+      expect(packagesOf(core, "Weizenmehl Type 405")).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // Das Angebot der Einkaufsliste hat seine eigene Zeit: Wer nur die Meldung mit „Rückgängig“ schließt,
@@ -727,6 +1005,8 @@ describe("Entnehmen und löschen", () => {
       // Der Anwender schließt nur die Meldung mit „Rückgängig“: Das Löschen ist ihm recht.
       await closeToast("„Weizenmehl Type 405“ gelöscht", user);
       expect(screen.getByText(flourOffer)).toBeInTheDocument();
+      // Kein Doppeltipp: Die Frist nach dem Tipp auf die Meldung ist um, sonst fragte das Blatt.
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
 
       // Die letzte Packung Linsen: eine neue Meldung, aber dasselbe Angebot, für beide.
       const tap = performance.now();
@@ -758,20 +1038,28 @@ describe("Entnehmen und löschen", () => {
   });
 
   it("bietet nach ✕ am Angebot dessen Produkt nicht wieder an; „Rückgängig“ holt weiter alles zurück", async () => {
-    const core = renderApp();
-    await ready();
-    await act(() => core.stock.remove([packagesOf(core, "Rote Linsen")[0]?.id ?? ""], "consumed"));
-    const ids = ["Weizenmehl Type 405", "Rote Linsen"].flatMap((name) => packagesOf(core, name).map((pkg) => pkg.id));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      await ready();
+      await act(() => core.stock.remove([packagesOf(core, "Rote Linsen")[0]?.id ?? ""], "consumed"));
+      const ids = ["Weizenmehl Type 405", "Rote Linsen"].flatMap((name) => packagesOf(core, name).map((pkg) => pkg.id));
 
-    await userEvent.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
-    await closeToast("„Weizenmehl Type 405“ ist nicht mehr im Bestand.");
-    await userEvent.click(screen.getByRole("button", { name: "Löschen: Rote Linsen" }));
-    expect(await screen.findByText("2 Packungen gelöscht")).toBeInTheDocument();
-    expect(screen.getByText("„Rote Linsen“ ist nicht mehr im Bestand.")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
+      await closeToast("„Weizenmehl Type 405“ ist nicht mehr im Bestand.", user);
+      // Kein Doppeltipp: Die Frist nach dem Löschen ist um, sonst fragte das Blatt.
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(screen.getByRole("button", { name: "Löschen: Rote Linsen" }));
+      expect(await screen.findByText("2 Packungen gelöscht")).toBeInTheDocument();
+      expect(screen.getByText("„Rote Linsen“ ist nicht mehr im Bestand.")).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole("button", { name: "Rückgängig" }));
-    await waitFor(() => expect(value(core.data.packages).map((pkg) => pkg.id)).toEqual(expect.arrayContaining(ids)));
-    expect(screen.queryByText(/nicht mehr im Bestand/)).not.toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Rückgängig" }));
+      await waitFor(() => expect(value(core.data.packages).map((pkg) => pkg.id)).toEqual(expect.arrayContaining(ids)));
+      expect(screen.queryByText(/nicht mehr im Bestand/)).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -1630,30 +1918,38 @@ describe("Bestand ohne Einkaufsliste (seit 0.8.0)", () => {
   }
 
   it("zeigt weder die Kennzahl noch „Auf die Einkaufsliste“ und bietet nach der letzten Packung nichts an", async () => {
-    const core = renderApp(shoppingOff());
-    const create = vi.spyOn(core.shopping, "create");
-    await ready();
-    const main = within(screen.getByRole("main"));
-    expect(main.queryByRole("link", { name: /Einkaufsliste/ })).not.toBeInTheDocument();
-    // Ihren Platz nimmt die Zahl der Produkte ein.
-    expect(main.getByText("Produkte", { selector: "div" })).toBeInTheDocument();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp(shoppingOff());
+      const create = vi.spyOn(core.shopping, "create");
+      await ready();
+      const main = within(screen.getByRole("main"));
+      expect(main.queryByRole("link", { name: /Einkaufsliste/ })).not.toBeInTheDocument();
+      // Ihren Platz nimmt die Zahl der Produkte ein.
+      expect(main.getByText("Produkte", { selector: "div" })).toBeInTheDocument();
 
-    for (const name of ["Basmati Reis", "Olivenöl"]) {
-      await userEvent.click(screen.getByRole("button", { name: `Details: ${name}` }));
-      const panel = screen.getByRole("region", { name: `Bestand im Detail: ${name}` });
-      expect(within(panel).queryByRole("button", { name: /^Auf die Einkaufsliste/ })).not.toBeInTheDocument();
-      expect(within(panel).queryByRole("link", { name: /^Steht auf der Einkaufsliste/ })).not.toBeInTheDocument();
+      for (const name of ["Basmati Reis", "Olivenöl"]) {
+        await user.click(screen.getByRole("button", { name: `Details: ${name}` }));
+        const panel = screen.getByRole("region", { name: `Bestand im Detail: ${name}` });
+        expect(within(panel).queryByRole("button", { name: /^Auf die Einkaufsliste/ })).not.toBeInTheDocument();
+        expect(within(panel).queryByRole("link", { name: /^Steht auf der Einkaufsliste/ })).not.toBeInTheDocument();
+      }
+
+      // Die letzte Packung, einmal nicht auf der Liste, einmal schon darauf: kein Wort davon. Die zweite
+      // kommt in die noch offene Meldung der ersten.
+      await user.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
+      expect(await screen.findByText("„Weizenmehl Type 405“ gelöscht")).toBeInTheDocument();
+      // Kein Doppeltipp: Die Frist nach dem Löschen ist um, sonst fragte das Blatt.
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(screen.getByRole("button", { name: "Löschen: Olivenöl" }));
+      expect(await screen.findByText("2 Packungen gelöscht")).toBeInTheDocument();
+      expect(screen.queryByText(/ist nicht mehr im Bestand/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Auf die Einkaufsliste" })).not.toBeInTheDocument();
+      expect(create).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
     }
-
-    // Die letzte Packung, einmal nicht auf der Liste, einmal schon darauf: kein Wort davon. Die zweite
-    // kommt in die noch offene Meldung der ersten.
-    await userEvent.click(screen.getByRole("button", { name: "Löschen: Weizenmehl Type 405" }));
-    expect(await screen.findByText("„Weizenmehl Type 405“ gelöscht")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Löschen: Olivenöl" }));
-    expect(await screen.findByText("2 Packungen gelöscht")).toBeInTheDocument();
-    expect(screen.queryByText(/ist nicht mehr im Bestand/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Auf die Einkaufsliste" })).not.toBeInTheDocument();
-    expect(create).not.toHaveBeenCalled();
   });
 
   it("wirkt sofort, wenn der Schalter auf diesem Gerät umgelegt wird", async () => {

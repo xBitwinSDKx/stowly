@@ -23,6 +23,8 @@ SWITCHES = ("cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled")
 IDEAS = "/api/cook/ideas"
 CONFIG = "/api/server-config/ai"
 CHECK = "/api/server-config/ai/check"
+# Erfunden, in der Form eines Admin-Schlüssels: Den lehnt die Prüfung der Form ab (ANTHROPIC_KEY_ADMIN).
+ADMIN_KEY = "sk-ant-admin01-" + "ErfundenerAdminSchluessel0123456789" * 2
 
 
 class Ticker(off.Clock):
@@ -205,15 +207,28 @@ def test_off_without_a_key_says_disabled_not_missing(ai_client, phone, fake):
 
 
 def test_the_check_is_refused_too_even_with_a_key_in_the_body(ai_client, phone, fake):
+    """Die Sperre kommt auch vor der Prüfung der Form: Ein Schlüssel in falscher Form oder ein Admin-Schlüssel
+    bekommt bei ausgeschalteter KI 503 ``disabled``, nicht 422. Davor kommen nur Anmeldung und Vertrag."""
     assert ai_client.patch(CONFIG, json={"key": KEY}, headers=phone.headers).status_code == 200
     switch(phone, ai_enabled=False)
-    for body in ({}, {"key": OTHER_KEY}):
+    for body in ({}, {"key": OTHER_KEY}, {"key": "falsch"}, {"key": ADMIN_KEY}):
         disabled(ai_client.post(CHECK, json=body, headers=phone.headers), aiconfig.AI_OFF + aiconfig.KEY_KEPT)
+    # 401 und 422 kommen weiter vorher (FastAPI prüft Anmeldung und Rumpf vor dem Endpunkt).
+    assert ai_client.post(CHECK, json={}).status_code == 401
+    for body in ({"key": ""}, {"model": "gpt-5"}):
+        assert ai_client.post(CHECK, json=body, headers=phone.headers).status_code == 422, body
     assert fake.requests == []
     # Die Bremse der Prüfung hat nichts gezählt: Wieder an, geht die erste Prüfung sofort durch.
     switch(phone, ai_enabled=True)
     response = ai_client.post(CHECK, json={}, headers=phone.headers)
     assert response.status_code == 200, response.text
+    assert len(fake.requests) == 1
+    # Wieder an, prüft der Server auch die Form: 422 an ["body","key"], ohne Anthropic zu fragen (alle Formen
+    # in test_ai_config.py).
+    for key in ("falsch", ADMIN_KEY):
+        wrong = ai_client.post(CHECK, json={"key": key}, headers=phone.headers)
+        assert wrong.status_code == 422, wrong.text
+        assert [error["loc"] for error in wrong.json()["error"]["details"]["errors"]] == [["body", "key"]]
     assert len(fake.requests) == 1
 
 

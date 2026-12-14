@@ -144,7 +144,8 @@ export interface DevicesSectionProps {
    * Seit 0.8.0: die Zugänge für andere Programme (`core.readTokens.list`), wie der Abschnitt darunter sie
    * lädt. Beim Abmelden eines anderen Geräts nennt der Dialog die, die es angelegt hat, und bietet an, sie mit
    * zu löschen; Kalender-Adressen sind vorgewählt, auch wenn die Liste erst nach dem Öffnen des Dialogs kommt.
-   * Das eigene geht über die Rückfrage aus features/auth/logout.tsx; sie nennt seine Zugänge nur.
+   * Das eigene geht über die Rückfrage aus features/auth/logout.tsx; sie nennt seine Zugänge nur. Nach dem
+   * Umbenennen eines Geräts mit Zugängen lädt der Abschnitt die Liste neu, denn sie nennt es beim Namen.
    */
   readTokens?: LoadedResource<ReadTokenList>;
 }
@@ -316,11 +317,16 @@ export function DevicesSection({ readTokens }: DevicesSectionProps = {}) {
           key={renaming.id}
           device={renaming}
           onClose={() => setRenaming(null)}
-          onRenamed={(renamed) =>
+          onRenamed={(renamed) => {
             setState((current) =>
               current.status === "ready" ? { status: "ready", devices: current.devices.map((device) => (device.id === renamed.id ? renamed : device)) } : current,
-            )
-          }
+            );
+            // Die Zugänge nennen das Gerät, das sie angelegt hat, mit seinem heutigen Namen (`created_by`):
+            // Hat es welche, die Liste neu laden. Sie bleibt dabei stehen, bis die neue da ist.
+            if (tokensOf(renamed, readTokens).length > 0) {
+              readTokens?.reload();
+            }
+          }}
         />
       ) : null}
       <ConfirmDialog

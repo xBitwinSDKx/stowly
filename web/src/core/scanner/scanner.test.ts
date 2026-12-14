@@ -646,6 +646,44 @@ describe("Kamera ohne brauchbare Namen (Android)", () => {
     expect(back.scanner.diagnostics().camera_choice).toBe("remembered");
   });
 
+  it("nimmt die einzige Rückkamera der Liste als Hauptkamera am kürzesten Namen, auch nach einer gemerkten Frontkamera (Chrome und Firefox)", async () => {
+    // Nennt die Liste nur eine Rückkamera, verraten die Namen sie doch: „Wahl:“ zeigt dann die Hauptkamera,
+    // erkannt am kürzesten Namen, bei jedem Start (Prüfliste 110a und 110b).
+    const chrome = { devices: { main: ANDROID.main ?? {}, front: ANDROID.front ?? {} }, labels: { main: LABELS.main, front: LABELS.front } };
+    const firefox = {
+      devices: { back0: FIREFOX.back0 ?? {}, front1: FIREFOX.front1 ?? {} },
+      labels: { back0: FIREFOX_LABELS.back0, front1: FIREFOX_LABELS.front1 },
+      facing: { back0: "unknown", front1: "unknown" } as const,
+    };
+    for (const [browser, back, front] of [
+      [chrome, "main", "front"],
+      [firefox, "back0", "front1"],
+    ] as const) {
+      for (const remembered of [null, back, front]) {
+        const env = setup({ ...browser, cameraId: remembered });
+        await env.scanner.start();
+        // Eine gemerkte Frontkamera ist zu, bevor die Rückkamera aufgeht.
+        expect(env.opened).toEqual(remembered === null ? [null] : remembered === back ? [back] : [front, back]);
+        expect(env.scanner.state.get()).toMatchObject({ status: "running", cameraId: back });
+        expect(env.scanner.diagnostics().camera_choice).toBe("shortest_name");
+        expect(env.running.size).toBe(1);
+        expect(env.state.peak).toBe(1);
+        // Gemerkt ist danach die Rückkamera, neu oder wie schon vorher.
+        expect(env.chosen).toEqual(remembered === back ? [] : [back]);
+        const kept = env.chosen.at(-1) ?? remembered;
+        env.scanner.dispose();
+
+        const again = setup({ ...browser, cameraId: kept });
+        await again.scanner.start();
+        expect(again.opened).toEqual([back]);
+        expect(again.chosen).toEqual([]);
+        expect(again.scanner.diagnostics().camera_choice).toBe("shortest_name");
+        expect(again.state.peak).toBe(1);
+        again.scanner.dispose();
+      }
+    }
+  });
+
   it("ersetzt sie ebenso am iPhone vor iOS 17, wenn die kürzesten Namen gleich lang sind", async () => {
     // Angenommene Namen: Haupt- und Frontkamera heißen gleich lang, und keiner klingt nach vorn. Erst die Spur verrät sie.
     const devices = { dual: { facingMode: ["environment"] }, main: { facingMode: ["environment"] }, front: { facingMode: ["user"] } };

@@ -178,6 +178,14 @@ refresh() { bash "$NETWORK" refresh >/dev/null 2>&1 || note "Hinweis: network.sh
 # ---------------------------------------------------------------- Aus 0.7.x übernehmen (install.sh)
 if [ "$MIGRATE" -eq 1 ]; then
   has_07 || exit 0
+  if [ ! -f "$SETUP" ] && [ ! -f "$OLD_ADDRESS_UNIT" ] && ! systemctl is-enabled --quiet hostapd.service; then
+    # Seit 0.8.0: mit --remove entfernt, während das alte eigene WLAN noch lief; remove_07 ließ seine Dateien bis
+    # zum Neustart liegen. Zu übernehmen ist nichts mehr, nur wegzuräumen. Sonst käme es hier wieder, oder die
+    # Übernahme scheiterte noch einmal (hostapd.conf von Hand) und meldete ein eigenes WLAN, das es nicht mehr gibt.
+    step "Eigenes WLAN aus 0.7.x: entfernt, nur Reste wegräumen"
+    remove_07
+    exit 0
+  fi
   step "Eigenes WLAN aus 0.7.x übernehmen"
   helper_ready || fail "Der WLAN-Helfer fehlt noch (install.sh spielt ihn ein)."
   if [ ! -f "$SETUP" ]; then
@@ -202,21 +210,47 @@ fi
 
 # ---------------------------------------------------------------- Zurück ins Heim-WLAN
 if [ "$REMOVE" -eq 1 ]; then
-  step "Eigenes WLAN entfernen: Der Pi bleibt im Heim-WLAN"
-  refuse_overlay
-  note "Danach ist der Pi wie vor dem Einrichten über das Heim-WLAN zu erreichen (sofern NetworkManager es"
-  note "kennt). Ist er gerade im eigenen WLAN, wechselt er zuerst; läuft diese Verbindung darüber, bricht"
-  note "sie dann ab. Dann im Heim-WLAN neu verbinden und --remove noch einmal aufrufen."
-  confirm
+  # Wie bis 0.7.x, wirksam erst beim Neustart (as_07): 1 = ohne den Helfer von 0.8.0 (install.sh fehlt noch);
+  # 2 = mit einem eigenen WLAN aus 0.7.x, das nicht übernommen ist (seit 0.8.0). Dort lehnt network.sh den Wechsel
+  # ins Heim-WLAN ab: Scheiterte er, brächte der Rückfall das alte eigene WLAN nicht wieder, und solange
+  # 99-stowly-ap.conf liegt, nimmt NetworkManager wlan0 ohnehin nicht zurück. Eingerichtet heißt hier, was auch
+  # network.sh so nennt (ap setup).
+  as_07=0
   if ! helper_ready; then
-    # Ohne den Helfer von 0.8.0 (install.sh fehlt noch): wie bis 0.7.x, wirksam beim Neustart.
+    as_07=1
+  elif ! ap setup "$SETUP" >/dev/null 2>&1 \
+    && { [ -f "$OLD_NM_CONF" ] || { has_07 && systemctl is-active --quiet hostapd.service; }; }; then
+    as_07=2
+  fi
+  if [ "$as_07" -eq 0 ]; then
+    step "Eigenes WLAN entfernen: Der Pi bleibt im Heim-WLAN"
+  else
+    step "Eigenes WLAN entfernen: Ab dem Neustart ist der Pi im Heim-WLAN"
+  fi
+  refuse_overlay
+  if [ "$as_07" -eq 0 ]; then
+    note "Danach ist der Pi wie vor dem Einrichten über das Heim-WLAN zu erreichen (sofern NetworkManager es"
+    note "kennt). Ist er gerade im eigenen WLAN, wechselt er zuerst; läuft diese Verbindung darüber, bricht"
+    note "sie dann ab. Dann im Heim-WLAN neu verbinden und --remove noch einmal aufrufen."
+  else
+    note "Wie bis 0.7.x gilt das erst ab dem Neustart: Danach ist der Pi wie vor dem Einrichten über das"
+    note "Heim-WLAN zu erreichen (sofern NetworkManager es kennt). Ein eigenes WLAN, das gerade läuft, bleibt"
+    note "bis dahin, samt dieser Verbindung, wenn sie darüber läuft."
+  fi
+  confirm
+  if [ "$as_07" -ne 0 ]; then
+    if [ "$as_07" -eq 2 ]; then
+      ap save "$SAVED" --mode home
+      rm -f "$SETUP" # höchstens eine unlesbare
+    fi
     remove_07
+    [ "$as_07" -eq 1 ] || refresh
     step "Entfernt. Jetzt neu starten: sudo reboot"
     exit 0
   fi
   if own_running; then
     step "Zuerst ins Heim-WLAN"
-    bash "$NETWORK" home || fail "Das Heim-WLAN ist nicht verbunden; der Pi bleibt im eigenen WLAN. Nichts entfernt."
+    bash "$NETWORK" home || fail "Der Wechsel ins Heim-WLAN ging nicht (Meldung oben). Nichts entfernt."
   fi
   ap save "$SAVED" --mode home
   rm -f "$SETUP"

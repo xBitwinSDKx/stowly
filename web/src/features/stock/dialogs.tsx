@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { useCore } from "@/contract";
 import { useFeatures } from "@/app/features";
-import { refocusContent } from "@/app/focus";
+import { CONTENT_ID, refocusContent } from "@/app/focus";
 import { errorText } from "@/ui";
 import { useToast } from "@/ui/base";
 
@@ -14,6 +14,16 @@ import { removePackages, type RemovalContext, type RemovalVerb } from "./removal
 import { StoreDialog } from "./StoreDialog";
 import type { StockData } from "./useStock";
 
+/**
+ * Seit 0.8.0: So lange (Millisekunden) nach einem Entnehmen mit einem Tipp, ebenso lange, nachdem ein Blatt
+ * der Ansicht zugegangen ist, und nach einem Tipp außerhalb des Inhalts (etwa auf eine Meldung) öffnet ein
+ * weiterer Tipp das Blatt „Welche?“, statt gleich zu entnehmen. Nach dem Entnehmen ist die Zeile fort, und an
+ * ihrer Stelle steht die nächste; nach einem Blatt oder einer Meldung liegt frei, was darunter war, und nach
+ * einem Blatt ist der Fokus zurück an dem Knopf, der es geöffnet hat. Der zweite Tipp eines Doppeltipps oder
+ * ein zweites Enter nähme sonst eine Packung ungefragt mit.
+ */
+export const SETTLE_MS = 500;
+
 /** Was sich rund um den Bestand in einem Dialog erledigen lässt. */
 export type StockDialogRequest =
   /** Produkt bearbeiten: Name, Marke, Packungsgröße, Vorlaufzeit, Barcodes. */
@@ -22,7 +32,8 @@ export type StockDialogRequest =
   | { kind: "packages"; package_ids: readonly string[] }
   /**
    * Entnehmen oder löschen, seit 0.8.0 ohne Frage nach dem Grund: Eine einzelne Packung geht sofort,
-   * bei mehreren fragt das Blatt „Welche?“ (Vorauswahl `selection`). `verb` ist der gedrückte Knopf.
+   * bei mehreren fragt das Blatt „Welche?“ (Vorauswahl `selection`), gleich nach einem Tipp, einem Blatt
+   * oder einer Meldung auch bei einer (`SETTLE_MS`). `verb` ist der gedrückte Knopf.
    */
   | { kind: "remove"; package_ids: readonly string[]; verb: RemovalVerb; selection?: "all" | "none" }
   /** Von Hand einlagern. */
@@ -47,7 +58,13 @@ export interface StockDialogs {
  *
  * Entnehmen (seit 0.8.0): Steht nur eine Packung zur Wahl, ist sie mit dem Tipp weg, ohne Dialog
  * (`removePackages`). Verschwindet danach die Zeile samt dem Knopf, der den Fokus hatte, geht er an
- * den Inhalt der Ansicht (`refocusContent`), nach dem Blatt „Welche?“ ebenso.
+ * den Inhalt der Ansicht (`refocusContent`), nach dem Blatt „Welche?“ ebenso. Ein Tipp auf eine andere
+ * Packung, solange das Entnehmen läuft oder bis `SETTLE_MS` danach, öffnet das Blatt: Bis dahin ist
+ * womöglich die nächste Zeile, Karte oder Charge an die Stelle des Knopfs gerückt. Ebenso bis `SETTLE_MS`,
+ * nachdem ein Blatt zugegangen ist: Der zweite Tipp eines Doppeltipps auf „2 löschen“ oder „Speichern“
+ * träfe sonst, was darunter liegt, und ein zweites Enter den Knopf, an den der Fokus zurückgeht. Ebenso nach
+ * einem Tipp außerhalb des Inhalts der Ansicht: Eine Meldung geht mit dem Tipp auf ✕, „Rückgängig“ oder
+ * „Auf die Einkaufsliste“ zu, und am Handy liegt sie über den Knöpfen der Karten.
  */
 export function useStockDialogs(stock: StockData): StockDialogs {
   const core = useCore();
@@ -65,12 +82,31 @@ export function useStockDialogs(stock: StockData): StockDialogs {
   });
   /** Packungen, die gerade mit einem Tipp entnommen werden: Ein zweiter Tipp darauf tut nichts. */
   const removing = useRef(new Set<string>());
+  /** Bis dahin (`performance.now()`) entnimmt ein Tipp nicht gleich, sondern öffnet das Blatt (`SETTLE_MS`). */
+  const settleUntil = useRef(0);
 
-  const close = useCallback(() => setRequest(null), []);
-  const closeRemoved = useCallback(() => {
-    setRequest(null);
-    setRemovals((count) => count + 1);
+  // Ein Tipp außerhalb des Inhalts (Meldung am unteren Rand, Rahmen) legt womöglich frei, was darunter lag:
+  // Auch dann beginnt die Frist. Die Capture-Phase sieht den Tipp, bevor die Meldung zugeht.
+  useEffect(() => {
+    const note = (event: MouseEvent) => {
+      const content = document.getElementById(CONTENT_ID);
+      if (event.target instanceof Node && content !== null && !content.contains(event.target)) {
+        settleUntil.current = performance.now() + SETTLE_MS;
+      }
+    };
+    document.addEventListener("click", note, true);
+    return () => document.removeEventListener("click", note, true);
   }, []);
+
+  // Geht ein Blatt zu, beginnt die Frist, gleich ob es entnommen, gespeichert oder nichts getan hat.
+  const close = useCallback(() => {
+    settleUntil.current = performance.now() + SETTLE_MS;
+    setRequest(null);
+  }, []);
+  const closeRemoved = useCallback(() => {
+    close();
+    setRemovals((count) => count + 1);
+  }, [close]);
   const open = useCallback((next: StockDialogRequest) => {
     if (next.kind === "remove") {
       const context = removal.current;
@@ -78,7 +114,13 @@ export function useStockDialogs(stock: StockData): StockDialogs {
       const ids = next.package_ids.filter((id) => present.has(id));
       const [only] = ids;
       if (ids.length === 1 && only !== undefined) {
-        if (!removing.current.has(only)) {
+        if (removing.current.has(only)) {
+          return;
+        }
+        // Läuft noch ein Entnehmen mit einem Tipp, ist es eben erst fertig oder ein Blatt eben erst zu, kann
+        // der Tipp etwas anderem gegolten haben: der Zeile, die an die Stelle der verschwundenen gerückt ist,
+        // oder dem Blatt (Doppeltipp, zweites Enter). Dann fragt das Blatt.
+        if (removing.current.size === 0 && performance.now() >= settleUntil.current) {
           removing.current.add(only);
           void removePackages(context, ids, next.verb)
             .catch((caught: unknown) => {
@@ -86,10 +128,12 @@ export function useStockDialogs(stock: StockData): StockDialogs {
             })
             .finally(() => {
               removing.current.delete(only);
+              // Erst mit dem Ende des Entnehmens rückt die nächste Zeile nach: Ab hier zählt die Frist.
+              settleUntil.current = performance.now() + SETTLE_MS;
               refocusContent();
             });
+          return;
         }
-        return;
       }
     }
     setRequest(next);

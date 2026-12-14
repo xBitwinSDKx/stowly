@@ -285,7 +285,8 @@ fi
 
 if [ -f "$OLD_AP_MARKER" ]; then
   # Das eigene WLAN aus 0.7.x läuft womöglich gerade; es bleibt bis zum nächsten Neustart (siehe unten).
-  step "Eigenes WLAN aus 0.7.x: hostapd und dnsmasq laufen weiter bis zum Neustart"
+  # Nach `access-point.sh --remove` sind beide schon aus: Hier ändert sich an ihnen nichts.
+  step "Eigenes WLAN aus 0.7.x: hostapd und dnsmasq bleiben, wie sie sind, bis zum Neustart"
 else
   # Debian maskiert hostapd beim Installieren, solange es keine Konfiguration gibt; dnsmasq
   # startet dagegen gleich, mit der Vorgabe von Debian als DNS-Weiterleitung. Je für sich, damit

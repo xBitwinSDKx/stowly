@@ -1,7 +1,7 @@
 /**
  * Einstellungen → „Zugänge für andere Programme“ auf der Attrappe (seit 0.8.0; docs/plan-0.8.md, Teil 6):
  * die Liste, Anlegen beider Arten mit dem Schlüssel genau einmal, Löschen, die Grenze, Fehler; dazu das
- * Abmelden eines Geräts, das Zugänge angelegt hat, auch dieses Geräts selbst.
+ * Umbenennen und Abmelden eines Geräts, das Zugänge angelegt hat, auch dieses Geräts selbst.
  */
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -64,6 +64,11 @@ function names(region: HTMLElement): string[] {
   return within(region)
     .getAllByRole("button", { name: /^Löschen: / })
     .map((button) => button.getAttribute("aria-label")?.replace("Löschen: ", "") ?? "");
+}
+
+/** Was die Liste unter dem Namen eines Zugangs sagt: Art, wann und auf welchem Gerät angelegt, letzte Nutzung. */
+function hintOf(region: HTMLElement, name: string): string {
+  return within(region).getByText(name).nextElementSibling?.textContent ?? "";
 }
 
 async function create(name: string, kind: "Programme (API)" | "Kalender-Adresse"): Promise<HTMLElement> {
@@ -227,6 +232,55 @@ describe("Löschen", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Löschen" }));
     expect(await screen.findByText(READ_TOKEN_TEXTS.gone)).toBeInTheDocument();
     await waitFor(() => expect(names(region)).not.toContain("Kalender Handy"));
+  });
+});
+
+describe("Gerät umbenennen", () => {
+  async function rename(from: string, to: string): Promise<void> {
+    await userEvent.click(screen.getByRole("button", { name: `Umbenennen: ${from}` }));
+    const dialog = screen.getByRole("dialog", { name: "Gerät umbenennen" });
+    const field = within(dialog).getByLabelText("Name des Geräts");
+    await userEvent.clear(field);
+    await userEvent.type(field, to);
+    await userEvent.click(within(dialog).getByRole("button", { name: "Speichern" }));
+    expect(await within(screen.getByRole("region", { name: "Geräte" })).findByText(to)).toBeInTheDocument();
+  }
+
+  // Der Server nennt in `created_by` den heutigen Namen des Geräts.
+  it("nennt das Gerät danach auch in den Zugängen beim neuen Namen; bis dahin bleibt die Liste stehen, ohne Ladezeile", async () => {
+    const core = open();
+    const region = await section();
+    expect(hintOf(region, "Home Assistant")).toContain("auf „Handy Küche“");
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const list = core.readTokens.list.bind(core.readTokens);
+    const reload = vi.spyOn(core.readTokens, "list").mockImplementationOnce(async () => {
+      const answer = await list();
+      await held;
+      return answer;
+    });
+
+    await rename("Handy Küche", "Handy Keller");
+    expect(reload).toHaveBeenCalledTimes(1);
+    expect(within(region).queryByText("Zugänge werden geladen …")).not.toBeInTheDocument();
+    expect(hintOf(region, "Home Assistant")).toContain("auf „Handy Küche“");
+
+    await act(async () => {
+      release();
+    });
+    await waitFor(() => expect(hintOf(region, "Home Assistant")).toContain("auf „Handy Keller“"));
+    expect(hintOf(region, "Kalender Handy")).toContain("auf „Handy Keller“");
+    expect(within(region).queryByText("Zugänge werden geladen …")).not.toBeInTheDocument();
+  });
+
+  it("lädt die Zugänge nicht neu, wenn das Gerät keine angelegt hat", async () => {
+    const core = open(["empty"]);
+    await section();
+    const list = vi.spyOn(core.readTokens, "list");
+    await rename("Dieses Gerät", "Laptop");
+    expect(list).not.toHaveBeenCalled();
   });
 });
 

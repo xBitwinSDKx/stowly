@@ -35,7 +35,8 @@ function byExpiry(a: StockEntry, b: StockEntry): number {
  * Stehen mehrere Packungen zur Wahl, fragt es nur noch, welche gehen; welche es ist, steht auf
  * ihrem Etikett. Den Grund setzt die App selbst (`removePackages`), geändert wird er in der
  * Lösch-Historie. Titel und Schaltfläche nehmen das Wort des gedrückten Knopfs. Eine einzelne
- * Packung entnimmt schon der Knopf, ohne dieses Blatt (`useStockDialogs`).
+ * Packung entnimmt schon der Knopf, ohne dieses Blatt (`useStockDialogs`), außer gleich nach einem
+ * Tipp, einem Blatt oder einer Meldung (`SETTLE_MS`): Dann fragt es auch bei einer.
  */
 export function RemoveDialog({ stock, packageIds, initialSelection = "all", verb, onClose, onRemoved }: RemoveDialogProps) {
   const core = useCore();

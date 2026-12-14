@@ -108,8 +108,9 @@
  *   Sätze bei 422 sind eigene.
  * - Schalter der Funktionen (seit 0.8.0, `settings.update`): Ist die KI aus (`ai_enabled` oder
  *   `cook_enabled` false), meldet `GET /api/server-config/ai` „nicht eingerichtet" mit dem Satz des
- *   Servers in `problem`; Prüfen und Starten antworten nach der Prüfung der Form 503 `not_configured`
- *   mit `details.reason` "disabled". Danach prüft „Prüfen" in der alten Reihenfolge der Nachbildung
+ *   Servers in `problem`; Prüfen und Starten antworten nach der Prüfung des Vertrags 503 `not_configured`
+ *   mit `details.reason` "disabled", Prüfen auch vor der Form eines mitgeschickten Schlüssels. Danach
+ *   prüft „Prüfen" in der alten Reihenfolge der Nachbildung
  *   (die Bremse vor dem fehlenden Schlüssel). Eine ruhende Einkaufsliste (Bring!, Sensor) gibt es nicht.
  * - `before080` spielt einen Server vor 0.8.0 (etwa nach dem Zurückgehen auf 0.7.x): `settings.update`
  *   mit einem Schalter lehnt er mit dem Satz von 0.7.1 ab, die Einstellungen gehen ohne die Schalter
@@ -2078,7 +2079,7 @@ export class FakeServer {
     };
   }
 
-  /** 503 `disabled`, wenn die KI aus ist (seit 0.8.0): vor allem außer der Form, auch mit einem Schlüssel in der Anfrage. */
+  /** 503 `disabled`, wenn die KI aus ist (seit 0.8.0): nach dem Vertrag vor allem anderen, auch vor der Form eines Schlüssels in der Anfrage. */
   private refuseWhenOff(): FakeResponseData | null {
     const off = this.aiOff();
     return off === null ? null : failure(503, "not_configured", off, { reason: "disabled" });
