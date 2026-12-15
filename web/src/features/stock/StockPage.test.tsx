@@ -562,7 +562,7 @@ describe("Entnehmen und löschen", () => {
     }
   });
 
-  it("macht nichts doppelt, wenn eine einzelne Packung zweimal schnell angetippt wird", async () => {
+  it("macht nichts doppelt und öffnet kein Blatt, wenn eine einzelne Packung zweimal schnell angetippt wird", async () => {
     const core = renderApp();
     const remove = vi.spyOn(core.stock, "remove");
     await ready();
@@ -573,6 +573,8 @@ describe("Entnehmen und löschen", () => {
     });
     await screen.findByText("„Weizenmehl Type 405“ gelöscht");
     expect(remove).toHaveBeenCalledTimes(1);
+    // Ein zweiter Tipp auf dieselbe Packung tut nichts, er öffnet auch kein Blatt (`removing` in dialogs.tsx).
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   // Nach dem ersten Klick eines Doppelklicks ist die Zeile fort, und an ihrer Stelle steht die nächste: Der
