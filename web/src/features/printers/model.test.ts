@@ -228,6 +228,25 @@ describe("Sätze", () => {
     expect(problemText("outdated", cellar, "https://stowly.home").title).toBe("Der Druckdienst ist zu alt für das Papier des Haushalts.");
   });
 
+  it("nennt beide CAs, wenn der Pi sein eigenes Zertifikat vor dem letzten Koppeln gemeldet hat (seit 0.8.0)", () => {
+    const own = { origin: "own", issuer: "Heim-CA", not_after: "2027-06-30T00:00:00Z" } as const;
+    // Ob es dabei blieb oder `cert --stowly` es ersetzt hat, ist offen.
+    expect(problemText("certificate", cellar, "https://stowly.home", null, { certificate: own, beforePairing: true }).advice).toBe(
+      "Dieses Gerät muss der CA von Stowly oder, blieb beim Koppeln das eigene Zertifikat, der CA, die es ausgestellt hat (Heim-CA), vertrauen: ihr Zertifikat auf diesem Gerät installieren und ihm vertrauen. Dann noch einmal prüfen.",
+    );
+    expect(problemText("unreachable", cellar, "https://stowly.home", null, { certificate: own, beforePairing: true }).advice).toContain(
+      "muss dieses Gerät außerdem der CA von Stowly oder, blieb beim Koppeln das eigene Zertifikat, der CA, die es ausgestellt hat (Heim-CA), vertrauen.",
+    );
+    expect(problemText("certificate", cellar, "https://stowly.home", null, { certificate: { ...own, issuer: null }, beforePairing: true }).advice).toContain(
+      "der CA, die es ausgestellt hat, vertrauen:",
+    );
+    // Ohne eigenes Zertifikat ändert die Marke nichts.
+    expect(problemText("certificate", cellar, "https://stowly.home", null, { beforePairing: true })).toEqual(problemText("certificate", cellar, "https://stowly.home"));
+    expect(problemText("unreachable", cellar, "https://stowly.home", null, { certificate: null, beforePairing: true })).toEqual(
+      problemText("unreachable", cellar, "https://stowly.home"),
+    );
+  });
+
   it("bietet den Notweg nur an, wo er hilft", () => {
     expect((["unreachable", "permission", "insecure_context", "certificate", "mixed_content"] as const).every(handoffHelps)).toBe(true);
     expect((["offline", "unavailable", "blocked", "not_verified", "unknown_printer", "no_printer"] as const).some(handoffHelps)).toBe(false);

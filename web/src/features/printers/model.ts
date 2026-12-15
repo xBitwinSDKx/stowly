@@ -138,6 +138,11 @@ export interface ProblemContext {
    * Bei einem eigenen nennt der Rat die CA, die es ausgestellt hat, statt der von Stowly.
    */
   certificate?: ServiceCertificate | null;
+  /**
+   * Das eigene Zertifikat hat der Pi vor dem letzten Koppeln gemeldet (`ownBeforePairing`): Ob es blieb
+   * oder `cert --stowly` es ersetzt hat, ist offen. Der Rat nennt dann beide CAs.
+   */
+  beforePairing?: boolean;
   /** Das höchste Format der Vorlagen des Haushalts: Ab Format 3 nennt „zu alt“, was fehlt. */
   schema?: number;
 }
@@ -146,11 +151,14 @@ export interface ProblemContext {
  * Wem dieses Gerät für die https-Adresse des Pi vertrauen muss, im Dativ und bereit für ein
  * folgendes Verb (der Nebensatz endet mit Komma).
  */
-function trustedCa(certificate: ServiceCertificate | null | undefined): string {
-  if (certificate?.origin === "own") {
-    return `der CA, die das Zertifikat des Pi ausgestellt hat${certificate.issuer ? ` (${certificate.issuer})` : ""},`;
+function trustedCa({ certificate, beforePairing = false }: ProblemContext): string {
+  if (certificate?.origin !== "own") {
+    return "der CA von Stowly";
   }
-  return "der CA von Stowly";
+  const issuer = certificate.issuer ? ` (${certificate.issuer})` : "";
+  return beforePairing
+    ? `der CA von Stowly oder, blieb beim Koppeln das eigene Zertifikat, der CA, die es ausgestellt hat${issuer},`
+    : `der CA, die das Zertifikat des Pi ausgestellt hat${issuer},`;
 }
 
 /**
@@ -183,14 +191,14 @@ export function problemText(
     case "unreachable":
       return {
         title: "Der Druckdienst antwortet auf keiner Adresse.",
-        advice: `Ist dieses Gerät im WLAN des Pi, und ist der Pi eingeschaltet? Für die HTTPS-Adresse muss dieses Gerät außerdem ${trustedCa(context.certificate)} vertrauen.`,
+        advice: `Ist dieses Gerät im WLAN des Pi, und ist der Pi eingeschaltet? Für die HTTPS-Adresse muss dieses Gerät außerdem ${trustedCa(context)} vertrauen.`,
       };
     case "certificate":
       return {
         title: "Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.",
         advice:
           context.certificate?.origin === "own"
-            ? `Dieses Gerät muss ${trustedCa(context.certificate)} vertrauen: ihr Zertifikat auf diesem Gerät installieren und ihm vertrauen. Dann noch einmal prüfen.`
+            ? `Dieses Gerät muss ${trustedCa(context)} vertrauen: ihr Zertifikat auf diesem Gerät installieren und ihm vertrauen. Dann noch einmal prüfen.`
             : "Dieses Gerät muss der CA von Stowly vertrauen: ihr Zertifikat laden, installieren und ihm vertrauen, wie beim Einrichten unter „Sichere Verbindung“. Dann noch einmal prüfen.",
       };
     case "mixed_content":
@@ -630,6 +638,12 @@ export function certificateText(certificate: ServiceCertificate): string {
 /** Wie ein eigenes Zertifikat erneuert wird: nicht durch neu koppeln, sondern auf dem Pi. */
 export const OWN_CERTIFICATE_RENEWAL =
   "Es ist ein eigenes Zertifikat: Neu koppeln ersetzt es nicht. Ein neues spielt auf dem Pi der Befehl „cert --own“ ein; wie, steht in pi/README.md unter „Eigenes Zertifikat“.";
+
+/**
+ * Seit 0.8.0, zur Warnung vor dem Ablauf eines eigenen Zertifikats, das der Pi vor dem letzten Koppeln
+ * gemeldet hat (`ownBeforePairing`): Ob „ersetzen“ es dabei abgelöst hat, zeigt erst das nächste Prüfen.
+ */
+export const OWN_CERTIFICATE_BEFORE_PAIRING = "So hat der Pi es vor dem letzten Koppeln gemeldet; wurde es dabei mit „cert --stowly“ ersetzt, gilt das neue von Stowly.";
 
 /** Die Reichweite im eigenen WLAN in Worten. */
 export const RADIO_POWER_LABELS: Record<ServiceRadioPower, string> = { normal: "normal", medium: "mittel", low: "gering" };

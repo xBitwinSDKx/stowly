@@ -4,7 +4,8 @@ import type { ServiceCertificate, ServiceHealth } from "@/contract";
  * Seit 0.8.0: was ein Pi beim letzten erfolgreichen Prüfen in dieser Sitzung über sein Zertifikat
  * gemeldet hat (`ServiceHealth.certificate`), je Drucker. Es hilft, wenn er danach nicht mehr
  * antwortet: Bei einem eigenen Zertifikat nennt der Rat dessen CA statt der von Stowly. Und die
- * Warnung vor dem Ablauf nimmt dieses Datum statt des Datums vom Koppeln, bis er neu gekoppelt ist.
+ * Warnung vor dem Ablauf nimmt dieses Datum statt des Datums vom Koppeln, bis er neu gekoppelt ist;
+ * ein eigenes Zertifikat bleibt auch danach, aber unbestätigt (`ownBeforePairing`).
  *
  * Wie `rememberPapers` (paper.ts) nur für diese Sitzung: Die Angabe kommt allein vom Pi, nie vom Server.
  */
@@ -15,14 +16,27 @@ interface Reported {
    * keine kannte. Nennt der Server später einen anderen, ist der Pi seither neu gekoppelt.
    */
   paired: string | null;
+  /**
+   * Nur bei einem eigenen Zertifikat: Der Pi ist seit der Meldung neu gekoppelt, hier oder anderswo. Ob es
+   * dabei blieb („behalten“) oder `cert --stowly` es ersetzt hat, sagt die Kopplung nicht (`PiInfo`);
+   * bis zum nächsten Prüfen ist es unbestätigt.
+   */
+  beforePairing: boolean;
 }
 
 const reported = new Map<string, Reported>();
 
 /**
+ * Die Kopplungen (`PiPairing.id`), die `certificatePaired` schon bearbeitet hat. Der Assistent hängt
+ * PairPi bei „Weiter“ und „Zurück“ neu ein, und dieselbe Kopplung meldet sich noch einmal. Was der Pi
+ * seither beim Prüfen gemeldet hat, gilt unter ihr: Ein bestätigtes eigenes Zertifikat bleibt bestätigt.
+ */
+const pairings = new Set<string>();
+
+/**
  * Merkt sich, was der Pi eben gemeldet hat, mit dem Ablauf der Kopplung, die die App dabei kennt
  * (`paired`). Ein Druckdienst vor 0.8.0 meldet nichts (`certificate` fehlt): Dann gilt wieder das
- * Datum vom Koppeln.
+ * Datum vom Koppeln. Der Eintrag ist neu, also auch nicht mehr unbestätigt.
  */
 export function rememberCertificate(printerId: string, health: ServiceHealth | null, paired: string | null): void {
   if (!health) {
@@ -31,7 +45,7 @@ export function rememberCertificate(printerId: string, health: ServiceHealth | n
   if (health.certificate === undefined) {
     reported.delete(printerId);
   } else {
-    reported.set(printerId, { certificate: health.certificate, paired });
+    reported.set(printerId, { certificate: health.certificate, paired, beforePairing: false });
   }
 }
 
@@ -42,8 +56,10 @@ export function rememberCertificate(printerId: string, health: ServiceHealth | n
  * `paired`: der Ablauf der Kopplung, wie der Server ihn jetzt nennt. Weicht er von dem beim Prüfen ab,
  * ist der Pi seither neu gekoppelt, gleich wo: auf einem anderen Gerät, in einem anderen Tab. Das
  * Koppeln hat ein neues Zertifikat von Stowly ausgestellt: Das Gemeldete gilt bis zum nächsten Prüfen
- * nicht mehr (undefined). Nur ein eigenes Zertifikat lässt das Koppeln stehen. Kannte die App beim
- * Prüfen keine Kopplung, oder kennt sie jetzt keine, bleibt es beim Gemeldeten.
+ * nicht mehr (undefined). Nur ein eigenes Zertifikat lässt das Koppeln stehen; es bleibt, aber
+ * unbestätigt (`ownBeforePairing`). Die Marke bleibt, damit sie auch der Rat sieht, der die Kopplung
+ * nicht kennt. Kannte die App beim Prüfen keine Kopplung, oder kennt sie jetzt keine, bleibt es beim
+ * Gemeldeten.
  */
 export function reportedCertificate(printerId: string, paired?: string | null): ServiceCertificate | null | undefined {
   const entry = reported.get(printerId);
@@ -51,19 +67,48 @@ export function reportedCertificate(printerId: string, paired?: string | null): 
     return undefined;
   }
   const repaired = entry.paired !== null && typeof paired === "string" && paired !== entry.paired;
-  return repaired && entry.certificate?.origin !== "own" ? undefined : entry.certificate;
+  if (!repaired) {
+    return entry.certificate;
+  }
+  if (entry.certificate?.origin !== "own") {
+    return undefined;
+  }
+  entry.beforePairing = true;
+  return entry.certificate;
 }
 
 /**
- * Vergisst, was der Pi eines Druckers gemeldet hat: Er ist eben hier neu gekoppelt und hat ein neues
- * Zertifikat von Stowly. Bis zum nächsten Prüfen gilt dann das Datum vom Koppeln, auch bevor die
- * Seite die neue Kopplung geladen hat.
+ * Ob der Pi ein eigenes Zertifikat gemeldet hat und seither neu gekoppelt ist: Dann ist offen, ob es
+ * noch gilt. Die Marke setzen `certificatePaired` (hier gekoppelt) und `reportedCertificate` mit dem
+ * neuen Ablauf der Kopplung (anderswo gekoppelt); ein gelungenes Prüfen nimmt sie wieder weg.
  */
-export function forgetCertificate(printerId: string): void {
-  reported.delete(printerId);
+export function ownBeforePairing(printerId: string): boolean {
+  const entry = reported.get(printerId);
+  return entry?.certificate?.origin === "own" && entry.beforePairing;
 }
 
-/** Vergisst alles Gemeldete (Tests). */
+/**
+ * Der Pi eines Druckers ist eben hier neu gekoppelt. Das Koppeln stellt ein neues Zertifikat von
+ * Stowly aus: Was er vorher gemeldet hat, ist vergessen, und bis zum nächsten Prüfen gilt das Datum vom
+ * Koppeln, auch bevor die Seite die neue Kopplung geladen hat. Ein eigenes Zertifikat lässt das Koppeln
+ * stehen (seit 0.8.0), außer es wurde dabei mit `cert --stowly` ersetzt: Es bleibt, aber unbestätigt.
+ * Jede Kopplung (`pairingId`) zählt nur einmal je Sitzung.
+ */
+export function certificatePaired(printerId: string, pairingId: string): void {
+  if (pairings.has(pairingId)) {
+    return;
+  }
+  pairings.add(pairingId);
+  const entry = reported.get(printerId);
+  if (entry?.certificate?.origin === "own") {
+    entry.beforePairing = true;
+  } else {
+    reported.delete(printerId);
+  }
+}
+
+/** Vergisst alles Gemeldete und alle Kopplungen (Tests). */
 export function forgetCertificates(): void {
   reported.clear();
+  pairings.clear();
 }

@@ -8,7 +8,9 @@ Neustart verfallen:
 * Den **Auftrag** legt der Dienst als eine Zeile in sein eigenes Laufzeit-Verzeichnis, etwa
   ``mode=own power=low`` in ``/run/stowly-print/network-request``. Die Pfad-Unit
   ``stowly-network-request.path`` startet daraufhin den Helfer. Der öffnet den Auftrag, ohne Verweisen zu
-  folgen, prüft Eigentümer, Größe und Wortschatz, löscht ihn sofort und führt ihn aus.
+  folgen, prüft Eigentümer, Größe und Wortschatz, löscht ihn sofort und führt ihn aus. Holt er ihn eine
+  Minute lang nicht ab (die Pfad-Unit läuft nicht), verwirft ihn der Dienst beim nächsten Versuch; ausgeführt
+  wird er dann nie mehr.
 * Den **Zustand** schreibt nur der Helfer, als JSON in ein Verzeichnis von root
   (``/run/stowly-network/state.json``). ``info()`` liest ihn ohne Rechte, kurz zwischengespeichert.
 
@@ -99,7 +101,8 @@ CACHE_S = 2.0
 # Länger dauert kein Wechsel, auch mit Rückfall. Steht der Zustand länger auf „Wechsel läuft", ist der Helfer
 # unterwegs gestorben; dann gilt das nicht mehr, damit die App wieder umschalten kann.
 STALE_SWITCH_S = 600.0
-# Holt der Helfer einen Auftrag so lange nicht ab, läuft er nicht (Pfad-Unit aus).
+# Holt der Helfer einen Auftrag so lange nicht ab, läuft er nicht (Pfad-Unit aus). Dann verwirft ihn der nächste
+# Versuch (request, _discard): 409 unavailable, und kein späterer Start der Pfad-Unit führt ihn noch aus.
 STALE_REQUEST_S = 60.0
 # Zwischen dem Abholen eines Auftrags und dem ersten Zustand „Wechsel läuft" vergehen auf einem Pi Zero ein paar
 # Sekunden. So lange gilt ein eben abgelegter Wechsel als laufend, damit die App nicht „fertig" sieht.
@@ -356,6 +359,9 @@ class HelperControl:
             state = HelperState(mode=NetworkMode.HOME)
         switching = state.switching and (state.since is None or self._clock() - state.since < STALE_SWITCH_S)
         pending = self._pending()
+        # Auch ein Auftrag, den der Helfer nicht abholt, gilt als Wechsel, bis der nächste Versuch ihn verwirft: Erst
+        # dessen 409 unavailable nennt der App den Grund (error trägt nur Sätze des Helfers). Sonst stünde die Karte
+        # nach einer Minute wieder auf dem bisherigen WLAN, ohne Wechsel und ohne Grund.
         if pending is not None and pending[0] is not None and pending[0] != state.mode:
             switching = True
         if self._placed is not None:
@@ -405,14 +411,46 @@ class HelperControl:
                 partial.unlink()
             raise NetworkError(UNAVAILABLE, reason="unavailable") from None
 
+    def _discard(self, pending: tuple[NetworkMode | None, RadioPower | None, float]) -> bool:
+        """Verwirft einen Auftrag, den der Helfer nicht abgeholt hat. Die App bekam dafür 202 und sah bis jetzt
+        „Wechsel läuft"; ausgeführt werden darf er nie mehr. Sonst holte ihn der Helfer ab, sobald die Pfad-Unit
+        wieder läuft (etwa mit install.sh), und der Pi wechselte unerwartet das WLAN, womöglich mitten in einer
+        SSH-Verbindung darüber. Die Datei gehört dem Dienst: Sie liegt in seinem Laufzeit-Verzeichnis.
+
+        False: Sie war schon fort, der Helfer hat sie eben doch abgeholt."""
+        mode, power, age = pending
+        what = request_line(mode, power).strip() if mode is not None or power is not None else "unlesbar"
+        try:
+            self.request_file.unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            log.warning(
+                "Der WLAN-Helfer holt seine Aufträge nicht ab; der Auftrag (%s) liegt seit %.0f s und ließ sich "
+                "nicht verwerfen (%s): %s",
+                what,
+                age,
+                self.request_file,
+                exc,
+            )
+            return True
+        self._placed = None
+        log.warning(
+            "Der WLAN-Helfer holt seine Aufträge nicht ab; der Auftrag (%s) lag %.0f s und ist verworfen (%s).",
+            what,
+            age,
+            self.request_file,
+        )
+        return True
+
     def request(self, wanted: NetworkRequest) -> NetworkAnswer:
         with self._lock:
             self._cached = None
             current = self._read()
             pending = self._pending()
-            if pending is not None and pending[2] >= STALE_REQUEST_S:
-                log.warning("Der WLAN-Helfer holt seine Aufträge nicht ab (%s).", self.request_file)
+            if pending is not None and pending[2] >= STALE_REQUEST_S and self._discard(pending):
                 raise NetworkError(UNAVAILABLE, reason="unavailable")
+            # Ein Auftrag wartet, auch einer, den der Helfer eben doch abgeholt hat, oder ein Wechsel läuft.
             if current.switching or pending is not None:
                 raise NetworkError(SWITCHING, reason="switching")
             mode = wanted.mode if wanted.mode is not None and wanted.mode != current.mode else None

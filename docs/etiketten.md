@@ -364,7 +364,7 @@ Fehler haben denselben Rumpf wie am Server: `{ "error": { "code", "message", "de
 - Die Reichweite gilt nur im eigenen WLAN, dort sofort; im Heim-WLAN bleibt sie gespeichert, bis der Pi wechselt.
 - 400 `invalid_request`: kein Objekt, weder `mode` noch `power`, oder ein unbekannter Wert. 401 `unauthorized` wie bei Aufträgen.
 - 404 `not_found` („Dieser Druckdienst kann das WLAN nicht umschalten.“), ohne Anmeldung: ein Druckdienst vor 0.8.0, der im Server, oder am Pi fehlt der Helfer. Dann fehlt auch `network` in `/v1/health` (5.5).
-- 409 `network_conflict` mit `details.reason`: `not_set_up` (das eigene WLAN ist nicht eingerichtet), `switching` (ein Wechsel läuft schon oder ein Auftrag wartet), `unavailable` (der Auftrag ließ sich nicht ablegen, oder der Helfer hat einen älteren seit einer Minute nicht abgeholt).
+- 409 `network_conflict` mit `details.reason`: `not_set_up` (das eigene WLAN ist nicht eingerichtet), `switching` (ein Wechsel läuft schon oder ein Auftrag wartet), `unavailable` (der Auftrag ließ sich nicht ablegen, oder der Helfer hat einen älteren seit einer Minute nicht abgeholt; diesen verwirft der Pi dabei, ausgeführt wird er nicht mehr, und der nächste Versuch legt einen neuen ab).
 - Wie der Wechsel ausging, zeigt `/v1/health` danach im anderen WLAN; scheiterte er, ist der Pi wieder im bisherigen, und `network.error` nennt den Grund.
 
 ### 5.4 Nie doppelt drucken

@@ -9,11 +9,21 @@ import { CpuIcon, LabelsIcon, PlusIcon, PrinterIcon, WarningIcon } from "@/ui/ic
 
 import { useLabelActions } from "./labelActions";
 import { Labels, pendingFor } from "./Labels";
-import { certificateExpiry, certificateWarningTitle, describeHealth, describeRemoval, OWN_CERTIFICATE_RENEWAL, piCertificateWarning, printerDuties, printerForZone } from "./model";
+import {
+  certificateExpiry,
+  certificateWarningTitle,
+  describeHealth,
+  describeRemoval,
+  OWN_CERTIFICATE_BEFORE_PAIRING,
+  OWN_CERTIFICATE_RENEWAL,
+  piCertificateWarning,
+  printerDuties,
+  printerForZone,
+} from "./model";
 import { PairPi } from "./PairPi";
 import { useHouseholdPaper } from "./paper";
 import { PiNetworkDialog } from "./PiNetwork";
-import { rememberCertificate, reportedCertificate } from "./reported";
+import { ownBeforePairing, rememberCertificate, reportedCertificate } from "./reported";
 import { usePairedPrinters } from "./usePairedPrinters";
 import { PrinterCard, type ProbeState } from "./PrinterCard";
 import { PrinterDialog } from "./PrinterDialog";
@@ -172,8 +182,9 @@ export function PrintersPage() {
   const { printers, zones, settings, data } = printing;
   // Zertifikate der Pi, die bald ablaufen: wie der Pi es beim Prüfen gemeldet hat (seit 0.8.0, auch
   // ein eigenes), sonst wie der Server die Kopplung kennt (`SetupStatus.paired_printers`). Nach dem
-  // Koppeln gilt wieder die Kopplung, bis zum nächsten Prüfen; nur ein eigenes bleibt. Hier gekoppelt,
-  // vergisst PairPi das Gemeldete; anderswo gekoppelt, erkennt reported.ts es am neuen Ablauf der Kopplung.
+  // Koppeln gilt wieder die Kopplung, bis zum nächsten Prüfen; nur ein eigenes bleibt, als unbestätigt
+  // („ersetzen“ beim Koppeln sieht die App nicht). Hier gekoppelt, vergisst PairPi das Gemeldete oder
+  // markiert es; anderswo gekoppelt, erkennt reported.ts es am neuen Ablauf der Kopplung.
   const expiring = printers.flatMap((printer) => {
     if (printer.connection !== "direct") {
       return [];
@@ -182,7 +193,10 @@ export function PrintersPage() {
     const reported = reportedCertificate(printer.id, entry?.not_after);
     const notAfter = certificateExpiry(reported, entry?.not_after);
     const days = piCertificateWarning(notAfter, now);
-    return days !== null && notAfter !== null ? [{ printer, days, notAfter, own: reported?.origin === "own", hostname: entry?.hostname ?? null }] : [];
+    const own = reported?.origin === "own";
+    // Erst nach `reportedCertificate` mit der Kopplung: Das markiert ein eigenes, wenn sie neu ist.
+    const beforePairing = own && ownBeforePairing(printer.id);
+    return days !== null && notAfter !== null ? [{ printer, days, notAfter, own, beforePairing, hostname: entry?.hostname ?? null }] : [];
   });
   const multiZone = zones.length > 1;
   const byId = (id: string) => printers.find((printer) => printer.id === id);
@@ -269,7 +283,7 @@ export function PrintersPage() {
         ) : undefined
       }
     >
-      {expiring.map(({ printer, days, notAfter, own, hostname }) => (
+      {expiring.map(({ printer, days, notAfter, own, beforePairing, hostname }) => (
         <Notice
           key={printer.id}
           tone="warn"
@@ -286,6 +300,8 @@ export function PrintersPage() {
           {/* Neu koppeln stellt nur ein Zertifikat von Stowly aus; ein eigenes lässt es stehen (seit 0.8.0). */}
           Danach erreicht die App {hostname ? `den Pi ${hostname}` : "den Pi"} nicht mehr über HTTPS.{" "}
           {own ? OWN_CERTIFICATE_RENEWAL : "Neu koppeln stellt ein neues Zertifikat aus; der Drucker bleibt, wie er ist."}
+          {/* Das eigene Datum bleibt: „behalten“ ist der häufigere Weg als „ersetzen“. */}
+          {beforePairing ? ` ${OWN_CERTIFICATE_BEFORE_PAIRING}` : null}
         </Notice>
       ))}
       {printers.length === 0 ? (

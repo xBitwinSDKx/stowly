@@ -19,7 +19,7 @@ import {
 } from "./model";
 import { rememberedPapers, type HouseholdPaper } from "./paper";
 import styles from "./PrintersPage.module.css";
-import { reportedCertificate } from "./reported";
+import { ownBeforePairing, reportedCertificate } from "./reported";
 import { outdatedService, probeVerdict, seenAdvice, switchesNetwork, type PrinterAdvice } from "./verdict";
 
 const LEVEL_TONES: Record<HealthLevel, BadgeTone> = { never: "neutral", ok: "success", attention: "warn", trouble: "danger" };
@@ -58,15 +58,17 @@ export interface ProblemNoticeProps {
 /**
  * Seit 0.8.0, beim Grund `certificate`: die CA zum Laden (nur die von Stowly; die eines eigenen
  * Zertifikats hat Stowly nicht) und eine Probe im Browser. Den TLS-Fehler nennt der Browser nur
- * dort, wo der Anwender ihn sieht: in einem eigenen Tab.
+ * dort, wo der Anwender ihn sieht: in einem eigenen Tab. Bei einem eigenen Zertifikat bleibt der
+ * Download nur, wenn der Pi es vor dem letzten Koppeln gemeldet hat (`beforePairing`): Dabei kann
+ * `cert --stowly` es ersetzt haben.
  */
-function CertificateHelp({ printer, certificate }: { printer: Printer; certificate: ServiceCertificate | null | undefined }) {
+function CertificateHelp({ printer, certificate, beforePairing }: { printer: Printer; certificate: ServiceCertificate | null | undefined; beforePairing: boolean }) {
   const [{ platform }] = useState(() => detectPlatform(typeof navigator === "undefined" ? undefined : navigator));
   const https = printer.direct?.urls.find((url) => url.trim().toLowerCase().startsWith("https://"));
   const check = https ? `${https.trim().replace(/\/+$/, "")}/v1/health` : null;
   return (
     <>
-      {certificate?.origin === "own" ? null : (
+      {certificate?.origin === "own" && !beforePairing ? null : (
         <div className={styles.inlineActions}>
           <ButtonLink reloadDocument to={`${ENDPOINTS.download_ca.path}${platform === "ios" ? "" : "?download=true"}`} size="sm" icon={<DownloadIcon />}>
             CA von Stowly laden
@@ -90,7 +92,9 @@ function CertificateHelp({ printer, certificate }: { printer: Printer; certifica
 /** Warum ein Druckdienst gerade nicht benutzbar ist, mit dem nächsten Schritt und, wo er hilft, dem Notweg. */
 export function ProblemNotice({ problem, printer, name, fallback, pendingOwn, onHandoff, onAssign, busy = false, schema }: ProblemNoticeProps) {
   const certificate = printer?.connection === "direct" ? reportedCertificate(printer.id) : undefined;
-  const text = problemText(problem, printer, window.location.origin, fallback, { certificate, schema });
+  // Seit dem Koppeln unbestätigt: „ersetzen“ (`cert --stowly`) kann das eigene abgelöst haben.
+  const beforePairing = printer?.connection === "direct" && ownBeforePairing(printer.id);
+  const text = problemText(problem, printer, window.location.origin, fallback, { certificate, beforePairing, schema });
   const handoff = printer?.connection === "direct" && handoffHelps(problem) && pendingOwn > 0 && onHandoff !== undefined;
   const label = printer?.name ?? name;
   return (
@@ -112,7 +116,7 @@ export function ProblemNotice({ problem, printer, name, fallback, pendingOwn, on
       }
     >
       <p>{text.advice}</p>
-      {problem === "certificate" && printer?.connection === "direct" ? <CertificateHelp printer={printer} certificate={certificate} /> : null}
+      {problem === "certificate" && printer?.connection === "direct" ? <CertificateHelp printer={printer} certificate={certificate} beforePairing={beforePairing} /> : null}
       {handoff ? (
         <p className={styles.small}>
           Der Notweg öffnet eine Seite des Pi in einem neuen Tab; sie druckt {pendingOwn === 1 ? "das ausstehende Etikett" : "die ausstehenden Etiketten"} selbst. Stowly erfährt das Ergebnis

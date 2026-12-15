@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   CoreError,
   ROUTES,
+  setupPath,
   type Core,
   type DriverStatus,
   type LabelTemplatesInfo,
@@ -24,11 +25,12 @@ import {
 } from "@/contract";
 import { App } from "@/app/App";
 import { renderApp } from "@/app/render.test-setup";
+import { SETUP_LATER_FLAG } from "@/app/setupAutoOpen";
 import { createMockCore, createSampleData, DEVICE_IDS, MockScanPage, PRINTER_IDS, sampleUuid, ZONE_IDS, type MockCore, type MockOptions } from "@/mock";
 import { setTestViewport } from "@/ui/testing";
 
 import { PAIRING_POLL_MS } from "./PairPi";
-import { forgetCertificates, rememberCertificate, reportedCertificate } from "./reported";
+import { certificatePaired, forgetCertificates, ownBeforePairing, rememberCertificate, reportedCertificate } from "./reported";
 
 function value<T>(live: Live<T>): T {
   const current = live.get();
@@ -1078,6 +1080,25 @@ describe("Zertifikat und WLAN des Pi (seit 0.8.0)", () => {
   }
 
   const EXPIRING = /^Das Zertifikat des Pi „Keller \(Pi\)“ läuft in 20 Tagen ab/;
+  /** Die https-Adresse des Pi scheitert sofort: Dieses Gerät vertraut seinem Zertifikat nicht. */
+  const UNTRUSTED: PrinterProbe = { reachable: false, url: null, health: null, problem: "certificate", error: "Rückfall" };
+  /** Der Zusatz zur Warnung, solange offen ist, ob ein eigenes Zertifikat das letzte Koppeln überstanden hat. */
+  const BEFORE_PAIRING = "So hat der Pi es vor dem letzten Koppeln gemeldet; wurde es dabei mit „cert --stowly“ ersetzt, gilt das neue von Stowly.";
+  /** Der Rat, solange das offen ist: beide CAs. */
+  const BOTH_CAS = "Dieses Gerät muss der CA von Stowly oder, blieb beim Koppeln das eigene Zertifikat, der CA, die es ausgestellt hat (Heim-CA), vertrauen";
+
+  /** Die ganze Warnung vor dem Ablauf, gefunden über ihre Überschrift. */
+  function expiryWarning(): HTMLElement {
+    return screen.getByText(EXPIRING).closest("div")?.parentElement as HTMLElement;
+  }
+
+  /** „Verbindung prüfen“ an der Karte scheitert mit einem Grund: der Hinweis dazu. */
+  async function failingProbe(): Promise<HTMLElement> {
+    const cellar = card("Keller (Pi)");
+    await userEvent.click(within(cellar).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
+    const title = await within(cellar).findByText(/^Keller \(Pi\): Dieses Gerät vertraut dem Zertifikat des Pi nicht/);
+    return title.closest("[role=status]") as HTMLElement;
+  }
 
   /**
    * Ein anderes Gerät oder ein anderer Tab koppelt den Pi im Keller neu, am selben Server. Gibt den neuen
@@ -1377,6 +1398,69 @@ describe("Zertifikat und WLAN des Pi (seit 0.8.0)", () => {
     expect(reportedCertificate(PRINTER_IDS.cellar, after)).toEqual(stowly);
   });
 
+  it("merkt ein eigenes Zertifikat nach dem Koppeln als unbestätigt, bis der Pi wieder antwortet", () => {
+    const before = "2027-01-04T12:00:00Z";
+    const after = "2029-03-18T12:00:00Z";
+    const stowly: ServiceCertificate = { origin: "stowly", issuer: "Stowly CA", not_after: before };
+    const own: ServiceCertificate = { origin: "own", issuer: "Heim-CA", not_after: before };
+    const health = (certificate: ServiceCertificate | null) => piProbe({ certificate }).health;
+    // Hier gekoppelt: Stowly und „HTTPS aus“ sind vergessen.
+    rememberCertificate(PRINTER_IDS.cellar, health(stowly), before);
+    certificatePaired(PRINTER_IDS.cellar, "kopplung-1");
+    expect(reportedCertificate(PRINTER_IDS.cellar)).toBeUndefined();
+    rememberCertificate(PRINTER_IDS.cellar, health(null), before);
+    certificatePaired(PRINTER_IDS.cellar, "kopplung-2");
+    expect(reportedCertificate(PRINTER_IDS.cellar)).toBeUndefined();
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(false);
+    // Ein eigenes bleibt, aber unbestätigt: „ersetzen“ (`cert --stowly`) kann es dabei abgelöst haben.
+    rememberCertificate(PRINTER_IDS.cellar, health(own), before);
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(false);
+    certificatePaired(PRINTER_IDS.cellar, "kopplung-3");
+    expect(reportedCertificate(PRINTER_IDS.cellar)).toEqual(own);
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(true);
+    // Scheitert das Prüfen, bleibt es dabei; antwortet der Pi, gilt seine Meldung ohne Marke.
+    rememberCertificate(PRINTER_IDS.cellar, null, after);
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(true);
+    rememberCertificate(PRINTER_IDS.cellar, health(own), after);
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(false);
+    // Anderswo gekoppelt: Wer die neue Kopplung kennt, setzt die Marke; danach gilt sie auch ohne sie.
+    rememberCertificate(PRINTER_IDS.cellar, health(own), before);
+    expect(reportedCertificate(PRINTER_IDS.cellar, before)).toEqual(own);
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(false);
+    expect(reportedCertificate(PRINTER_IDS.cellar, after)).toEqual(own);
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(true);
+    expect(reportedCertificate(PRINTER_IDS.cellar)).toEqual(own);
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(true);
+    // Ein Zertifikat von Stowly bekommt keine Marke: Nach dem Koppeln gilt es nicht mehr.
+    rememberCertificate(PRINTER_IDS.cellar, health(stowly), before);
+    expect(reportedCertificate(PRINTER_IDS.cellar, after)).toBeUndefined();
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(false);
+  });
+
+  it("ändert das Gemeldete je Kopplung nur einmal: Meldet sie sich noch einmal, gilt, was der Pi seither gemeldet hat", () => {
+    const before = "2027-01-04T12:00:00Z";
+    const after = "2029-03-18T12:00:00Z";
+    const own: ServiceCertificate = { origin: "own", issuer: "Heim-CA", not_after: before };
+    const stowly: ServiceCertificate = { origin: "stowly", issuer: "Stowly CA", not_after: after };
+    const health = (certificate: ServiceCertificate | null) => piProbe({ certificate }).health;
+    rememberCertificate(PRINTER_IDS.cellar, health(own), before);
+    certificatePaired(PRINTER_IDS.cellar, "kopplung-1");
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(true);
+    // Unter der neuen Kopplung bestätigt der Pi sein eigenes Zertifikat. Dann meldet sich dieselbe Kopplung
+    // noch einmal, wie nach „Weiter“ und „Zurück“ im Assistenten: Es bleibt bestätigt.
+    rememberCertificate(PRINTER_IDS.cellar, health(own), after);
+    certificatePaired(PRINTER_IDS.cellar, "kopplung-1");
+    expect(reportedCertificate(PRINTER_IDS.cellar)).toEqual(own);
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(false);
+    // Ebenso bleibt ein Zertifikat von Stowly, das der Pi unter dieser Kopplung gemeldet hat.
+    rememberCertificate(PRINTER_IDS.cellar, health(stowly), after);
+    certificatePaired(PRINTER_IDS.cellar, "kopplung-1");
+    expect(reportedCertificate(PRINTER_IDS.cellar)).toEqual(stowly);
+    // Eine neue Kopplung zählt wieder.
+    certificatePaired(PRINTER_IDS.cellar, "kopplung-2");
+    expect(reportedCertificate(PRINTER_IDS.cellar)).toBeUndefined();
+  });
+
   it("warnt nach dem Koppeln auf einem anderen Gerät nicht mehr mit dem Datum, das der Pi hier vorher beim Prüfen gemeldet hat", async () => {
     const core = mock({ scenarios: ["at-pi", "pi-cert-expiring"] });
     renderWith(core);
@@ -1482,6 +1566,120 @@ describe("Zertifikat und WLAN des Pi (seit 0.8.0)", () => {
     const status = notice.closest("[role=status]") as HTMLElement;
     expect(status).toHaveTextContent("Dieses Gerät muss der CA, die das Zertifikat des Pi ausgestellt hat (Heim-CA), vertrauen");
     expect(within(status).queryByRole("link", { name: "CA von Stowly laden" })).not.toBeInTheDocument();
+  });
+
+  it("nennt nach dem Koppeln beide CAs und bietet die von Stowly an, bis der Pi wieder sein eigenes Zertifikat meldet", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const soon = new Date(Date.now() + 20.5 * DAY_MS).toISOString();
+    const own = piProbe({ certificate: { origin: "own", issuer: "Heim-CA", not_after: soon } });
+    let answer = own;
+    const base = mock({ scenarios: ["at-pi"] });
+    const core: Core = { ...base, printers: { ...base.printers, probe: async () => answer } };
+    const load = vi.spyOn(core.setup, "load");
+    renderWith(core);
+    await ready();
+    // Beim Prüfen meldet der Pi ein eigenes Zertifikat, das bald abläuft.
+    await probeCellar();
+    expect(await screen.findByText(EXPIRING)).toBeInTheDocument();
+    expect(expiryWarning()).not.toHaveTextContent("vor dem letzten Koppeln");
+    // Neu koppeln mit dem vorhandenen Drucker. Am Pi hält das Koppeln an; mit „ersetzen“ (`cert --stowly`)
+    // und demselben Befehl noch einmal hat er danach ein Zertifikat von Stowly, dem dieses Gerät nicht vertraut.
+    await userEvent.click(screen.getByRole("button", { name: "Raspberry Pi koppeln" }));
+    const dialog = screen.getByRole("dialog", { name: "Raspberry Pi koppeln" });
+    await userEvent.selectOptions(within(dialog).getByLabelText("Drucker"), "Vorhandenen Drucker übernehmen: Keller (Pi)");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Code erzeugen" }));
+    await within(dialog).findByRole("group", { name: "Befehl für den Pi" });
+    const loaded = load.mock.calls.length;
+    base.control.completePairing();
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_POLL_MS));
+    await within(dialog).findByText(/^Gekoppelt/);
+    vi.useRealTimers();
+    answer = UNTRUSTED;
+    await userEvent.click(within(dialog).getByRole("button", { name: "Verbindung prüfen" }));
+    // Welches Zertifikat gilt, sagt die Kopplung nicht: Der Rat nennt beide CAs und bietet die von Stowly an.
+    const title = await within(dialog).findByText(/^Keller \(Pi\): Dieses Gerät vertraut dem Zertifikat des Pi nicht/);
+    const advice = title.closest("[role=status]") as HTMLElement;
+    expect(advice).toHaveTextContent(BOTH_CAS);
+    expect(within(advice).getByRole("link", { name: "CA von Stowly laden" })).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Fertig" }));
+    // Die Seite kennt die neue Kopplung. Die Warnung behält das eigene Datum und sagt, woher es stammt.
+    await waitFor(() => expect(load.mock.calls.length).toBeGreaterThan(loaded));
+    await act(async () => load.mock.results.at(-1)?.value as ReturnType<Core["setup"]["load"]>);
+    expect(expiryWarning()).toHaveTextContent("Es ist ein eigenes Zertifikat: Neu koppeln ersetzt es nicht.");
+    expect(expiryWarning()).toHaveTextContent(BEFORE_PAIRING);
+    expect(within(expiryWarning()).queryByRole("button", { name: "Neu koppeln" })).not.toBeInTheDocument();
+    // An der Karte derselbe Rat.
+    const atCard = await failingProbe();
+    expect(atCard).toHaveTextContent(BOTH_CAS);
+    expect(within(atCard).getByRole("link", { name: "CA von Stowly laden" })).toBeInTheDocument();
+    // Der Pi antwortet wieder mit dem eigenen Zertifikat („behalten“): Es ist bestätigt.
+    answer = own;
+    await probeCellar();
+    await waitFor(() => expect(expiryWarning()).not.toHaveTextContent("vor dem letzten Koppeln"));
+    expect(expiryWarning()).toHaveTextContent("Es ist ein eigenes Zertifikat: Neu koppeln ersetzt es nicht.");
+    answer = UNTRUSTED;
+    const confirmed = await failingProbe();
+    expect(confirmed).toHaveTextContent("Dieses Gerät muss der CA, die das Zertifikat des Pi ausgestellt hat (Heim-CA), vertrauen");
+    expect(within(confirmed).queryByRole("link", { name: "CA von Stowly laden" })).not.toBeInTheDocument();
+  });
+
+  it("nennt nach dem Koppeln auf einem anderen Gerät beide CAs und sagt in der Warnung, woher das eigene Datum stammt", async () => {
+    const soon = new Date(Date.now() + 20.5 * DAY_MS).toISOString();
+    let answer = piProbe({ certificate: { origin: "own", issuer: "Heim-CA", not_after: soon } });
+    const base = mock({ scenarios: ["at-pi", "pi-cert-expiring"] });
+    const core: Core = { ...base, printers: { ...base.printers, probe: async () => answer } };
+    renderWith(core);
+    await ready();
+    await probeCellar();
+    expect(await screen.findByText(EXPIRING)).toBeInTheDocument();
+    expect(expiryWarning()).not.toHaveTextContent("vor dem letzten Koppeln");
+    await pairElsewhere(base);
+    await comeBack(core);
+    // Die Seite erkennt die neue Kopplung an ihrem Ablauf; ob das eigene Zertifikat blieb, weiß sie nicht.
+    await waitFor(() => expect(expiryWarning()).toHaveTextContent(BEFORE_PAIRING));
+    // Der Rat an der Karte kennt die Kopplung nicht, die Marke aber schon.
+    answer = UNTRUSTED;
+    const advice = await failingProbe();
+    expect(advice).toHaveTextContent(BOTH_CAS);
+    expect(within(advice).getByRole("link", { name: "CA von Stowly laden" })).toBeInTheDocument();
+  });
+
+  it("lässt ein eigenes Zertifikat, das der Pi nach dem Koppeln im Assistenten gemeldet hat, nach „Weiter“ und „Zurück“ bestätigt", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const soon = new Date(Date.now() + 20.5 * DAY_MS).toISOString();
+    let answer = piProbe({ certificate: { origin: "own", issuer: "Heim-CA", not_after: soon } });
+    const base = mock({ scenarios: ["setup-open", "empty"] });
+    const core: Core = { ...base, printers: { ...base.printers, probe: async () => answer } };
+    renderWith(core, setupPath("printer"));
+    await screen.findByRole("heading", { name: "Einrichtung", level: 1 });
+    await waitFor(() => expect(screen.queryByRole("status", { name: /^Einrichtung wird geladen/ })).not.toBeInTheDocument());
+    await userEvent.click(await screen.findByRole("button", { name: "Code erzeugen" }));
+    await screen.findByRole("group", { name: "Befehl für den Pi" });
+    base.control.completePairing();
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_POLL_MS));
+    await screen.findByText(/^Gekoppelt/);
+    vi.useRealTimers();
+    // Ein eigenes Zertifikat außerhalb von tls/ lässt das Koppeln stehen: Der Pi meldet es danach beim Prüfen.
+    await userEvent.click(await screen.findByRole("button", { name: "Verbindung prüfen" }));
+    expect(await screen.findByText("Drucker bereit.")).toBeInTheDocument();
+    // „Weiter“ und „Zurück“ hängen PairPi neu ein; dieselbe Kopplung meldet sich noch einmal.
+    await userEvent.click(screen.getByRole("link", { name: "Weiter" }));
+    expect(await screen.findByRole("heading", { name: "Sicherung", level: 2 })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("link", { name: "Zurück" }));
+    await screen.findByText(/^Gekoppelt/);
+    // Scheitert das Prüfen jetzt, nennt der Rat nur die CA des eigenen Zertifikats …
+    answer = UNTRUSTED;
+    await userEvent.click(screen.getByRole("button", { name: "Verbindung prüfen" }));
+    const title = await screen.findByText(/^QL-570: Dieses Gerät vertraut dem Zertifikat des Pi nicht/);
+    const advice = title.closest("[role=status]") as HTMLElement;
+    expect(advice).toHaveTextContent("Dieses Gerät muss der CA, die das Zertifikat des Pi ausgestellt hat (Heim-CA), vertrauen");
+    expect(within(advice).queryByRole("link", { name: "CA von Stowly laden" })).not.toBeInTheDocument();
+    // … und die Warnung auf der Druckerseite sagt nicht, das Datum stamme von vor dem letzten Koppeln.
+    localStorage.setItem(`stowly.ui.${SETUP_LATER_FLAG}`, "1");
+    await comeBack(core);
+    const warning = (await screen.findByText(/^Das Zertifikat des Pi „QL-570“ läuft in 20 Tagen ab/)).closest("div")?.parentElement as HTMLElement;
+    expect(warning).toHaveTextContent("Es ist ein eigenes Zertifikat: Neu koppeln ersetzt es nicht.");
+    expect(warning).not.toHaveTextContent("vor dem letzten Koppeln");
   });
 
   it("sagt bei gedrehten Etiketten, was dem Druckdienst fehlt", async () => {

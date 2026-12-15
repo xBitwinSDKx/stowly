@@ -7,6 +7,7 @@ Aufträge landen ebenfalls dort. Uhren sind nachgebildet.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import stat
 import sys
@@ -286,6 +287,72 @@ def test_a_request_nobody_takes_means_unavailable(pi):
     pi.place(b"power=low\n")
     pi.later(network.STALE_REQUEST_S)
     assert conflict(pi, NetworkRequest(mode=NetworkMode.OWN)).details == {"reason": "unavailable"}
+    assert not pi.request.exists()
+
+
+def network_log(caplog) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.name == "stowly_print.network"]
+
+
+def test_a_request_nobody_took_is_discarded_and_never_runs_later(pi, caplog):
+    """Läuft die Pfad-Unit nicht, holt niemand den Auftrag ab. Bis zum nächsten Versuch gilt er als
+    Wechsel; erst dessen 409 unavailable nennt der App den Grund. Dieser Versuch verwirft ihn auch: Sonst führte ihn
+    der Helfer aus, sobald die Pfad-Unit doch wieder läuft (etwa mit install.sh), und der Pi wechselte unerwartet das
+    WLAN. Danach meldet /v1/health keinen Wechsel mehr, und der nächste Versuch legt einen neuen Auftrag ab."""
+    pi.write_state(mode=NetworkMode.OWN, own_ssid="Stowly-Keller")
+    pi.place(b"mode=home\n")
+    pi.later(network.STALE_REQUEST_S - 1)
+    assert conflict(pi, NetworkRequest(mode=NetworkMode.HOME)).details == {"reason": "switching"}
+    assert pi.request.exists()
+    pi.later(1)
+    assert pi.control.info().switching
+    with caplog.at_level(logging.WARNING, logger="stowly_print.network"):
+        error = conflict(pi, NetworkRequest(mode=NetworkMode.HOME))
+    assert error.details == {"reason": "unavailable"} and error.message == network.UNAVAILABLE
+    assert not pi.request.exists()
+    (message,) = network_log(caplog)
+    assert message.startswith(
+        "Der WLAN-Helfer holt seine Aufträge nicht ab; der Auftrag (mode=home) lag 60 s und ist verworfen ("
+    )
+    info = pi.control.info()
+    assert (info.mode, info.switching, info.error) == (NetworkMode.OWN, False, None)
+    answer = pi.control.request(NetworkRequest(mode=NetworkMode.HOME))
+    assert answer.placed and answer.info.switching
+    assert pi.request.read_bytes() == b"mode=home\n"
+
+
+def test_a_request_the_helper_takes_just_then_means_switching(pi, monkeypatch):
+    """Startet die Pfad-Unit eben wieder, holt der Helfer den alten Auftrag womöglich gerade ab, während der Dienst ihn
+    verwerfen will. Dann wechselt der Pi jetzt: 409 switching, nicht „nimmt keine Aufträge an“."""
+    pi.write_state(mode=NetworkMode.OWN, own_ssid="Stowly-Keller")
+    pi.place(b"mode=home\n")
+    pi.later(network.STALE_REQUEST_S)
+    unlink = Path.unlink
+
+    def helper_was_faster(path: Path, *args, **kwargs) -> None:
+        if path == pi.request:
+            os.remove(path)  # der Helfer
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(pi.request), "unlink", helper_was_faster)
+    assert conflict(pi, NetworkRequest(mode=NetworkMode.HOME)).details == {"reason": "switching"}
+
+
+def test_a_request_that_cannot_be_discarded_still_means_unavailable(pi, monkeypatch, caplog):
+    """Lässt sich der Auftrag nicht löschen, bleibt es bei 409 unavailable wie bisher; das Log nennt den Grund."""
+    pi.write_state(mode=NetworkMode.OWN, own_ssid="Stowly-Keller")
+    pi.place(b"mode=home\n")
+    pi.later(network.STALE_REQUEST_S)
+
+    def refused(path: Path, *args, **kwargs) -> None:
+        raise PermissionError(13, "Keine Berechtigung", str(path))
+
+    monkeypatch.setattr(type(pi.request), "unlink", refused)
+    with caplog.at_level(logging.WARNING, logger="stowly_print.network"):
+        assert conflict(pi, NetworkRequest(mode=NetworkMode.HOME)).details == {"reason": "unavailable"}
+    assert pi.request.exists()
+    (message,) = network_log(caplog)
+    assert "der Auftrag (mode=home) liegt seit 60 s und ließ sich nicht verwerfen" in message
 
 
 def test_without_its_directory_the_request_cannot_be_placed(tmp_path):

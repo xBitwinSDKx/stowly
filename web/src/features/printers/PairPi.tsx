@@ -10,7 +10,7 @@ import { CopyField } from "@/ui/CopyField";
 import { useHouseholdPaper } from "./paper";
 import { ProbeResult } from "./PrinterCard";
 import styles from "./PrintersPage.module.css";
-import { forgetCertificate, rememberCertificate, reportedCertificate } from "./reported";
+import { certificatePaired, rememberCertificate } from "./reported";
 
 /** So oft fragt die App nach, solange der Pi wartet oder sich einrichtet (nur bei sichtbarer Seite). */
 export const PAIRING_POLL_MS = 3_000;
@@ -96,16 +96,18 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
   // Gekoppelt: einmal melden. Das Koppeln stellt ein neues Zertifikat von Stowly aus: Was der Pi vorher
   // beim Prüfen gemeldet hat, gilt nicht mehr, sonst warnte die Seite weiter mit dem alten Ablauf. Hier
   // gleich vergessen: bevor die Seite die neue Kopplung geladen hat, und auch, wenn sie beim Prüfen keine
-  // kannte (reported.ts). Ein eigenes Zertifikat lässt das Koppeln stehen (seit 0.8.0), und mit ihm gilt,
-  // was der Pi dazu gemeldet hat.
+  // kannte (reported.ts). Ein eigenes Zertifikat lässt das Koppeln stehen (seit 0.8.0), außer „ersetzen“
+  // (`cert --stowly`) hat es dabei abgelöst. Das sieht die App erst beim nächsten Prüfen: Bis dahin
+  // bleibt es gemerkt, aber unbestätigt. Der Assistent hängt PairPi bei „Weiter“ und „Zurück“ neu ein,
+  // und `announced` beginnt dann leer: Dass jede Kopplung nur einmal zählt, hält deshalb reported.ts fest.
   const announced = useRef<string | null>(null);
   useEffect(() => {
     if (pairing?.state !== "paired" || announced.current === pairing.id) {
       return;
     }
     announced.current = pairing.id;
-    if (pairing.printer_id && reportedCertificate(pairing.printer_id)?.origin !== "own") {
-      forgetCertificate(pairing.printer_id);
+    if (pairing.printer_id) {
+      certificatePaired(pairing.printer_id, pairing.id);
     }
     onPaired?.(pairing);
   }, [pairing, onPaired]);

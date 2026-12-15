@@ -464,11 +464,25 @@ def test_install_sh_brings_the_helper():
     assert re.search(r"^  hostapd dnsmasq iw overlayroot$", script, re.MULTILINE)
     for name in ("stowly-network.service", "stowly-network-request.path", "stowly-hostapd.service"):
         assert name in script
+
     # Der Helfer ist schon vor der Übernahme aus 0.7.x eingeschaltet: Endet install.sh dort mittendrin, kommt beim
-    # nächsten Start trotzdem ein eigenes WLAN. Die Pfad-Unit erst danach, damit kein Auftrag dazwischenkommt.
+    # nächsten Start trotzdem ein eigenes WLAN. Die Pfad-Unit ebenso, damit der Helfer nach so
+    # einem Start Aufträge abholt, statt sie liegen zu lassen; starten tut install.sh sie aber erst nach der
+    # Übernahme, damit kein Auftrag dazwischenkommt.
+    def line(command: str) -> int:
+        found = re.search(rf"^{re.escape(command)}$", script, re.MULTILINE)
+        assert found, command
+        return found.start()
+
     migrate = script.index('bash "$PREFIX/pi/access-point.sh" --migrate --yes')
-    assert script.index("systemctl enable stowly-network.service") < migrate
-    assert migrate < script.index("systemctl enable --now stowly-network-request.path")
+    assert line("systemctl enable stowly-network.service") < migrate
+    assert line("systemctl enable stowly-network-request.path") < migrate
+    assert migrate < line("systemctl enable --now stowly-network-request.path")
+    # Davor nennt network.conf schon das eigene WLAN aus 0.7.x: Eine Reichweite aus der App nach einem Abbruch
+    # speicherte der Helfer sonst mit dem Heim-WLAN, und die Übernahme behielte es.
+    saved = script.index('-m stowly_print.access_point save "$NETWORK_SAVED" --mode own')
+    assert line("systemctl enable stowly-network.service") < saved
+    assert saved < line("systemctl enable stowly-network-request.path")
     assert 'fail "Koppeln abgebrochen (Meldung oben)."' in script
     assert "sudo bash $PREFIX/pi/network.sh home" in script
 

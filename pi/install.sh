@@ -52,6 +52,10 @@ NETWORK_UNITS=(
   stowly-network.service stowly-network-request.path stowly-network-request.service
   stowly-hostapd.service stowly-dnsmasq.service
 )
+# Modus und Reichweite des WLAN-Helfers, wie sie nach Strom aus und an gelten (network.sh, access-point.sh).
+NETWORK_SAVED="$CONFIG_DIR/network.conf"
+# Hier legt der Druckdienst seine Aufträge an den Helfer ab; stowly-network-request.path startet ihn damit.
+NETWORK_REQUEST="$ROOT/run/stowly-print/network-request"
 # So lange wartet apt auf eine Sperre: Gleich nach dem ersten Start lädt apt-daily im Hintergrund.
 APT_LOCK_TIMEOUT=300
 
@@ -240,9 +244,18 @@ if [ -n "$PAIR_SERVER" ]; then
   if systemctl is-active --quiet stowly-hostapd.service 2>/dev/null \
     || systemctl is-active --quiet hostapd.service 2>/dev/null; then
     step "Hinweis: Der Pi ist gerade in seinem eigenen WLAN"
-    note "Von dort erreicht er den Stowly-Server meist nicht. Dann zuerst in Stowly aufs Heim-WLAN umschalten"
-    note "(Drucker → „WLAN des Pi …\") oder per SSH: sudo bash $PREFIX/pi/network.sh home"
-    note "und danach den Befehl aus der App wiederholen. Das eigene WLAN bleibt eingerichtet."
+    # Den Weg nennt, was installiert ist, nicht die Unit, die läuft: Nach install.sh --offline läuft bis zum
+    # Neustart noch hostapd.service aus 0.7.x, und network.sh home geht schon.
+    if [ -f "$PREFIX/pi/network.sh" ]; then
+      note "Von dort erreicht er den Stowly-Server meist nicht. Dann zuerst in Stowly aufs Heim-WLAN umschalten"
+      note "(Drucker → „WLAN des Pi …\") oder per SSH: sudo bash $PREFIX/pi/network.sh home"
+      note "und danach den Befehl aus der App wiederholen. Das eigene WLAN bleibt eingerichtet."
+    else
+      # Bis 0.7.x gibt es weder network.sh noch das Umschalten in der App (pi/README.md, „Neu koppeln“).
+      note "Von dort erreicht er den Stowly-Server meist nicht, und ein Druckdienst vor 0.8.0 kann nicht umschalten."
+      note "Dann einmal wie bis 0.7.x: sudo bash $PREFIX/pi/access-point.sh --remove, neu starten, den Befehl"
+      note "aus der App wiederholen, danach access-point.sh mit denselben Angaben (pi/README.md, „Neu koppeln“)."
+    fi
   fi
   step "Bei Stowly melden ($PAIR_SERVER)"
   # Noch mit dem python3 des Systems und dem Druckdienst aus diesem Ordner: Installiert ist noch nichts.
@@ -517,9 +530,34 @@ systemctl daemon-reload
 # WLAN aus 0.7.x auch dann wiederkommt, wenn dieser Lauf mittendrin endet (Strg+C, SSH weg, Strom weg): das
 # alte, solange hostapd.service eingeschaltet ist (network.sh boot überlässt ihm dann wlan0), danach das neue.
 systemctl enable stowly-network.service
+# Ein eigenes WLAN aus 0.7.x behält mit der Übernahme seinen Modus: Danach startet der Pi im eigenen WLAN. Das steht
+# schon in network.conf, bevor die Pfad-Unit an ist, solange hostapd.service aus 0.7.x eingeschaltet ist (wie
+# old_own_enabled in network.sh); die Reichweite dort bleibt. Endet dieser Lauf gleich nach dem Übernehmen, holt der
+# Helfer nach dem Neustart Aufträge ab. Eine Reichweite aus der App speichert er mit dem Modus aus network.conf, und
+# ohne die Datei wäre das das Heim-WLAN: Die Übernahme behielte es, und der Pi startete danach ohne eigenes WLAN. Ist
+# hostapd.service aus (übernommen oder entfernt), gilt, was network.conf sagt.
+if [ -f "$OLD_AP_MARKER" ] && systemctl is-enabled --quiet hostapd.service 2>/dev/null; then
+  "$PREFIX/venv/bin/python" -P -m stowly_print.access_point save "$NETWORK_SAVED" --mode own \
+    || fail "Der Modus des eigenen WLANs ließ sich nicht speichern (Meldung oben). Das eigene WLAN aus 0.7.x bleibt, wie es ist."
+fi
+# Die Pfad-Unit für Aufträge des Druckdienstes ist ebenso schon vor der Übernahme eingeschaltet, aber noch ohne
+# --now: Läuft sie noch nicht (erstes Update von 0.7.x), holt während der Übernahme niemand einen Auftrag ab. Endet
+# der Lauf mittendrin, holt der Helfer nach dem Neustart Aufträge ab und lehnt den Wechsel ins Heim-WLAN mit
+# takeover_unfinished ab („Übernahme … nicht fertig“), statt sie liegen zu lassen.
+systemctl enable stowly-network-request.path
 # Ein eigenes WLAN aus 0.7.x kommt ins neue Schema; sein Modus bleibt (ab dem nächsten Neustart).
 bash "$PREFIX/pi/access-point.sh" --migrate --yes \
   || note "Hinweis: Das eigene WLAN aus 0.7.x bleibt, wie es ist (Meldung oben); umschalten geht erst nach access-point.sh mit denselben Angaben."
+# Liegt jetzt ein Auftrag, obwohl die Pfad-Unit nicht läuft, hat ihn niemand abgeholt. Ausgeführt werden darf er
+# nicht mehr; nach einer Minute bekäme die App beim nächsten Versuch 409 unavailable (stowly_print/network.py). Mit
+# --now führte der Helfer ihn sonst gleich aus, mitten in diesem Lauf, und eine SSH-Verbindung über das WLAN, das
+# dabei geht, risse ab. Läuft die Pfad-Unit schon, holt der Helfer ihn gerade selbst ab.
+if ! systemctl is-active --quiet stowly-network-request.path \
+  && { [ -e "$NETWORK_REQUEST" ] || [ -L "$NETWORK_REQUEST" ]; }; then
+  rm -f "$NETWORK_REQUEST"
+  note "Ein Auftrag aus Stowly zum Umschalten, den der WLAN-Helfer nicht abgeholt hatte, ist verworfen;"
+  note "umschalten danach wieder in der App."
+fi
 systemctl enable --now stowly-network-request.path
 bash "$PREFIX/pi/network.sh" refresh >/dev/null || note "Hinweis: Der WLAN-Helfer meldet einen Fehler (Meldung oben)."
 note "$(bash "$PREFIX/pi/network.sh" status --short 2>/dev/null || echo "WLAN: unbekannt")"

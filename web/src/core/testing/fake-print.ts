@@ -745,8 +745,10 @@ export class FakePrintService {
     if (!isRecord(body) || !modeValid || !powerValid || (mode === null && power === null)) {
       return failure(400, "invalid_request");
     }
-    // Die Reihenfolge des echten Pi (print/stowly_print/network.py): ein laufender Wechsel, ein nicht
-    // eingerichtetes eigenes WLAN, nichts zu tun, und erst beim Ablegen ein Helfer, der nicht kann.
+    // Die Reihenfolge des echten Pi (print/stowly_print/network.py): ein Auftrag, den der Helfer seit einer
+    // Minute nicht abgeholt hat (unavailable; der Pi verwirft ihn dabei, das bildet die Attrappe nicht nach),
+    // ein laufender Wechsel, ein nicht eingerichtetes eigenes WLAN, nichts zu tun, und erst beim Ablegen ein
+    // Helfer, der nicht kann.
     const network = this.network;
     if (network.switching) {
       return networkConflict("switching", "Der Pi wechselt gerade das WLAN.");
