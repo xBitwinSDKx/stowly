@@ -95,10 +95,14 @@ def test_a_key_of_another_certificate_is_named(tmp_path, ca):
 
 def test_missing_and_swapped_files_are_named(tmp_path, ca):
     crt, key = write_pair(tmp_path, *ca.issue())
-    with pytest.raises(TlsProblem, match=r"Das Zertifikat .*fehlt\.$"):
+    # Unter Linux liegt tmp_path unter /tmp. Den Ort sieht der Dienst nicht, und die Meldung sagt das dazu.
+    hint = certificate.HIDDEN_HINT if hidden_from_service(tmp_path) else ""
+    with pytest.raises(TlsProblem) as caught:
         check_pair(tmp_path / "fehlt.crt", key)
-    with pytest.raises(TlsProblem, match=r"Der Schlüssel .*fehlt\.$"):
+    assert str(caught.value) == f"Das Zertifikat {tmp_path / 'fehlt.crt'} fehlt.{hint}"
+    with pytest.raises(TlsProblem) as caught:
         check_pair(crt, tmp_path / "fehlt.key")
+    assert str(caught.value) == f"Der Schlüssel {tmp_path / 'fehlt.key'} fehlt.{hint}"
     with pytest.raises(
         TlsProblem, match="kein Zertifikat im Format PEM \\(Zertifikat und Schlüssel vertauscht\\?\\)"
     ):
