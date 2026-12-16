@@ -83,11 +83,14 @@ PUBLISHED_IMAGE = f"{HUB}:latest"
 # Von hier kommen die veröffentlichten Images für die Stufen 5 und 7. Der Lauf fragt ohne Anmeldung; gibt
 # ghcr.io eines so nicht heraus, kommt dasselbe von Docker Hub (ein Bau, zwei Orte: release.yml).
 RELEASED = "ghcr.io/xbitwinsdkx/stowly"
-# Läuft beim Anwender: Von hier startet Stufe 5, und dahin geht sie zurück. Nachziehen:
+# Läuft beim Anwender: Von hier startet Stufe 5, und dahin geht sie zurück. Bringt der Kandidat eine
+# Migration, startet diese Version nicht auf seiner Datenbank (docs/betrieb.md, Abschnitt 9); der Weg zurück
+# legt deshalb die Kopie des Updaters von vor dem ersten Update zurück (``way_back``). Nachziehen:
 # (a) erst, wenn das Release durch ist und der NAS die Version fährt, nie im Commit, der __version__ anhebt:
 #     Stufe 5 im Release lädt RUNNING_VERSION, bevor das neue Image auf ghcr.io liegt;
 # (b) mit ihr in server/tests/test_image_smoke.py ``Bench.remote`` bzw. ``released_image`` (mit
-#     git show vX.Y.Z:Dockerfile vergleichen) und die Erwartungen mit der Nummer (rote Tests zeigen sie);
+#     git show vX.Y.Z:Dockerfile vergleichen), ``RELEASED_MIGRATIONS`` (mit git ls-tree vX.Y.Z
+#     server/stowly/migrations) und die Erwartungen mit der Nummer (rote Tests zeigen sie);
 # (c) liegt zwischen OLD_VERSION und RUNNING_VERSION eine Migration oder eine andere Ablage der Daten, braucht
 #     Stufe 5 zusätzlich den Weg von OLD_VERSION. Heute haben beide Wege dieselben Eingaben (keine Migration
 #     seit 0006, derselbe Klon-Rumpf).
@@ -2362,6 +2365,43 @@ REQUEST_CODE = (
     "version, device, folder = sys.argv[1:]\n"
     "updates.write_request(Path(folder), version=version, requested_at=datetime.now(UTC), device=device)\n"
 )
+# Im Wegwerf-Container aus dem Image der veröffentlichten Version, als root: legt die Datenbank von vor dem
+# ersten Update zurück wie ``restore_database`` des Updaters (server/stowly/updater/run.py). stowly.sqlite3,
+# -wal und -shm fallen weg; die neueste update/before-<Version>-<Zeit>.sqlite3 (``backup_name``; die Zeit im
+# Namen ordnet sie) kommt als stowly.sqlite3 zurück, ihre -wal und -shm mit, je mit Rechten und Besitzer der
+# Kopie. Die Datenbank öffnet es nie: Als root legte SQLite -wal und -shm an, die root gehörten, und daran
+# scheiterte die alte Version als stowly. Nur Standardbibliothek. Argumente: der Datenordner und die Version.
+# Die Ausgabe nennt die Kopie; gibt es keine, endet es mit 1 und nennt, was in update/ liegt.
+RESTORE_CODE = (
+    "import os, re, shutil, sys\n"
+    "from pathlib import Path\n"
+    "data, version = Path(sys.argv[1]), sys.argv[2]\n"
+    "update, database = data / 'update', 'stowly.sqlite3'\n"
+    "wanted = re.compile('before-' + re.escape(version) + '-[0-9]{8}T[0-9]{6}Z[.]sqlite3')\n"
+    "missing = f'Keine Kopie update/before-{version}-<Zeit>.sqlite3'\n"
+    "def real(path):\n"
+    "    return path.is_file() and not path.is_symlink()\n"
+    "if not update.is_dir():\n"
+    "    sys.exit(f'{missing}: Den Ordner update/ gibt es nicht.')\n"
+    "names = sorted(entry.name for entry in update.iterdir())\n"
+    "copies = [name for name in names if wanted.fullmatch(name) and real(update / name)]\n"
+    "if not copies:\n"
+    "    there = ', '.join(names) or 'nichts'\n"
+    "    sys.exit(f'{missing}; in update/ liegen: {there}')\n"
+    "copy = copies[-1]\n"
+    "for suffix in ('', '-wal', '-shm'):\n"
+    "    (data / (database + suffix)).unlink(missing_ok=True)\n"
+    "came = []\n"
+    "for suffix in ('', '-wal', '-shm'):\n"
+    "    source, target = update / (copy + suffix), data / (database + suffix)\n"
+    "    if suffix and not real(source):\n"
+    "        continue\n"
+    "    shutil.copy2(source, target)\n"
+    "    if hasattr(os, 'geteuid') and os.geteuid() == 0:\n"
+    "        os.chown(target, source.stat().st_uid, source.stat().st_gid)\n"
+    "    came.append(suffix)\n"
+    "print(copy + (' samt ' + ', '.join(came[1:]) if came[1:] else ''))\n"
+)
 # Der Ordner im Container, über den Server und Updater sich austauschen (docs/integrationen.md, 10.3).
 UPDATE_FOLDER = "/data/update"
 AREAS = ("Push-Kontakt", "Update-Schalter", "Sicherung", "Home Assistant", "Sensor-Token", "KI-Schlüssel")
@@ -3313,11 +3353,17 @@ def way_back(run: Run, s: StageReport, released: Released, installed: Installed,
     """(e) Der Weg zurück von Hand: Der Container mit dem Kandidaten geht; an seine Stelle kommt einer aus der
     veröffentlichten Version, von der das Update ausging (``released.version``), mit demselben Datenordner
     und denselben Ports, wie der Anwender ihn in DSM anlegte. Er wird healthy, ist von außen erreichbar, und
-    die Anmeldung gilt noch."""
+    die Anmeldung gilt noch.
+
+    Bringt der Kandidat eine Migration, startet die alte Version nicht auf seiner Datenbank (docs/betrieb.md,
+    Abschnitt 9). Dazwischen legt der Weg deshalb die Kopie des Updaters von vor dem ersten Update zurück
+    (``restore_database``); fehlt sie, endet er dort."""
     version = released.version
     label = f"zurück auf {version}: "
     site = run.site
     removed = run.docker("rm", "--force", "--volumes", SERVER)
+    if removed.ok and not restore_database(run, s, released, data, label):
+        return
     started = Done(-1)
     if removed.ok:
         started = run.docker(
@@ -3341,6 +3387,29 @@ def way_back(run: Run, s: StageReport, released: Released, installed: Installed,
     if not checks_from_outside(run, s, label, ca=installed.ca):
         return
     login(run, s, f"{label}Anmeldung mit dem Passwort gilt noch", installed.password)
+
+
+def restore_database(run: Run, s: StageReport, released: Released, data: Path, label: str) -> bool:
+    """Legt die Datenbank von vor dem ersten Update zurück, wie ``restore_database`` des Updaters
+    (``RESTORE_CODE``): in einem Wegwerf-Container aus dem geladenen Image von ``released.version``, als root,
+    ohne Netz, der Datenordner als /data. Der Container mit dem Kandidaten muss vorher weg sein. Liefert, ob
+    die Kopie zurückliegt."""
+    version = released.version
+    done = run.docker(
+        *("run", "--rm", "--user", "0:0", "--network", "none", "--volume", f"{data}:/data:rw"),
+        *(released.old_name, "python", "-I", "-c", RESTORE_CODE, "/data", version),
+        show=f"run --rm --user 0:0 --network none --volume <derselbe Ordner>:/data:rw {released.old_name} "
+        f"python -I -c <Kopie des Updaters zurücklegen> /data {version}",
+    )
+    copy = " ".join(run.text(done.out, 1).split())
+    return s.expect(
+        f"{label}Datenbank von vor dem Update zurückgelegt",
+        done.ok and copy.startswith(f"before-{version}-"),
+        expected=f"die neueste update/before-{version}-<Zeit>.sqlite3 des Updaters als stowly.sqlite3, samt "
+        "ihrer -wal und -shm (docker run endet mit 0)",
+        got=f"Exit-Code {done.code}: {run.text(done.text, 4)}",
+        note=copy,
+    )
 
 
 # --- Stufe 6: Compose-Ziel -------------------------------------------------------------------------

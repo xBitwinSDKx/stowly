@@ -21,6 +21,7 @@ Ohne Docker. Geprüft wird, was sich hier prüfen lässt:
 Kein Test ruft docker auf, und kein Test verlässt 127.0.0.1.
 """
 
+import ast
 import asyncio
 import contextlib
 import copy
@@ -40,6 +41,7 @@ import shlex
 import shutil
 import signal
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
@@ -61,6 +63,7 @@ import pytest
 import stowly.__main__ as entry
 from stowly import __version__, healthcheck, pi_bundle, serverconfig, updates
 from stowly import config as stowly_config
+from stowly import db as stowly_db
 from stowly.api import system
 from stowly.app import create_app
 from stowly.config import Settings
@@ -406,11 +409,21 @@ def in_process(code: str, argv: list[str]) -> Any:
 # und dem festen Ort des Images, auf Ordner des Tests gelegt; seine Probe ist stowly/healthcheck.py; der
 # Updater aus dem Kandidaten ist ``Updater`` aus stowly/updater/run.py und fragt eine nachgebildete Engine
 # API. Nachgebildet sind Docker selbst (Anlegen mit Dockers Mischung, Ports, Neustart-Regel, Health), die
-# veröffentlichten Images 0.7.0, 0.6.1 und 0.5.1 (der Code dieses Repositorys unter ihrer Versionsnummer) und
-# das Update selbst: in Kurzform, aber mit der echten Klonregel.
+# veröffentlichten Images 0.7.0, 0.6.1 und 0.5.1 (der Code dieses Repositorys unter ihrer Versionsnummer, mit
+# ihren Migrationen) und das Update selbst: in Kurzform, aber mit der echten Klonregel und dem Code des
+# Updaters für die Kopie der Datenbank.
 
 # Die Umgebung des Basis-Images python:3.12-slim, wie sie im Container aus DSM steht (die ersten fünf).
 BASE_ENTRIES = FIXTURE["Config"]["Env"][:5]
+# So viele Migrationen kannten die veröffentlichten Versionen (git ls-tree vX.Y.Z server/stowly/migrations).
+# Fest hier und nicht aus git gelesen: In der CI fehlen die Tags.
+RELEASED_MIGRATIONS = {"0.5.1": 6, "0.6.1": 6, "0.7.0": 6, "0.7.1": 6}
+# So verweigern sie den Start auf einer Datenbank mit höherer Schema-Version (``migrate`` in stowly/db.py, von
+# v0.5.1 bis v0.7.1 gleich). ``create_app`` fängt den Fehler nicht: Python endet mit Exit-Code 1.
+SCHEMA_REFUSED = (
+    "RuntimeError: Die Datenbank hat Schema-Version {found}, dieser Server kennt nur {known}. Bitte einen "
+    "neueren Server verwenden."
+)
 # So zeigt Docker „nie" für Start und Ende eines Containers.
 NEVER = "0001-01-01T00:00:00Z"
 # Das Label, das Docker Compose an jeden Container setzt, den es anlegt: der Name des Projekts.
@@ -799,10 +812,14 @@ class Bench:
     * Die veröffentlichten Images 0.7.0, 0.6.1 und 0.5.1 sind der Code dieses Repositorys unter ihrer
       Version. 0.6.1 und 0.5.1 lauschen, wo ``STOWLY_HOST`` und ``STOWLY_PORT`` es sagen; ab 0.7.0 kommen
       Adresse und Ports aus dem Code, und ein Name der Abbruch-Liste endet mit Exit-Code 2 (die Regel des
-      aktuellen Codes, ``config.leftovers``, heute gleich der von v0.7.0).
-    * ``docker exec … python -c`` läuft im Prozess, mit dem echten Paket (``in_process``).
+      aktuellen Codes, ``config.leftovers``, heute gleich der von v0.7.0). Jedes kennt nur seine Migrationen
+      (``RELEASED_MIGRATIONS``) und verweigert den Start auf einer neueren Datenbank mit Exit-Code 1.
+    * ``docker exec … python -c`` läuft im Prozess, mit dem echten Paket (``in_process``). Der Wegwerf-Container
+      des Wegs zurück (``docker run --rm … python -I -c``) führt sein Programm wirklich aus, mit dem Python
+      dieses Tests auf dem Datenordner (``_put_back``).
     * Der Updater-Container entsteht nur mit dem Befehl der App. Aus dem Kandidaten schreibt der echte
-      ``Updater`` sein Lebenszeichen, aus 0.5.1 die Nachbildung. Eine Anforderung führt ``_update`` aus.
+      ``Updater`` sein Lebenszeichen, aus 0.5.1 die Nachbildung. Eine Anforderung führt ``_update`` aus; die
+      Kopie der Datenbank legt es mit dem Code des Updaters an und spielt sie beim Rückweg zurück.
     * ``shell`` führt den Befehl der App aus, wie ``sh -c`` und ``bash -c`` es täten.
     * Die Registry ist ein kleiner HTTP-Server; ``push`` merkt sich nur, was unter welchem Namen dort liegt.
 
@@ -1446,9 +1463,15 @@ class Bench:
         ``STOWLY_PORT`` es sagen, und andere Variablen bleiben ohne Wirkung (ein offener Punkt der
         Nachbildung). Ab 0.7.0 gilt die Regel des Codes für die Umgebung (``config.leftovers``), wie in
         ``main``: Erst stehen die Hinweise im Log, dann die Funde der Abbruch-Liste, und mit einem Fund endet
-        der Start mit Exit-Code 2. Sonst lauscht es fest an 0.0.0.0:8010."""
+        der Start mit Exit-Code 2. Sonst lauscht es fest an 0.0.0.0:8010.
+
+        Jede Version kennt nur ihre Migrationen (``RELEASED_MIGRATIONS``): Eine neue Datenbank legt sie mit
+        genau diesen an. Hat die Datenbank im Datenordner eine höhere Schema-Version, verweigert sie den Start
+        wie ``db.migrate`` in ``create_app``, bevor sie lauscht: Exit-Code 1, die Meldung im Log."""
+        version = self.released[container["Image"]]
+        known = RELEASED_MIGRATIONS[version]
         env = env_of(container["Config"].get("Env"))
-        if smoke.numbers(self.released[container["Image"]]) >= (0, 7, 0):
+        if smoke.numbers(version) >= (0, 7, 0):
             found = stowly_config.leftovers(env)
             lines = [*found.notes, *found.errors]
             container["_log"].extend(lines)
@@ -1458,12 +1481,32 @@ class Bench:
             host, port = "0.0.0.0", 8010
         else:
             host, port = env.get("STOWLY_HOST") or "0.0.0.0", int(env.get("STOWLY_PORT") or 8010)
+        schema = self._schema(container["_data"])
+        if schema > known:
+            lines = ["Traceback (most recent call last):", SCHEMA_REFUSED.format(found=schema, known=known)]
+            container["_log"].extend(lines)
+            self._exited(container, 1, lines)
+            return
         container["_listen"] = (host, port)
         container["_log"].append(f"INFO:     Uvicorn running on http://{host}:{port} (Press CTRL+C to quit)")
         if (host, port) == ("0.0.0.0", 8010) and self._published(container).get(8010) == self.site.http_port:
             assert container["_data"] is not None
             settings = server_settings(self.settings, container["_data"], self.web, self.site, self.bundle)
-            self._serve(container, settings, self.released[container["Image"]])
+            migrations = stowly_db.list_migrations()[:known]
+            with mock.patch.object(stowly_db, "list_migrations", lambda: migrations):
+                self._serve(container, settings, version)
+
+    @staticmethod
+    def _schema(data: Path | None) -> int:
+        """Die Schema-Version der Datenbank im Datenordner, gelesen wie in ``db.migrate``; 0 ohne Datenbank."""
+        database = None if data is None else data / updater_run.DATABASE
+        if database is None or not database.is_file():
+            return 0
+        con = stowly_db.connect(database)
+        try:
+            return stowly_db.schema_version(con)
+        finally:
+            con.close()
 
     def _start_registry(self, container: dict[str, Any]) -> None:
         bindings = container["HostConfig"].get("PortBindings")
@@ -1633,6 +1676,8 @@ class Bench:
         reference, program = rest[0], rest[1:]
         if options.get("--entrypoint") == ["find"]:
             return self._wipe(options, reference, program)
+        if program[:3] == ["python", "-I", "-c"]:
+            return self._put_back(options, reference, program)
         image = self.image_named(reference)
         if image is None:
             # Ein echtes docker run lüde jetzt nach. Der Prüfstand darf sich darauf nie verlassen.
@@ -1689,6 +1734,28 @@ class Bench:
         for child in Path(source).iterdir():
             shutil.rmtree(child) if child.is_dir() else child.unlink()
         return ok()
+
+    def _put_back(self, options: Mapping[str, list[str]], reference: str, program: Sequence[str]) -> Any:
+        """Der Wegwerf-Container, mit dem der Weg zurück die Kopie des Updaters zurücklegt
+        (``restore_database``): aus dem geladenen Image einer veröffentlichten Version, als root, ohne Netz,
+        nur der Datenordner als /data. Sein Programm läuft wirklich, mit dem Python dieses Tests und dem
+        Datenordner statt /data."""
+        assert sorted(options) == ["--network", "--rm", "--user", "--volume"], options
+        assert (options["--user"], options["--network"], len(options["--volume"])) == (["0:0"], ["none"], 1)
+        image = self.image_named(reference)
+        assert image is not None and image["Id"] in self.released, reference
+        source, target, mode = self._volume_spec(options["--volume"][0])
+        assert (target, mode) == ("/data", "rw") and Path(source).is_dir(), options["--volume"]
+        assert len(program) == 6 and program[4] == "/data", program
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", program[3], source, *program[5:]],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
+        return smoke.Done(done.returncode, done.stdout, done.stderr)
 
     def _updater_problem(
         self, args: Sequence[str], options: Mapping[str, list[str]], image: Mapping[str, Any]
@@ -1926,9 +1993,10 @@ class Bench:
 
     def _update(self, old: dict[str, Any], version: str) -> None:
         """Was der Updater mit einer Anforderung tut (stowly/updater/run.py, ``execute``), in Kurzform und mit
-        der Zeit der Nachbildung: laden, den alten Container anhalten und umbenennen, den neuen nach der
-        echten Klonregel anlegen und starten, alle ``HEALTH_POLL_S`` Sekunden nach ihm sehen, höchstens
-        ``HEALTH_WAIT_S`` lang. Wird er healthy, geht der alte; sonst zurück auf den alten.
+        der Zeit der Nachbildung: laden, den alten Container anhalten, die Datenbank sichern (mit dem Code des
+        Updaters, update/before-<alt>-<zeit>.sqlite3) und ihn umbenennen, den neuen nach der echten Klonregel
+        anlegen und starten, alle ``HEALTH_POLL_S`` Sekunden nach ihm sehen, höchstens ``HEALTH_WAIT_S`` lang.
+        Wird er healthy, geht der alte; sonst zurück auf den alten.
 
         Der Ausgang kommt aus ``update_outcomes`` (der Reihe nach), sonst aus ``update_outcome``: ``done`` (wie
         es kommt); ``failed`` (die neue Version wird nicht healthy); ``sticky`` (die Klonregel kennt das alte
@@ -1985,6 +2053,11 @@ class Bench:
         self._name_image(new_image, reference)
         say(f"Halte {SERVER} an.")
         self._halt(old)
+        with self._updater_step(data, before) as step:
+            backup = step.backup_name()
+            step.backup_database(backup)
+            step.prune_backups()
+        say(f"Datenbank gesichert: update/{backup}")
         leftover = self.containers.get(PREVIOUS)
         if leftover is not None:
             say(f"Ein alter Container {PREVIOUS} ist noch da; er wird gelöscht.")
@@ -2023,20 +2096,34 @@ class Bench:
             else:
                 self.clock.after(updater_run.HEALTH_POLL_S, check)
                 return
-            self._roll_back(old, new, before, say, finish)
+            self._roll_back(old, new, before, backup, say, finish)
 
         check()
+
+    @contextlib.contextmanager
+    def _updater_step(self, data: Path, before: str) -> Iterator[updater_run.Run]:
+        """Für die Schritte des Updaters mit der Datenbank (``backup_database``, ``restore_database`` …): sein
+        Code auf dem Datenordner des alten Containers, mit der Uhr der Nachbildung."""
+        updater = updater_run.Updater(
+            updater_docker.Engine(BenchTransport(self)), data_dir=data, own_id=None, clock=BenchClock(self)
+        )
+        with updater_run.SafeFolder(data) as folder, folder.child(updater_run.UPDATE) as update:
+            step = updater_run.Run(updater, update, folder)
+            step.old = before
+            yield step
 
     def _roll_back(
         self,
         old: dict[str, Any],
         new: dict[str, Any],
         before: str,
+        backup: str,
         say: Callable[[str], None],
         finish: Callable[[str, str], None],
     ) -> None:
-        """Zurück: das Log der neuen Version in update/log, sie löschen, den alten Container zurückbenennen,
-        starten und warten, bis er healthy ist."""
+        """Zurück: das Log der neuen Version in update/log, sie löschen, die Datenbank von vor dem Update
+        zurückspielen (``restore_for_rollback``: die jetzige vorher als replaced-…), den alten Container
+        zurückbenennen, starten und warten, bis er healthy ist."""
         say("Die neue Version wurde nicht healthy. Letzte Zeilen ihres Logs:")
         tail = [
             *new["_log"][-50:],
@@ -2048,6 +2135,13 @@ class Bench:
         with (data / "update" / "log").open("a", encoding="utf-8", newline="\n") as stream:
             stream.write("".join(f"{line}\n" for line in tail))
         self._remove(new, volumes=False)
+        with self._updater_step(data, before) as step:
+            kept = step.keep_replaced()
+            step.restore_database(backup)
+        say(
+            "Datenbank von vor dem Update zurückgespielt"
+            + (f"; die bisherige liegt in update/{kept}." if kept else ".")
+        )
         self._rename(old, SERVER)
         self._start(old)
         restarted = self.clock.now
@@ -2758,6 +2852,169 @@ def test_the_key_pair_for_the_backup_shows_only_its_public_half() -> None:
     recipient = done.out.strip()
     assert smoke._AGE_RECIPIENT.fullmatch(recipient)
     assert serverconfig.public_key(recipient) == recipient and not serverconfig.is_secret_key(done.out)
+
+
+def test_the_candidate_brings_a_migration_that_the_version_at_the_user_refuses(
+    bench: Bench, tmp_path: Path
+) -> None:
+    """Warum der Weg zurück die Kopie des Updaters braucht, solange das stimmt: Der Kandidat bringt eine
+    Migration, die ``RUNNING_VERSION`` nicht kennt, und eine Datenbank mit höherer Schema-Version verweigert
+    jeder Server mit derselben Meldung (docs/betrieb.md, Abschnitt 9). Die Tabelle des Prüfstands nennt jede
+    Version, von der eine Stufe ausgeht, und jedes veröffentlichte Image, das er kennt; keine Version kennt
+    mehr Migrationen als der Code."""
+    current = len(stowly_db.list_migrations())
+    released = {smoke.RUNNING_VERSION, smoke.OLD_VERSION, smoke.UPDATER_VERSION, *bench.released.values()}
+    assert released <= set(RELEASED_MIGRATIONS) and all(
+        0 < known <= current for known in RELEASED_MIGRATIONS.values()
+    )
+    assert RELEASED_MIGRATIONS[smoke.RUNNING_VERSION] < current, (
+        f"Der Kandidat bringt keine Migration mehr, die {smoke.RUNNING_VERSION} nicht kennt: Dann prüft die "
+        "Gegenprobe ohne Zurücklegen nichts mehr. Sie und diesen Test nachziehen."
+    )
+    # Die Meldung der Verweigerung, wie der Code sie heute gibt; seit v0.5.1 dieselbe.
+    con = stowly_db.connect(tmp_path / "neuer.sqlite3")
+    try:
+        con.execute(f"PRAGMA user_version = {current + 1}")
+        with pytest.raises(RuntimeError) as refused:
+            stowly_db.migrate(con)
+    finally:
+        con.close()
+    assert f"RuntimeError: {refused.value}" == SCHEMA_REFUSED.format(found=current + 1, known=current)
+
+
+@pytest.mark.parametrize("side_files", [True, False], ids=["kopie-samt-wal-und-shm", "kopie-allein"])
+def test_the_copy_of_the_updater_is_put_back_the_way_the_updater_restores_it(
+    bench: Bench, tmp_path: Path, side_files: bool
+) -> None:
+    """Das Zurücklegen für sich, im Wegwerf-Container des Prüfstands: -wal und -shm des Kandidaten fallen
+    weg; die neueste Kopie von 0.7.0 kommt als stowly.sqlite3 zurück, mit ihren Rechten, und ihre -wal und
+    -shm mit, wenn es sie gibt. Ältere Kopien, Kopien anderer Versionen, ein Ordner mit dem Namen einer Kopie
+    und alles andere in update/ bleiben, wie sie sind."""
+    data = tmp_path / "data"
+    update = data / "update"
+    update.mkdir(parents=True)
+    for suffix in ("", "-wal", "-shm"):
+        (data / f"stowly.sqlite3{suffix}").write_bytes(f"Kandidat{suffix}".encode())
+    newest = "before-0.7.0-20261215T093000Z.sqlite3"
+    others = (
+        "before-0.7.0-20261201T080000Z.sqlite3",
+        f"before-{__version__}-20261216T110000Z.sqlite3",
+        "before-0.7.0.1-20261216T100000Z.sqlite3",
+        "before-0x7x0-20261216T100000Z.sqlite3",
+        "replaced-20261216T120000Z.sqlite3",
+        "log",
+    )
+    for name in (newest, *others):
+        (update / name).write_bytes(name.encode())
+        if name != newest or side_files:
+            for suffix in ("-wal", "-shm"):
+                (update / (name + suffix)).write_bytes(f"{name}{suffix}".encode())
+    os.chmod(update / newest, 0o600)
+    (update / "before-0.7.0-20261231T235959Z.sqlite3").mkdir()
+    there = {path.name: path.is_file() and path.read_bytes() for path in update.iterdir()}
+    name = f"{smoke.RELEASED}:0.7.0"
+    assert bench("pull", name).ok
+    image = bench.image_named(name)
+    assert image is not None
+    run = new_run(bench)
+    stage = run.report.stage(5, "Dein Weg, mit echten Teilen")
+    released = smoke.Released("0.7.0", image, name, image, name)
+    assert smoke.restore_database(run, stage, released, data, "zurück auf 0.7.0: "), run.out.getvalue()
+    expected = {"stowly.sqlite3": newest.encode()}
+    if side_files:
+        expected |= {f"stowly.sqlite3{suffix}": f"{newest}{suffix}".encode() for suffix in ("-wal", "-shm")}
+    assert {path.name: path.read_bytes() for path in data.iterdir() if path.is_file()} == expected
+    assert (data / "stowly.sqlite3").stat().st_mode & 0o777 == (update / newest).stat().st_mode & 0o777
+    assert {path.name: path.is_file() and path.read_bytes() for path in update.iterdir()} == there
+    shown = f"{newest} samt -wal, -shm" if side_files else newest
+    assert (
+        f"\n  ok     zurück auf 0.7.0: Datenbank von vor dem Update zurückgelegt ({shown})\n"
+        in run.out.getvalue()
+    )
+
+
+@pytest.mark.parametrize("euid", [0, 10001], ids=["als-root", "ohne-root"])
+def test_as_root_putting_back_gives_the_files_the_owner_of_the_copy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, euid: int
+) -> None:
+    """Im echten Lauf legt root im Wegwerf-Container zurück. copy2 übernimmt nur die Rechte; erst chown gibt
+    stowly.sqlite3 und die mitgekommenen -wal und -shm dem Besitzer der Kopie (uid 10001). Sonst gehörten sie
+    root, und 0.7.0 scheiterte als stowly beim ersten Schreiben. Ohne root bleibt es bei copy2. ``geteuid``
+    und ``chown`` sind nachgebildet: Unter Windows fehlen beide, und die Tests laufen nie als root."""
+    data = tmp_path / "data"
+    update = data / "update"
+    update.mkdir(parents=True)
+    copy = "before-0.7.0-20261215T093000Z.sqlite3"
+    for suffix in ("", "-wal"):
+        (update / (copy + suffix)).write_bytes(f"Kopie{suffix}".encode())
+    for suffix in ("", "-wal", "-shm"):
+        (data / f"stowly.sqlite3{suffix}").write_bytes(f"Kandidat{suffix}".encode())
+    owned: list[tuple[str, int, int]] = []
+
+    def chown(path: str | Path, uid: int, gid: int) -> None:
+        owned.append((Path(path).name, uid, gid))
+
+    monkeypatch.setattr(os, "geteuid", lambda: euid, raising=False)
+    monkeypatch.setattr(os, "chown", chown, raising=False)
+    assert in_process(smoke.RESTORE_CODE, [str(data), "0.7.0"]) == smoke.Done(0, f"{copy} samt -wal\n")
+    sources = {suffix: (update / (copy + suffix)).stat() for suffix in ("", "-wal")}
+    expected = [(f"stowly.sqlite3{suffix}", got.st_uid, got.st_gid) for suffix, got in sources.items()]
+    assert owned == (expected if euid == 0 else [])
+    assert sorted(path.name for path in data.iterdir() if path.is_file()) == [
+        "stowly.sqlite3",
+        "stowly.sqlite3-wal",
+    ]
+
+
+def test_without_a_copy_putting_back_touches_nothing_and_says_what_lies_in_update(tmp_path: Path) -> None:
+    """Ohne passende Kopie endet das Zurücklegen mit 1, bevor es etwas anfasst, und sagt, was es suchte und
+    was in update/ liegt."""
+    data = tmp_path / "data"
+    data.mkdir()
+    for suffix in ("", "-wal"):
+        (data / f"stowly.sqlite3{suffix}").write_bytes(f"Kandidat{suffix}".encode())
+
+    def put_back() -> tuple[int, str, str]:
+        done = subprocess.run(
+            [sys.executable, "-I", "-c", smoke.RESTORE_CODE, str(data), "0.7.0"],
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=60,
+            check=False,
+        )
+        return done.returncode, done.stdout, done.stderr
+
+    missing = "Keine Kopie update/before-0.7.0-<Zeit>.sqlite3"
+    assert put_back() == (1, "", f"{missing}: Den Ordner update/ gibt es nicht.\n")
+    (data / "update").mkdir()
+    assert put_back() == (1, "", f"{missing}; in update/ liegen: nichts\n")
+    for name in ("log", "before-0.7.0-2026121T093000Z.sqlite3", "before-0.6.1-20261215T093000Z.sqlite3"):
+        (data / "update" / name).write_bytes(b"")
+    assert put_back() == (
+        1,
+        "",
+        f"{missing}; in update/ liegen: before-0.6.1-20261215T093000Z.sqlite3, "
+        "before-0.7.0-2026121T093000Z.sqlite3, log\n",
+    )
+    assert {path.name: path.read_bytes() for path in data.iterdir() if path.is_file()} == {
+        "stowly.sqlite3": b"Kandidat",
+        "stowly.sqlite3-wal": b"Kandidat-wal",
+    }
+
+
+def test_putting_back_needs_nothing_but_the_standard_library_and_never_opens_the_database() -> None:
+    """Das Programm läuft im Image einer veröffentlichten Version, als root: nur Standardbibliothek, und nie
+    SQLite. Als root angelegte -wal und -shm gehörten root, und daran scheiterte die alte Version danach."""
+    imported = set()
+    for node in ast.walk(ast.parse(smoke.RESTORE_CODE)):
+        if isinstance(node, ast.Import):
+            imported |= {alias.name for alias in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imported.add(str(node.module))
+        elif isinstance(node, ast.Name):
+            assert node.id not in ("__import__", "open", "exec", "eval"), node.id
+    assert imported == {"os", "re", "shutil", "sys", "pathlib"} and imported <= sys.stdlib_module_names
 
 
 # --- Schutz: nichts anfassen, was der Lauf nicht selbst angelegt hat ---------------------------------
@@ -3507,7 +3764,7 @@ def test_all_stages_pass_and_leave_nothing_behind(
     assert out.splitlines()[-1] == notice and len(shown) <= smoke.ANNOTATION_MAX
     assert_no_commands_but(out, "notice")
     lines = shown.split("\n")
-    counts = {1: 10, 2: 28, 3: 21, 4: 10, 5: 81, 6: 10, 7: 32}
+    counts = {1: 10, 2: 28, 3: 21, 4: 10, 5: 82, 6: 10, 7: 32}
     assert list(smoke.STAGES) == list(counts) and len(lines) == len(counts) + 1
     for line, (number, stage) in zip(lines, smoke.STAGES.items(), strict=False):
         assert line.startswith(
@@ -3579,7 +3836,7 @@ def test_both_stages_pass_and_leave_nothing_behind(
     assert out.splitlines()[-1] == notice and len(decoded(notice)) <= smoke.ANNOTATION_MAX
     summary = decoded(notice).split("\n")
     assert summary[0].startswith("Stufe 2 (Compose): 28 von 28 Prüfungen bestanden in ")
-    assert summary[1].startswith("Stufe 5 (Dein Weg, mit echten Teilen): 81 von 81 Prüfungen bestanden in ")
+    assert summary[1].startswith("Stufe 5 (Dein Weg, mit echten Teilen): 82 von 82 Prüfungen bestanden in ")
     assert summary[2].endswith("Docker 28.0.4 (Engine API 1.48, Speicher overlay2).")
     assert_no_commands_but(out, "notice")
 
@@ -3756,7 +4013,9 @@ def test_stage_five_goes_on_with_the_command_of_the_app_a_second_update_and_the_
 ) -> None:
     """Stufe 5 nach dem ersten Update: Den Befehl, den die App jetzt zeigt, führt der Lauf in sh und in bash
     aus; jedes Mal ersetzt er den Updater aus 0.5.1 durch einen aus dem Image, das in ``stowly`` läuft. Dann
-    ein zweites Update (Fall b: Nur der Rest klebt), zuletzt der Weg zurück auf 0.7.0 mit demselben Ordner."""
+    ein zweites Update (Fall b: Nur der Rest klebt), zuletzt der Weg zurück auf 0.7.0 mit demselben Ordner.
+    Auf ihm startet 0.7.0 erst, nachdem ein Wegwerf-Container die Kopie des Updaters von vor dem ersten
+    Update zurückgelegt hat; die Datenbank des Kandidaten verweigert es."""
     run = new_run(bench, compose_file)
     code, out = smoke.execute(run, [5]), run.out.getvalue()
     assert code == 0, out
@@ -3772,10 +4031,82 @@ def test_stage_five_goes_on_with_the_command_of_the_app_a_second_update_and_the_
     # Zurück auf 0.7.0: mit dem veröffentlichten Image und dem Ordner des ersten Containers.
     first, last = bench.called("run", "--detach", "--name", SERVER)
     assert (first[-1], last[-1]) == (f"{bench.site.repository}:0.7.0", f"{smoke.RELEASED}:0.7.0")
-    assert [part for part in first if part.endswith(":/data:rw")] == [
-        part for part in last if part.endswith(":/data:rw")
-    ]
+    (volume,) = [part for part in first if part.endswith(":/data:rw")]
+    assert [part for part in last if part.endswith(":/data:rw")] == [volume]
+    # Zwischen dem Löschen des Kandidaten und dem Start von 0.7.0 der Wegwerf-Container: aus demselben Image,
+    # als root, ohne Netz, nur mit diesem Ordner.
+    (put_back,) = bench.called("run", "--rm", "--user", "0:0", "--network", "none")
+    assert put_back == (
+        *("run", "--rm", "--user", "0:0", "--network", "none", "--volume", volume, f"{smoke.RELEASED}:0.7.0"),
+        *("python", "-I", "-c", smoke.RESTORE_CODE, "/data", smoke.RUNNING_VERSION),
+    )
+    at = bench.calls.index(put_back)
+    assert bench.calls[at - 1] == ("rm", "--force", "--volumes", SERVER) and bench.calls[at + 1] == last
+    assert re.search(
+        r"\n  ok     zurück auf 0\.7\.0: Datenbank von vor dem Update zurückgelegt "
+        r"\(before-0\.7\.0-[0-9]{8}T[0-9]{6}Z\.sqlite3\)\n",
+        out,
+    )
+    assert "\n  ok     zurück auf 0.7.0: healthy (nach 6 s)\n" in out
     assert "\n  ok     zurück auf 0.7.0: Anmeldung mit dem Passwort gilt noch\n" in out
+
+
+def test_without_putting_the_copy_back_0_7_0_refuses_the_database_of_the_candidate(
+    bench: Bench, compose_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Die Gegenprobe: Ohne das Zurücklegen startet 0.7.0 auf der Datenbank des Kandidaten. Die kennt eine
+    Migration mehr; 0.7.0 verweigert den Start mit Exit-Code 1, und Docker startet es immer wieder neu. So
+    scheitert Stufe 5 mit dem echten Image von 0.7.0; der Prüfstand blieb grün, solange seine veröffentlichten
+    Versionen jede Migration kannten."""
+    monkeypatch.setattr(smoke, "restore_database", lambda *_args: True)
+    run = new_run(bench, compose_file)
+    code, out = smoke.execute(run, [5]), run.out.getvalue()
+    assert code == 1, out
+    (error,) = [decoded(found) for found in annotations(out, "error")]
+    assert error.startswith(
+        "zurück auf 0.7.0: healthy. Erwartet: healthy nach höchstens 180 s. Gekommen: von Docker 1-mal neu "
+        "gestartet (restarting) nach 0 s\nstowly: restarting, Exit-Code 1, 1-mal neu gestartet, Image "
+        "sha256:777777777777\n"
+    ), error
+    known = RELEASED_MIGRATIONS[smoke.RUNNING_VERSION]
+    assert SCHEMA_REFUSED.format(found=len(stowly_db.list_migrations()), known=known) in error
+    assert bench.called("run", "--rm", "--user", "0:0", "--network", "none") == []
+    (notice,) = annotations(out, "notice")
+    assert "; gescheitert: zurück auf 0.7.0: healthy" in decoded(notice)
+    assert bench.containers == {} and "Alles entfernt, was der Lauf angelegt hat." in out
+
+
+def test_without_a_copy_from_before_the_first_update_the_way_back_ends_before_0_7_0_starts(
+    bench: Bench, compose_file: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fehlt die Kopie von vor dem ersten Update (etwa von Hand gelöscht), scheitert das Zurücklegen mit
+    einer klaren Meldung: was gesucht wurde und was in update/ liegt. Die Kopie vom zweiten Update zählt
+    nicht; sie hat schon das Schema des Kandidaten. Ein Container aus 0.7.0 entsteht dann nicht mehr."""
+    restore = smoke.restore_database
+
+    def without_the_copy(run: Any, s: Any, released: Any, data: Path, label: str) -> bool:
+        for found in (data / "update").glob(f"before-{released.version}-*"):
+            found.unlink()
+        return restore(run, s, released, data, label)
+
+    monkeypatch.setattr(smoke, "restore_database", without_the_copy)
+    run = new_run(bench, compose_file)
+    code, out = smoke.execute(run, [5]), run.out.getvalue()
+    assert code == 1, out
+    (error,) = [decoded(found) for found in annotations(out, "error")]
+    assert re.fullmatch(
+        r"zurück auf 0\.7\.0: Datenbank von vor dem Update zurückgelegt\. Erwartet: die neueste "
+        r"update/before-0\.7\.0-<Zeit>\.sqlite3 des Updaters als stowly\.sqlite3, samt ihrer -wal und -shm "
+        r"\(docker run endet mit 0\)\. Gekommen: Exit-Code 1: Keine Kopie update/before-0\.7\.0-<Zeit>\.sqlite3; "
+        rf"in update/ liegen: before-{re.escape(__version__)}-[0-9]{{8}}T[0-9]{{6}}Z\.sqlite3, log, state, "
+        "updater",
+        error,
+    ), error
+    # Der Weg zurück endet dort: Aus 0.7.0 entstand nur der erste Container, nach dem Löschen keiner mehr.
+    (first,) = bench.called("run", "--detach", "--name", SERVER)
+    assert first[-1] == f"{bench.site.repository}:0.7.0"
+    assert "zurück auf 0.7.0: Container aus dem veröffentlichten 0.7.0 angelegt" not in out
+    assert bench.containers == {} and "Alles entfernt, was der Lauf angelegt hat." in out
 
 
 def test_stage_six_runs_the_command_of_the_app_next_to_compose_and_the_updater_keeps_quiet(
@@ -4316,10 +4647,12 @@ def test_the_diagnosis_of_a_failed_update_keeps_what_matters_within_the_limit(
     assert lines[1].startswith("update/state: state=failed | ")
     assert [line.split(":")[0] for line in lines[2:5]] == [SERVER, PREVIOUS, UPDATER]
     log = lines[lines.index("update/log:") + 1 : lines.index("Log stowly:")]
-    # Am Ende der Grund, davor die letzten Zeilen der neuen Version, die der Updater mitschrieb.
+    # Am Ende der Grund, davor das Zurückspielen der Datenbank und die letzten Zeilen der neuen Version, die der
+    # Updater mitschrieb.
     assert log[-1].endswith(f" Die neue Version startete nicht, zurück auf {smoke.RUNNING_VERSION}.")
-    assert log[-2].endswith("ERROR: : :error: :auch im Log des Updaters ## [group]")
-    assert "Zeile 39 der neuen Version: xxx" in log[-3] and log[-3].endswith("x…")
+    assert " Datenbank von vor dem Update zurückgespielt; die bisherige liegt in update/replaced-" in log[-2]
+    assert log[-3].endswith("ERROR: : :error: :auch im Log des Updaters ## [group]")
+    assert "Zeile 39 der neuen Version: xxx" in log[-4] and log[-4].endswith("x…")
     assert 3 <= len(log) <= 12 and sum(len(line) + 1 for line in log) <= smoke.UPDATE_LOG_MAX
     # Für sich: die letzten Zeilen, die zusammen passen, und immer die letzte.
     assert smoke.last_lines("a\nbb\nccc", 7) == "bb\nccc" and smoke.last_lines("a\nbb\nccc", 1) == "ccc"
@@ -4360,7 +4693,7 @@ def test_green_would_not_tell_the_cases_apart_if_everything_stuck_to_the_clone(
         f"from={__version__}. Gekommen: nach 20 s: state=done, version=99.1.0, from=99.0.0, "
     )
     (notice,) = annotations(out, "notice")
-    assert "59 von 61 Prüfungen bestanden" in notice and "; Update endet mit done (nach 20 s); " in notice
+    assert "60 von 62 Prüfungen bestanden" in notice and "; Update endet mit done (nach 20 s); " in notice
     assert "; Rest STOWLY_IMAGE_TAG=0.4.0 klebt; " in notice
     assert bench.containers == {}
 
@@ -4471,7 +4804,7 @@ def test_what_ghcr_does_not_hand_out_comes_from_docker_hub_and_a_warning_says_so
         ("pull", f"{smoke.HUB}:0.5.1"),
     ]
     (notice,) = annotations(out, "notice")
-    assert "81 von 81 Prüfungen bestanden" in notice
+    assert "82 von 82 Prüfungen bestanden" in notice
     assert (
         "\n  ok     veröffentlichte Images 0.7.0 und 0.5.1 geladen (xbitwinsdkx/stowly:0.7.0 und "
         "xbitwinsdkx/stowly:0.5.1)\n" in out
