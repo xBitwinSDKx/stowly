@@ -2,17 +2,19 @@
 
 Nach einem Update läuft auf manchem Gerät noch eine Weile die zwischengespeicherte App der vorigen Version. Der
 Test vergleicht deshalb das Vertragsdokument, wie es ``python -m stowly.contract.export`` schreibt, mit dem von
-0.7.1. Das glich dem von 0.6.1 bis auf den Wert ``env``, den drei Aufzählungen verloren (docs/plan-0.7.md,
-Teil 2, „Vertrag“); was eine App von 0.7.1 nicht stört, stört deshalb auch eine von 0.6.1 nicht.
+0.8.0. Das bestand denselben Vergleich mit 0.7.1; dazu kam außer Freiwilligem nur der Wert ``stacked`` von
+``LabelQrSide``, mit dem eine App von 0.7.1 zurechtkommt (Commit 16b1bfd). Was eine App von 0.8.0 nicht stört,
+stört deshalb auch eine von 0.7.1 nicht. Mit jeder Version rückt die Vorlage nach, sonst ist nichts geschützt,
+was erst die vorige brachte.
 
-Seit 0.8.0 darf dazukommen, was eine ältere App nicht liest und nicht schicken muss:
+Es darf dazukommen, was eine ältere App nicht liest und nicht schicken muss:
 
 * neue Pfade und Methoden und neue Modelle;
 * neue Felder eines Modells, die keine Pflicht sind (``required`` bleibt, wie es war);
 * neue Werte einer Aufzählung, aber nur die aus ``ADDED``, je mit Begründung.
 
 Alles andere scheitert: was fehlt, umbenannt ist oder einen anderen Typ, andere Grenzen oder ein anderes Muster
-hat, und jede Änderung an einer Operation, die 0.7.1 kennt (Parameter, Rumpf, Antworten). Beschreibungen, Titel
+hat, und jede Änderung an einer Operation, die 0.8.0 kennt (Parameter, Rumpf, Antworten). Beschreibungen, Titel
 und Namen der Operationen zählen nicht: Keine App liest sie.
 """
 
@@ -24,17 +26,17 @@ import pytest
 
 from stowly.contract import export
 
-# Das Vertragsdokument von 0.7.1 (git show v0.7.1:docs/openapi.json), gekürzt mit ``skeleton`` und geschrieben
+# Das Vertragsdokument von 0.8.0 (git show v0.8.0:docs/openapi.json), gekürzt mit ``skeleton`` und geschrieben
 # mit json.dumps(…, indent=1, ensure_ascii=False, sort_keys=True) und einem Zeilenende.
-FIXTURE = Path(__file__).parent / "fixtures" / "openapi_0.7.1.json"
-OLD_VERSION = "0.7.1"
+FIXTURE = Path(__file__).parent / "fixtures" / "openapi_0.8.0.json"
+OLD_VERSION = "0.8.0"
 # Was nur Menschen lesen.
 ANNOTATIONS = frozenset({"description", "summary", "title", "tags", "operationId"})
 # Darunter stehen Namen (von Pfaden, Modellen, Feldern, Antworten), keine Schlüsselwörter von JSON Schema: Ein
 # Feld darf „title“ heißen (CookIdea).
 NAMES = frozenset({"paths", "schemas", "properties", "responses", "content", "mapping"})
 # Unter diesen Namen darf Neues dazukommen: Modelle und Felder. Ob ein neues Feld Pflicht ist, prüft der
-# Vergleich von ``required``. Neue Operationen lässt ``test_every_route_of_0_7_1_is_still_there_unchanged`` zu.
+# Vergleich von ``required``. Neue Operationen lässt ``test_every_route_is_still_there_unchanged`` zu.
 OPEN = frozenset({"schemas", "properties"})
 # Diese Modelle reicht die App vom Druckdienst ungeprüft an printer.report weiter, und ein älterer Server lehnt
 # dort unbekannte Felder ab: Auch neue Felder ohne Pflicht stören. Darum stehen certificate und network oben in
@@ -43,18 +45,9 @@ FORWARDED = {
     "HostHealth": "host in web/src/core/print/engine.ts (reportPrinter)",
     "DriverStatus": "status in web/src/core/print/engine.ts (reportPrinter, connection.service.status)",
 }
-# Neue Werte einer Aufzählung, die eine ältere App vorfinden kann: je Stelle (wie ``differences`` sie nennt) der
-# Wert und warum eine App von 0.7.1 damit zurechtkommt.
-ADDED: dict[str, dict[str, str]] = {
-    "Modelle.LabelQrSide.enum": {
-        "stacked": (
-            "QR-Code in der Spalte der Felder (seit 0.8.0). Die App von 0.7.1 zeigt dann keine Seite als gewählt "
-            "(SegmentedControl ohne passende Möglichkeit), die Vorschau rendert der Server richtig, und beim "
-            "Speichern behält sie den Wert, bis man links oder rechts wählt (features/labels/index.tsx von "
-            "0.7.1, Zeile 439)."
-        ),
-    },
-}
+# Neue Werte einer Aufzählung, die eine ältere App vorfinden kann: je Stelle (wie ``differences`` sie nennt, etwa
+# ``Modelle.LabelQrSide.enum``) der Wert und warum eine App von 0.8.0 damit zurechtkommt. Zurzeit keiner.
+ADDED: dict[str, dict[str, str]] = {}
 METHODS = ("get", "put", "post", "patch", "delete")
 
 
@@ -160,8 +153,8 @@ def new() -> dict[str, Any]:
     return skeleton(export.contract_document())
 
 
-def test_every_route_of_0_7_1_is_still_there_unchanged(old: dict[str, Any], new: dict[str, Any]) -> None:
-    """Dieselben Pfade und Methoden wie in 0.7.1, je mit denselben Parametern, Rümpfen und Antworten. Neue
+def test_every_route_is_still_there_unchanged(old: dict[str, Any], new: dict[str, Any]) -> None:
+    """Dieselben Pfade und Methoden wie in 0.8.0, je mit denselben Parametern, Rümpfen und Antworten. Neue
     dürfen dazukommen: Eine ältere App ruft sie nicht auf."""
     before, after = operations(old), operations(new)
     found = [f"{name} fehlt" for name in sorted(before.keys() - after.keys())]
@@ -170,8 +163,8 @@ def test_every_route_of_0_7_1_is_still_there_unchanged(old: dict[str, Any], new:
     assert not found, f"{len(found)} Abweichungen vom Vertrag von {OLD_VERSION}:\n" + "\n".join(found)
 
 
-def test_every_model_of_0_7_1_keeps_its_fields(old: dict[str, Any], new: dict[str, Any]) -> None:
-    """Dieselben Modelle wie in 0.7.1, je mit denselben Feldern, Typen und derselben Pflicht. Neu dürfen Modelle
+def test_every_model_keeps_its_fields(old: dict[str, Any], new: dict[str, Any]) -> None:
+    """Dieselben Modelle wie in 0.8.0, je mit denselben Feldern, Typen und derselben Pflicht. Neu dürfen Modelle
     und Felder ohne Pflicht sein, in Aufzählungen nur die Werte aus ``ADDED``."""
     found = _names(old["components"]["schemas"], new["components"]["schemas"], "Modelle", "schemas")
     assert not found, f"{len(found)} Abweichungen vom Vertrag von {OLD_VERSION}:\n" + "\n".join(found)
@@ -184,7 +177,7 @@ def test_every_forwarded_model_is_in_the_contract(new: dict[str, Any]) -> None:
 
 
 def test_every_allowed_new_value_is_new_and_used(old: dict[str, Any], new: dict[str, Any]) -> None:
-    """``ADDED`` nennt nur Werte, die 0.7.1 nicht kennt und dieser Vertrag hat, je mit einer Begründung. Sonst
+    """``ADDED`` nennt nur Werte, die 0.8.0 nicht kennt und dieser Vertrag hat, je mit einer Begründung. Sonst
     ist die Liste veraltet und ließe still etwas durch."""
     for where, values in ADDED.items():
         before = at(old["components"]["schemas"], where)
@@ -195,7 +188,7 @@ def test_every_allowed_new_value_is_new_and_used(old: dict[str, Any], new: dict[
             assert reason.strip(), f"{where}: {value} ohne Begründung"
 
 
-def test_the_comparison_finds_what_would_trouble_an_old_app() -> None:
+def test_the_comparison_finds_what_would_trouble_an_old_app(monkeypatch: pytest.MonkeyPatch) -> None:
     """Der Vergleich an kleinen Beispielen: Er übersieht nichts, was eine ältere App stört, und hält sich an
     nichts auf, was sie nicht liest oder nicht schicken muss."""
     model = {
@@ -246,6 +239,7 @@ def test_the_comparison_finds_what_would_trouble_an_old_app() -> None:
     assert differences(sources, {"enum": ["app", "default", "file"], "type": "string"}, "X") == [
         'X.enum: neu sind ["file"]'
     ]
+    monkeypatch.setitem(ADDED, "Modelle.LabelQrSide.enum", {"stacked": "Ein Beispiel mit Begründung."})
     sides = {"enum": ["left", "right"], "type": "string"}
     stacked = {"enum": ["left", "right", "stacked"], "type": "string"}
     assert differences(sides, stacked, "Modelle.LabelQrSide") == []
