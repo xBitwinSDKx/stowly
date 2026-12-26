@@ -4,20 +4,21 @@ Jede Version, die auf GitHub erscheint, steht hier. Der Abschnitt einer Version 
 
 ## 0.9.0
 
-Von Hand: nichts. Der Pi braucht für 0.9.0 keinen neuen Druckdienst. Wer eine Version überspringt, braucht zusätzlich deren Schritte „Von Hand“ (Releases auf GitHub).
+Von Hand: Den Pi einmal neu koppeln, wenn sich sein eigenes WLAN in der App einrichten lassen soll (Drucker → „Raspberry Pi koppeln“, dann „Vorhandenen Drucker übernehmen“). Nur so bekommt er den neuen Druckdienst, den auch die Datei `stowly-heim-wlan` (unten) braucht; alles andere geht auch mit dem alten. Ist der Pi gerade in seinem eigenen WLAN, vorher in der App ins Heim-WLAN umschalten. Wer eine Version überspringt, braucht zusätzlich deren Schritte „Von Hand“ (Releases auf GitHub).
 
-Der Drucker auf allen Geräten im Blick, der Bestand am Handy in einer Zeile je Produkt, ein Hinweis auf neue Versionen.
+Rückrufe im Bestand erkennen, das WLAN des Pi in der App einrichten, der Drucker auf allen Geräten im Blick und der Bestand am Handy in einer Zeile je Produkt.
 
+- **Rückrufe:** Einmal am Tag lädt der Server die Liste von lebensmittelwarnung.de und vergleicht sie bei sich mit dem Bestand; davon geht nichts nach außen. „Rückruf“: Barcode und MHD stehen in der Meldung. „Rückruf prüfen“: Name und MHD passen. Unter „Warnungen“ steht, was die Meldung zu Grund, Hersteller und Charge sagt, dazu Datum und Link; „Nicht betroffen“ blendet sie auf allen Geräten aus. Neue Treffer kommen auch als Push. Ab Werk an, abschaltbar unter Einstellungen → Funktionen.
+- **Eigenes WLAN des Pi:** Name und Passwort vergibt man jetzt in der App, ohne Terminal: auf der Karte des Druckers „Verbindung prüfen“, dann „WLAN des Pi …“. Ändern und Entfernen gehen dort auch, andere Handys verbinden sich per QR-Code. Das Passwort geht nur über HTTPS und direkt an den Pi. Ist es vergessen, bringt eine leere Datei `stowly-heim-wlan` auf der Boot-Partition der SD-Karte den Pi zurück ins Heim-WLAN.
 - **Drucker neben der Wolke:** Ein Symbol zeigt, wie dieses Gerät den Drucker erreicht: Haken bereit, Kreuz nicht bereit, durchgestrichen nicht erreichbar. Eine Zahl daneben sind eigene Etiketten, die auf ihn warten.
-- **Wer den Drucker zuletzt sah:** Die App sieht jetzt von selbst nach dem Drucker und meldet, was sie sieht. Die Karte zeigt auf allen Geräten „Zuletzt gesehen … durch „<Gerät>““ mit den Angaben von da, auch am PC, der das WLAN des Pi nie erreicht. Dort erscheint es, sobald das meldende Gerät den Server wieder erreicht.
-- **Veraltete Warnung behoben:** „Druckdienst 0.7.1 kann noch keine gedrehten Etiketten“ kam nach jedem Neuladen wieder, obwohl der Pi neuer war. Jetzt genügt es, dass ein Gerät den Pi einmal gesehen hat; bis dahin steht „(zuletzt bekannt)“ dabei.
-- **Koppeln mit eigenem Zertifikat:** Den Dialog zu schließen, während der Pi sich einrichtet, bricht das Koppeln nicht mehr ab.
-- **Bestand am Handy:** Hochkant steht jedes Produkt in einer Zeile. „Details“, „Bearbeiten“ und „Löschen“ sind im Menü „⋯“; Löschen braucht dort zwei Tipps. Sortieren geht jetzt auch hochkant, und die Kacheln brechen nicht mehr unnötig um.
-- **Sortierung:** Jedes Gerät merkt sich seine.
+- **Wer den Drucker zuletzt sah:** Die App sieht jetzt von selbst nach dem Drucker und meldet, was sie sieht. Seine Karte zeigt auf allen Geräten „Zuletzt gesehen … durch „<Gerät>““, auch am PC, der das WLAN des Pi nie erreicht.
+- **Veraltete Warnung behoben:** „Druckdienst 0.7.1 kann noch keine gedrehten Etiketten“ kam nach jedem Neuladen wieder, obwohl der Pi neuer war. Jetzt genügt es, dass ein Gerät ihn einmal gesehen hat.
+- **Koppeln:** Den Dialog zu schließen, während der Pi sich einrichtet, bricht das Koppeln nicht mehr ab, und der erste Drucker wird auch dann Standarddrucker.
+- **Bestand am Handy:** Hochkant steht jedes Produkt in einer Zeile. Antippen zeigt die Details, dort auch das Produktbild; alles andere steht im Menü „⋯“, auch „Löschen“. Sortieren geht jetzt auch hochkant, und die Kacheln brechen nicht mehr unnötig um.
+- **Gemerkt je Gerät:** die Sortierung des Bestands und der Zoom des Scanners.
 - **MHD beim Bearbeiten:** dasselbe Feld wie beim Einlagern, mit Komma auf der Tastatur und „Verstanden: …“ (`231227` wird 23.12.2027). Ein leeres Feld lässt das Datum jetzt stehen; entfernt wird es mit „MHD entfernen“.
 - **Kamera am iPhone:** Der Rahmen springt beim Öffnen nicht mehr. Das Bild erscheint erst, wenn iOS es gedreht hat, etwa eine Sekunde nach dem Öffnen; gescannt wird schon vorher. Welche Kamera läuft, zeigen die „Kamera-Infos“ unter Einstellungen → Über, jetzt auch in der Web-App.
-- **Zoom:** Der Scanner beginnt mit dem zuletzt gewählten.
-- **Neue Version:** Gibt es eine, steht es auf jeder Seite, am PC über „Abmelden“, am Handy als Punkt am Menü. Das Band für neue Dateien der App heißt jetzt „Neue Fassung der App“ mit „Neu laden“.
+- **Neue Version:** Gibt es eine, steht es auf jeder Seite, am PC über „Abmelden“, am Handy als Punkt am Menü. Die Push-Nachricht dazu öffnet gleich den Abschnitt „Aktualisierung“ (unter iOS womöglich nur Stowly). Das Band für neue Dateien der App heißt jetzt „Neue Fassung der App“ mit „Neu laden“.
 
 ## 0.8.0
 

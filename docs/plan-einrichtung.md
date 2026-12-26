@@ -184,7 +184,7 @@ Das Vorgabe-Repository kommt aus dem Image (`STOWLY_UPDATE_REPO_DEFAULT`).
   - Nur `config` ändert sich.
   - Die Feld-Uhr `printer/<id>/direct` geht auf jetzt; so überschreibt eine ältere Offline-Änderung die Kopplung nicht.
   - Neuer `rev`, `updated_at` wird nachgezogen.
-- Den Standarddrucker setzt die App über die normale Einstellung.
+- Den Standarddrucker setzt die App über die normale Einstellung. Seit 0.9.0 trägt der Server den Drucker selbst ein, wenn es noch keinen gibt, außer in der App war ein vorhandener gewählt.
 
 **Auf dem Pi** (`install.sh --pair`, dazu `python -m stowly_print pair` und `selftest` mit `print/stowly_print/pairing.py`, nur Standardbibliothek und openssl)
 - **Pakete:** nur, was fehlt (apt mit Lock-Timeout, denn beim ersten Start ist apt oft belegt). Das Programm kommt wie bisher aus dem Paket.

@@ -73,7 +73,7 @@ Der Entwurf mischt Englisch und Deutsch. **Die Oberfläche wird durchgehend deut
 
 ## Änderungen in 0.9.0
 
-- **Bestandsliste am Handy hochkant:** eine Zeile je Produkt statt einer Karte: Menge, Name, kritischstes MHD, Zonen-Symbol und das Menü „⋯". Ein Tipp auf die Zeile klappt die Details auf, dort auch das Produktbild. „Produkt bearbeiten", „Löschen" und die Einkaufsliste stehen im Menü. Darüber „Sortieren nach". Die Marke „fehlt n" steht klein unter dem Namen.
+- **Bestandsliste am Handy hochkant:** eine Zeile je Produkt statt einer Karte: Menge, Name, kritischstes MHD, Zonen-Symbol und das Menü „⋯". Ein Tipp auf die Zeile klappt die Details auf, dort auch das Produktbild. „Produkt bearbeiten", „Löschen" und die Einkaufsliste stehen im Menü. Darüber ein Auswahlfeld für die Reihenfolge. Die Marke „fehlt n" steht klein unter dem Namen.
 - **Kennzahl-Karten am Handy:** Das Symbol sitzt unten rechts, ab 768 px wie bisher oben rechts. So bleibt die Beschriftung in einer Zeile.
 - **Kopfzeile:** ein Drucker-Symbol neben der Wolke, in denselben Formen und Farben: Haken, Kreuz, durchgestrichen.
 - **Neue Version:** eine Textzeile über „Abmelden" in der Seitenleiste, am Handy ein Punkt am Menü und ein Eintrag darin.

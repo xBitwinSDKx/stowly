@@ -7,6 +7,7 @@ short_description: "Lagerverwaltung für Lebensmittel: Etiketten mit QR-Code, Sc
 Selbst gehostete Lagerverwaltung für Lebensmittel. Jede Packung bekommt beim Einlagern ein Etikett mit QR-Code, wird per Handy ein- und ausgebucht und steht mit ihrem Mindesthaltbarkeitsdatum in der Bestandsliste. Die App läuft im Browser, funktioniert im Keller auch ohne Netz und gleicht ab, sobald der Server wieder erreichbar ist. Die Oberfläche ist deutsch.
 
 - **Bestand:** nach Produkt und Zone, mit Warnungen vor dem Ablauf und einer Einkaufsliste mit Mindestbestand
+- **Rückrufe:** täglicher Abgleich des Bestands mit den Meldungen von lebensmittelwarnung.de, gerechnet auf dem eigenen Server
 - **Etiketten:** Druck auf Brother QL über einen Raspberry Pi als Druckstation
 - **Was koche ich?** Rezeptsuche bei Cookidoo und Chefkoch mit Zutaten aus dem Vorrat, auf Wunsch mit Vorschlägen von Claude (eigener API-Schlüssel von Anthropic)
 - **Dazu:** Benachrichtigungen, verschlüsselte Sicherung, Home Assistant mit Bring!, HTTPS ohne Reverse Proxy
@@ -54,7 +55,7 @@ Fast alles stellt man in der App ein: Passwort, Sicherung, Benachrichtigungen, U
 | Variable | Bedeutung | Vorgabe |
 |---|---|---|
 | `STOWLY_TIMEZONE` | Zeitzone für „heute“ und alle Uhrzeiten, als IANA-Name | `Europe/Berlin` |
-| `STOWLY_OFF_ENABLED` | Namen und Bilder gescannter Produkte bei Open Food Facts nachschlagen. Dabei gehen die Barcodes unbekannter Produkte dorthin; `0` schaltet es ab. | `1` |
+| `STOWLY_OFF_ENABLED` | Namen und Bilder gescannter Produkte bei Open Food Facts nachschlagen. Dabei gehen die Barcodes unbekannter Produkte dorthin. `0` schaltet es ab, ebenso den täglichen Abruf der Rückrufe bei lebensmittelwarnung.de; der geht auch einzeln in der App aus und verrät nichts vom Bestand. | `1` |
 | `STOWLY_LOG_LEVEL` | wie ausführlich das Protokoll ist; `debug` zeigt bei der Fehlersuche mehr | `info` |
 | `STOWLY_CSP` | ersetzt die Regel, was der Browser laden darf (Content-Security-Policy); `off` schaltet sie ab | die eingebaute Regel |
 | `STOWLY_HA_CA` | Pfad im Container zur eigenen Zertifizierungsstelle, falls Home Assistant über HTTPS mit eigenem Zertifikat läuft, etwa `/data/ha-ca.pem` | die Zertifizierungsstellen des Systems |

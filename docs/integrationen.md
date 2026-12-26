@@ -11,7 +11,7 @@ Eine Schleife im Server, nach dem Muster von `server/stowly/off.py`: eine asynci
 ### 1.1 Takt
 
 - Die Schleife prüft **jede Minute** (zur vollen Minute der Serveruhr), dazu sofort nach dem Start und nach `wake()`.
-- Aufgaben: `backup` (Abschnitt 3; sie steht immer im Zeitplan und ruht ohne Schlüssel) und `push_daily` (Abschnitt 4.8), in dieser Reihenfolge. Je Aufgabe läuft höchstens ein Lauf zugleich.
+- Aufgaben: `backup` (Abschnitt 3; sie steht immer im Zeitplan und ruht ohne Schlüssel), `push_daily` (Abschnitt 4.8) und seit 0.9.0 `recalls` (Abschnitt 15, mit eigener Regel, wann sie fällig ist), in dieser Reihenfolge. Je Aufgabe läuft höchstens ein Lauf zugleich.
 - Was blockiert (Kopie der Datenbank, Packen, Verschlüsseln, Schreiben), läuft in einem eigenen Thread (`asyncio.to_thread` oder `run_in_threadpool`), damit der Sync nicht wartet. Datenbankzugriffe öffnen eine eigene Verbindung (`db.connect`).
 - Der Abgleich mit Home Assistant ist keine Aufgabe dieses Takts; er hat seine eigene Schleife (5.4).
 - Ein Fehler in einer Aufgabe beendet die Schleife nie; er steht im Log und in `job_runs`.
@@ -22,11 +22,11 @@ Je Aufgabe merkt sich die Tabelle `job_runs` den letzten Lauf:
 
 | Spalte | Inhalt |
 |---|---|
-| `job` | `backup` oder `push_daily` |
+| `job` | `backup`, `push_daily` oder `recalls` |
 | `last_date` | lokaler Tag (`STOWLY_TIMEZONE`) des letzten abgeschlossenen Laufs, `YYYY-MM-DD` |
 | `last_at` | Zeitpunkt (UTC, Vertragsformat) dieses Laufs |
 | `last_error`, `last_error_at` | Fehler des letzten Versuchs; `null` nach einem Erfolg |
-| `state` | JSON je Aufgabe (3.6, 4.8) |
+| `state` | JSON je Aufgabe (3.6, 4.8, 15.6) |
 
 Eine Aufgabe ist **fällig**, wenn
 
@@ -242,15 +242,15 @@ Die Nutzlast ist JSON im Format „Declarative Web Push" (WebKit, Push API der W
 ```
 
 - **Titel:** Er sagt, worum es geht („MHD-Hinweis", „Testnachricht"), nie „Stowly". iOS setzt unter den Titel einer Web-App selbst eine Zeile „from" mit dem Namen der App, nicht abschaltbar und nicht übersetzt; Android nennt die App ohnehin. Ein Titel „Stowly" stünde dort doppelt (am iPhone gesehen: „Stowly from Stowly").
-- `navigate` ist absolut: der `origin` des Abos plus der Pfad aus `PUSH_PATHS` (`server/stowly/contract/api.py`, in der App `PUSH_PATHS` aus `api.gen.ts`): `/warnungen` für die Tagesnachricht, `/einstellungen` für die Testnachricht, `/einstellungen#aktualisierung` für eine neue Version (10.2; bis 0.8.0 `/einstellungen`).
+- `navigate` ist absolut: der `origin` des Abos plus der Pfad aus `PUSH_PATHS` (`server/stowly/contract/api.py`, in der App `PUSH_PATHS` aus `api.gen.ts`): `/warnungen` für die Tagesnachricht, `/einstellungen` für die Testnachricht, `/einstellungen#aktualisierung` für eine neue Version (10.2; bis 0.8.0 `/einstellungen`), `/warnungen#rueckrufe` für einen Rückruf (15.6).
 - Kein `mutable` und kein `app_badge`.
 - **Warum Declarative Web Push:** Safari ab iOS 18.4 zeigt solche Nachrichten selbst an, auch wenn der Service Worker einmal fehlt oder scheitert. Andere Browser geben dieselben Bytes als `push` an den Service Worker, der sie anzeigt.
 
 **Der Service Worker** (`web/src/sw.ts`, `web/src/core/push/worker.ts`):
 
 - `push`: JSON lesen; nur bei `web_push === 8030` und einem `notification.title` zeigt er `registration.showNotification(title, { body, lang, dir, tag, silent, data: { navigate } })`, sonst nichts.
-- `notificationclick`: Nachricht schließen. Das Ziel steht in `notification.navigate` (wo der Browser die Mitteilung selbst angezeigt hat), sonst in `data.navigate`, sonst gilt es nach der Kennung (`stowly-daily` → `/warnungen`, `stowly-test` → `/einstellungen`, `stowly-update` → `/einstellungen#aktualisierung`).
-  - Einem offenen Fenster der App schickt der Service Worker die Nachricht `{ type: "stowly:navigate", url }` (`NAVIGATE_MESSAGE` in `web/src/contract/routes.ts`) und holt es nach vorn; die App wechselt die Ansicht ohne Neuladen (`web/src/app/notificationNavigation.ts`).
+- `notificationclick`: Nachricht schließen. Das Ziel steht in `notification.navigate` (wo der Browser die Mitteilung selbst angezeigt hat), sonst in `data.navigate`, sonst gilt es nach der Kennung (`stowly-daily` → `/warnungen`, `stowly-test` → `/einstellungen`, `stowly-update` → `/einstellungen#aktualisierung`, `stowly-recall` → `/warnungen#rueckrufe`).
+  - Einem offenen Fenster der App schickt der Service Worker die Nachricht `{ type: "stowly:navigate", url }` (`NAVIGATE_MESSAGE` in `web/src/contract/routes.ts`) und holt es nach vorn; die App wechselt die Ansicht ohne Neuladen (`web/src/app/notificationNavigation.ts`), nur aus der Einrichtung heraus nicht.
   - `WindowClient.navigate` nimmt er bewusst nicht: Safari kennt es nicht, und es lädt neu.
   - Ohne Fenster, oder wenn das Fenster keine Nachricht annimmt, öffnet `clients.openWindow` das Ziel.
   - Ziele außerhalb des eigenen Ursprungs und ungültige öffnet er nicht: Der Tipp führt dann zum Anfang der App.
@@ -497,6 +497,7 @@ Nach einem Fehler kommt der nächste Versuch mit dem normalen Takt. Ins Log schr
   "expired_list": ["Quark (12.11.)"],
   "shopping_list": ["Milch (fehlt 2)", "Butter (2×)", "Grillkohle", "Kaffee"],
   "message": "Heute laufen 2 Packungen ab: Joghurt. 1 Packung ist abgelaufen. Auf der Einkaufsliste stehen 4 Einträge.",
+  "recalled": 0,
   "updated_at": "2026-11-14T06:30:00.000Z"
 }
 ```
@@ -514,6 +515,7 @@ Alles gilt für „heute" in `STOWLY_TIMEZONE` und für Packungen im Bestand, ge
   3. `shopping` ≥ 1: `Auf der Einkaufsliste steht 1 Eintrag.` bzw. `Auf der Einkaufsliste stehen <n> Einträge.`
 
   `<Namen>` sind die Anzeigenamen der verschiedenen Produkte der heute ablaufenden Packungen, sortiert wie die Listen, höchstens drei: „A", „A und B", „A, B und C", bei mehr „A, B, C und weitere". `<Name>` und `<TT.MM.>` in „Bald …" gehören zur nach FIFO ersten Packung in Stufe `soon`; das ist nicht immer `next`, denn `next` kann wegen einer kürzeren Vorlaufzeit eine Packung in Stufe `ok` sein. Wäre der Satz länger als 255 Zeichen, wird er am letzten Wort davor mit „…" gekürzt.
+- `recalled` (seit 0.9.0): Packungen im Bestand, zu denen eine Meldung von lebensmittelwarnung.de passt und die niemand ausgeblendet hat, jede einmal (Abschnitt 15). 0 auch dann, wenn der Server nicht prüft. `message` nennt sie nicht.
 - `updated_at`: Serverzeit der Antwort.
 - **Einkaufsliste aus** (seit 0.8.0, `shopping_enabled` ist `false`): `shopping` ist 0, `shopping_list` leer, und `message` hat keinen dritten Teil. Die Einträge bleiben in der Datenbank; der Sensor meldet sie nur nicht.
 
@@ -544,6 +546,7 @@ rest:
         json_attributes:
           - today
           - expired
+          - recalled
           - total
           - next
           - shopping
@@ -644,7 +647,7 @@ Der Server liest genau fünf Variablen (`config.ENVIRONMENT`), beim Start gelese
 | Variable | Format | Wenn nicht gesetzt | Prüfung beim Start |
 |---|---|---|---|
 | `STOWLY_TIMEZONE` | IANA-Name, etwa `Europe/Berlin` | `Europe/Berlin` | `zoneinfo` kennt sie (aus `tzdata`), genau so geschrieben wie dort (unter Windows fände `zoneinfo` sonst auch „europe/berlin", unter Linux nicht) |
-| `STOWLY_OFF_ENABLED` | `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off`, `ja`/`nein` | an: Namen und Bilder unbekannter Barcodes kommen von Open Food Facts ([`sync-protokoll.md`](sync-protokoll.md), 10) | Wahrheitswert; leer heißt aus |
+| `STOWLY_OFF_ENABLED` | `1`/`0`, `true`/`false`, `yes`/`no`, `on`/`off`, `ja`/`nein` | an: Namen und Bilder unbekannter Barcodes kommen von Open Food Facts ([`sync-protokoll.md`](sync-protokoll.md), 10), und Stowly prüft Rückrufe (15). Aus schaltet beides ab | Wahrheitswert; leer heißt aus |
 | `STOWLY_LOG_LEVEL` | `critical`, `error`, `warning`, `info`, `debug` oder `trace` | `info` | eine der Stufen |
 | `STOWLY_CSP` | Text oder `off` | die Vorgabe des Servers (`config.DEFAULT_CSP`) | nur druckbares ASCII; `off` schickt keine Content-Security-Policy |
 | `STOWLY_HA_CA` | Pfad zu einer PEM-Datei im Container, etwa `/data/ha-ca.pem` | das Vertrauen des Systems | Datei lesbar und als PEM ladbar; sie gilt für die Verbindung aus der App (5.1) |
@@ -666,7 +669,7 @@ Die Abbruch-Liste ist Übergangscode für alle, die von einer Version mit diesen
 | `--dev` | Entwicklungsmodus: API-Dokumentation unter `/api/docs`; ohne Passwort legt der Start `stowly` als Hash an |
 | `--host`, `--port`, `--https-port` | Adresse und Ports; Vorgabe im Image `0.0.0.0`, 8010 und 8443, im Quell-Checkout `127.0.0.1`, 8010 und kein HTTPS |
 | `--data-dir`, `--web-dir` | Datenordner und gebaute Web-App; Vorgabe im Image `/data` und `/app/web`, im Quell-Checkout `data/` und `web/dist` |
-| `--off-url`, `--anthropic-url` | nur mit `--dev` und nur `http://127.0.0.1:<port>`: ein nachgebildeter Dienst der Tests statt Open Food Facts bzw. der API von Anthropic (13.4); sonst ein Konfigurationsfehler |
+| `--off-url`, `--anthropic-url`, `--recall-url` | nur mit `--dev` und nur `http://127.0.0.1:<port>`: ein nachgebildeter Dienst der Tests statt Open Food Facts, der API von Anthropic (13.4) bzw. des Portals für Rückrufe (15); sonst ein Konfigurationsfehler |
 | `--set-password` | setzt das Haushalts-Passwort neu und endet (12) |
 | `--new-dataset` | gibt dem Datenbestand eine neue Kennung und endet ([`sync-protokoll.md`](sync-protokoll.md), 6.4) |
 | `--check` | prüft nur, ob die Installation vollständig ist, und endet mit 0, sonst mit 3; der Bau des Images ruft es auf |
@@ -955,7 +958,7 @@ Was nicht zu den fünf Variablen gehört (7), stellt man in der App ein (`GET` u
 - **Ohne Neustart:** Versand von Push, Tagesnachricht, Abfrage bei GitHub, Sicherung und Abgleich mit HA laufen immer und lesen den wirksamen Wert erst beim Einsatz; der Sensor bei jeder Anfrage, die KI-Vorschläge bei jedem Auftrag. Wird der Schalter für Updates eingeschaltet, kommt die erste Abfrage nach `UPDATE_CHECK_FIRST_S` (60) Sekunden. Eine Änderung der Sicherung weckt den Zeitplan, eine von HA den Abgleich.
 - **Passwort vergessen:** `python -m stowly --set-password` im Terminal des Containers, als Benutzer `stowly` (uid 10001), dem die Datenbank gehört: in DSM unter Container → Details → Terminal, mit Docker Compose `docker compose exec stowly python -m stowly --set-password`. Der Befehl fragt das neue Passwort zweimal ohne Anzeige und speichert nur den Hash. Ein laufender Server braucht keinen Neustart; angemeldete Geräte bleiben angemeldet, ihre Tokens gelten weiter. Läuft der Aufruf unter einem anderen Benutzer (etwa als root), ändert er nichts, endet mit Exit-Code 2 und nennt den Aufruf `docker exec -it -u stowly <Container> python -m stowly --set-password`. Läuft er schon als `stowly`, gehört die Datenbank aber einem anderen Benutzer (etwa nach einem Umzug per File Station), endet er ebenso mit Exit-Code 2, rät aber, den Datenordner auf dem Rechner `stowly` zu geben (`sudo chown -R 10001:10001 <Ordner>`, wie die Hilfeseite). Denselben Rat hängt er an, wenn das Speichern scheitert, weil `stowly` im Datenordner nicht schreiben darf (Exit-Code 1). Das Passwort steht in keiner Ausgabe ([`betrieb.md`](betrieb.md), 19).
 - **Entwicklung:** Mit `--dev` legt der erste Start ohne Passwort `stowly` als Hash an.
-- **Gespeichert** in `server_config`, je Schlüssel ein JSON-Wert mit Zeitpunkt und Gerät. Dort steht nie ein Geheimnis; die Tabelle ist in jeder Sicherung. Schlüssel aus der App: `push_contact`, `update_enabled`, `backup_enabled`, `backup_time`, `backup_recipients` (je `{key, added_at}`), `ha_url`, `ha_todo_entity`, `ai_model`; dazu Merker ohne Geheimnis: `ha_token_set_at`, `ha_sensor_set_at`, `ai_key_set_at`, `ha_links_entity` (5.4) und `ai_usage` (13.7); die letzten beiden schreibt der Server selbst.
+- **Gespeichert** in `server_config`, je Schlüssel ein JSON-Wert mit Zeitpunkt und Gerät. Dort steht nie ein Geheimnis; die Tabelle ist in jeder Sicherung. Schlüssel aus der App: `push_contact`, `update_enabled`, `backup_enabled`, `backup_time`, `backup_recipients` (je `{key, added_at}`), `ha_url`, `ha_todo_entity`, `ai_model`; dazu Merker ohne Geheimnis: `ha_token_set_at`, `ha_sensor_set_at`, `ai_key_set_at`, `ha_links_entity` (5.4) und `ai_usage` (13.7); die letzten beiden schreibt der Server selbst. Seit 0.9.0 steht dort auch `recalls_dismissed`, die ausgeblendeten Rückrufe (15.4).
 - **Tokens aus der App** (HA und Sensor) und der **API-Schlüssel für Anthropic** (13.2) stehen nicht in `server_config`, sondern in `/data/secrets` (5.1), den keine Sicherung enthält. Wer umzieht, nimmt den Datenordner mit; sonst sind sie neu einzutragen, und der Zustand sagt es.
 - **Schalter für Funktionen** (seit 0.8.0) stehen nicht in `server_config`, sondern in den Einstellungen des Haushalts (Tabelle `settings`, [`sync-protokoll.md`](sync-protokoll.md), 3.4): Sie gehen wie `notify_time` über `settings.update`, auch offline, haben je eine eigene Feld-Uhr und kommen mit jeder Sicherung. Nur ein ausdrückliches `false` schaltet aus; fehlt ein Wert oder ist er unlesbar, gilt die Funktion als an, in der App wie am Server. Am Server hängen daran die Vorschläge von Claude (13.2), der Abgleich mit Bring! (5.4) und der Sensor (6.1); die Statistik blendet nur die App aus. Für Anwender: [`betrieb.md`](betrieb.md), Abschnitt 22.
 
@@ -1162,6 +1165,7 @@ Antwort `ReadExpiring`:
 | `timezone` | die Zeitzone des Servers |
 | `expired`, `soon`, `ok` | Packungen im Ergebnis je Stufe, auch jenseits der Kürzung; `ok` nur mit `days` über die Vorlaufzeit eines Produkts hinaus, sonst 0 |
 | `count` | Einträge im Ergebnis, auch jenseits der Kürzung |
+| `recalled` | seit 0.9.0: Packungen mit Hinweis auf einen Rückruf im ganzen Bestand, unabhängig von `days`, `expired` und `zone` (Abschnitt 15); 0, wenn der Server nicht prüft |
 | `truncated` | `true`: nach 500 Einträgen gekürzt (`READ_EXPIRING_MAX`) |
 | `updated_at` | Serverzeit der Antwort |
 | `items` | die Einträge (`ReadExpiringItem`) |
@@ -1215,3 +1219,75 @@ Ein Eintrag ist ein Produkt mit einem MHD in einer Zone:
 - **Version im Pfad** (`v1`): In ihr kommen Felder nur hinzu.
 - **Unbekannte Felder ignorieren.** Keine strengen Clients aus [`openapi.json`](openapi.json) erzeugen: Dort gilt `additionalProperties: false` für jedes Modell, und ein solcher Client lehnte die erste Antwort mit einem neuen Feld ab.
 - **Fehlerform** wie überall unter `/api` ([`sync-protokoll.md`](sync-protokoll.md), 13).
+
+## 15. Rückrufe (seit 0.9.0)
+
+Einmal am Tag lädt der Server die öffentliche Liste der Lebensmittelwarnungen von lebensmittelwarnung.de und vergleicht sie bei sich mit dem Bestand. Code: `stowly/recalls.py` (Abruf, Stand, Push), `stowly/recallfeed.py` (Leser) und `stowly/recallmatch.py` (Vergleich); die Modelle stehen in `stowly/contract/recalls.py` und [`openapi.json`](openapi.json). Anleitung: [`betrieb.md`](betrieb.md), Abschnitt 25.
+
+„Zurückgerufen“ steht an keinem Produkt und an keiner Packung: Es ist berechnet wie „abgelaufen“, jedes Mal neu aus Liste und Bestand.
+
+### 15.1 Abruf
+
+- **Was hinausgeht:** ein `GET` auf den RSS-Feed des Portals für Lebensmittel, immer dieselbe Adresse, für jeden Haushalt gleich. Kein Barcode, kein Name und kein MHD verlässt den Server, und Einzelseiten des Portals ruft er nie ab: Schon welche, verriete den Bestand. Das Portal sieht die Internetadresse des Anschlusses und `User-Agent: Stowly/<version>`.
+- **Grenzen:** 20 Sekunden insgesamt, höchstens 5 MB, nur Status 200, keine Weiterleitung, keine Cookies.
+- **Angenommen** wird nur UTF-8 ohne `DOCTYPE` und `ENTITY` (geprüft am dekodierten Text), das sich als RSS lesen lässt, mit mindestens 20 Meldungen, von denen mindestens die Hälfte ein lesbares MHD hat. Sonst bleibt die bisherige Liste.
+- **Abgelegt** als `/data/recalls/feed.xml`, nur für den Server lesbar, bei jedem Erfolg ganz ersetzt: Was das Portal entfernt, ist damit auch hier fort. Die Datei steht in keiner Sicherung.
+- **Fällig** ist die Aufgabe `recalls`, wenn alles gilt: Der Server prüft Rückrufe (15.7), im Bestand ist mindestens eine Packung, es ist 08:00 bis 21:00 Uhr, und ein Fehler ist mindestens 2 Stunden her. Dazu eines davon:
+  - Es gab noch keinen Erfolg, oder die Datei fehlt oder ist unlesbar;
+  - der letzte Erfolg ist mindestens 36 Stunden her;
+  - es ist nach 17:00 Uhr plus einem festen Versatz von 0 bis 119 Minuten (aus `dataset_id`), und heute lief sie noch nicht.
+
+### 15.2 Was der Server aus einer Meldung liest
+
+- **MHD** aus dem Feld „Haltbarkeit“, sonst aus „Chargennummer / Los-Kennzeichnung“, wenn dort vom MHD die Rede ist. Beides ist Freitext: einzelne Tage, Monate, Zeiträume und „alle“ in vielen Schreibweisen. Kauf-, Liefer-, Verkaufs-, Pack- und Herstelldaten zählen nicht.
+- **Barcodes** mit 8, 12, 13 oder 14 Stellen und gültiger Prüfziffer hinter „EAN“, „GTIN“, „Barcode“ oder „Strichcode“, nie ladeninterne (Präfix 2).
+- Nur Meldungen mit MHD oder Barcode lassen sich vergleichen (`compared`). Barcodes nennt der Feed selten; deshalb gibt es zwei Stufen.
+
+### 15.3 Vergleich
+
+| Stufe (`level`) | Grund (`basis`) | Bedingung |
+|---|---|---|
+| `recall`, „Rückruf“ | `barcode` | Barcode und MHD der Packung stehen in der Meldung. |
+| `check`, „Rückruf prüfen“ | `name` | Name und MHD passen (unten). |
+| `check`, „Rückruf prüfen“ | `barcode` | Der Barcode steht in der Meldung, das MHD fehlt aber auf einer Seite oder ist nur ein Monat. |
+
+- **MHD passt:** derselbe Tag, im genannten Zeitraum oder Monat, oder die Meldung gilt für alle. Nennt sie nur den Monat, genügt das mit Barcode für „Rückruf prüfen“, nicht für „Rückruf“. Ebenso, wenn die Packung auf einen Monatsletzten endet und die Meldung andere Tage oder einen Zeitraum in diesem Monat nennt: So speichert Stowly auch ein MHD, von dem nur der Monat bekannt ist.
+- **Name passt:** die Marke und mindestens ein Wort des Namens, oder mindestens zwei Worte und 60 % des Namens. Gilt die Meldung für alle MHD, zählt nur die Regel mit der Marke. Hat das Produkt in Stowly keine Marke, müssen alle Worte passen und das MHD auf den Tag genau. Mengen und Füllworte zählen nicht.
+- **Kein Hinweis,** wenn der Barcode in der Meldung steht, das MHD aber nicht passt, oder wenn nur der Name passt und einer Seite das MHD fehlt. Bundesland und Packungsgröße entscheiden nie. Ein Produkt ohne Namen passt nur über den Barcode.
+- Packungen, die schon abgelaufen sind, zählen mit.
+
+### 15.4 Ausblenden
+
+`recall.dismiss` ([`sync-protokoll.md`](sync-protokoll.md), 6.6) blendet einen Hinweis für genannte Packungen auf allen Geräten aus und mit `dismissed: false` wieder ein. Es gilt für diese Fassung der Meldung: Ändert das Portal sie, hat sie einen neuen Schlüssel (`key`), und der Hinweis kommt wieder.
+
+Gespeichert ist es in `server_config` unter `recalls_dismissed`, höchstens 200 Meldungen; darüber fallen die weg, die am längsten nicht geändert wurden. Nach jedem gelungenen Abruf fallen Meldungen heraus, die es nicht mehr gibt, und Packungen, die nicht mehr im Bestand sind. Wie alles in `server_config` bleibt es beim Zurückspielen einer Sicherung das des laufenden Servers.
+
+### 15.5 Weg zur App
+
+`SyncResponse.recalls` ([`sync-protokoll.md`](sync-protokoll.md), 6.4) trägt in jeder Antwort den ganzen Stand (`RecallState`):
+
+| Feld | Inhalt |
+|---|---|
+| `checked_at` | letzter gelungener Abruf; `null`: noch keiner, oder ausgeschaltet. Dann ist auch `hits` leer, und die Zahlen sind 0. |
+| `problem` | `unreachable` (Netzfehler, Zeitüberschreitung, Status ungleich 200) oder `format` (die Liste sieht anders aus als erwartet), wenn der letzte Versuch scheiterte und der letzte Erfolg 48 Stunden her ist oder es noch keinen gab; sonst `null`. Die Hinweise bleiben dabei stehen. |
+| `reports`, `compared` | Meldungen in der Liste und davon vergleichbare |
+| `hits` | höchstens 20 Hinweise (`RecallHit`): offene vor ausgeblendeten, erst `recall`, dann `check`, darin die neueste Meldung zuerst |
+| `more` | weitere Hinweise jenseits der Grenze |
+
+- Ein Hinweis nennt Schlüssel, Stufe, Grund, Titel, Adresse (immer unter `https://www.lebensmittelwarnung.de/`) und Datum der Meldung, dazu, was sie zu Grund, Hersteller, MHD und Charge sagt (ohne HTML, gekürzt auf 500 Zeichen), die passenden Packungen (`package_ids`) und davon die ausgeblendeten (`dismissed_ids`).
+- Gerechnet wird nach der Transaktion des Abgleichs, und nur, wenn sich Liste, Bestand, Ausgeblendetes, Schalter oder `dataset_id` geändert haben. Neu Eingelagertes vergleicht der Server so sofort mit der gespeicherten Liste. Ein Fehler darin steht im Log und ergibt `null`; der Abgleich scheitert nie daran.
+- Dieselbe Meldung kann mehrmals in `hits` stehen, je Stufe und Grund einmal, mit demselben `key`.
+- Das Log nennt nur Zahlen, nie Produkte: „Rückrufe: Liste geladen. Meldungen: …, vergleichbar: …, Hinweise: …, neue Treffer: ….“, bei einem Fehler „Rückrufe: Das Portal der Lebensmittelwarnungen ist nicht erreichbar. (…)“ oder „Rückrufe: Die Liste der Lebensmittelwarnungen sieht anders aus als erwartet. (…)“.
+
+### 15.6 Push
+
+Nach jedem gelungenen Abruf geht eine Nachricht über neue Treffer an alle Abos: Titel „Rückruf“ oder „Rückruf prüfen“, `tag` und Topic `stowly-recall`, Ziel `/warnungen#rueckrufe`, `TTL` 86400. Gemeldet wird jede Verbindung von Meldung und Produkt genau einmal, Ausgeblendetes nicht. Gemerkt ist sie vor dem Senden (`job_runs`, Aufgabe `recalls`, `state.notified`), auch ohne eingerichteten Push: Ein späteres Einschalten meldet nichts nach. Auch was jemand erst ausblendet und dann wieder zeigt, meldet er nicht noch einmal. Führt jemand zwei Produkte zusammen, gilt das Ziel als gemeldet.
+
+Der Text nennt ein Produkt mit MHD („„…“ (MHD …) passt zu einer Meldung auf lebensmittelwarnung.de.“, bei „Rückruf“ „… steht mit Barcode und MHD in einer Meldung …“), mehrere zusammen („3 Produkte passen zu Meldungen auf lebensmittelwarnung.de: …, … und 1 weiteres.“).
+
+### 15.7 Schalter und Zahlen
+
+- **`recalls_enabled`** ([`sync-protokoll.md`](sync-protokoll.md), 3.4), an ab Werk. Aus ruht die Aufgabe, die gespeicherte Liste wird gelöscht, und `recalls` ist ein leerer Stand.
+- **`STOWLY_OFF_ENABLED=0`** (7) schaltet auch die Rückrufe ab: `recalls` ist dann `null`, und die App zeigt weder Hinweise noch Schalter. Im Entwicklungsmodus (`--dev`) gilt dasselbe ohne `--recall-url`; mit ihm gilt das Zeitfenster 08:00 bis 21:00 Uhr nicht.
+- **Zahlen:** `recalled` in 6.1 und 14.2 zählt verschiedene Packungen im Bestand mit offenem Hinweis.
+- **„Was koche ich?“** (13) schlägt Packungen mit offenem Hinweis nicht vor und schickt sie nicht an Anthropic. Auch „Älter: …“ nach dem Entnehmen per Scan nennt keine solche Packung.

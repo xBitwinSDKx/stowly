@@ -43,7 +43,7 @@ Zwei sind groß, und um sie geht es unten:
 
 Passt das MHD nicht, gibt es keinen Hinweis. Bundesland und Packungsgröße entscheiden nie.
 
-**Wie oft liegt es daneben?** Simuliert mit echten Produktnamen und gewürfelten MHD: 0,08 falsche Hinweise je 100 Packungen, bei von Hand getippten Namen ohne Marke 0,27. Geschätzt ein bis zwei unnötige im Jahr.
+**Wie oft liegt es daneben?** Simuliert mit echten Produktnamen und gewürfelten MHD: 0,08 falsche Hinweise je 100 Packungen (mit dem fertigen Code 0,10), bei von Hand getippten Namen ohne Marke 0,27. Geschätzt ein bis zwei unnötige im Jahr.
 
 ### Was du siehst
 

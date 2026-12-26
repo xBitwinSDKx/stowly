@@ -264,6 +264,7 @@ Zeitgrenzen der App: Zustand 1,5 Sekunden, Einreichen 10 Sekunden, Nachfragen mi
 - Zustellen und Umschalten des WLANs: höchstens einmal je Minute und Drucker.
 - Die leise Nachfrage (4.2): höchstens alle 15 Minuten, gleich, welches Gerät zuletzt gemeldet hat, und ohne eigenen Abgleich; der nächste nimmt sie mit.
 - Hat sich etwas geändert, immer sofort: `boot_id`, `reachable`, `ready`, `media_detected`, `errors`, seit 0.9.0 auch eine andere Version als die zuletzt bekannte.
+- Nie, solange der Drucker `busy` meldet (seit 0.9.0): „Beschäftigt“ gilt nur für den Augenblick und bliebe sonst bei allen stehen, bis wieder jemand den Drucker sieht.
 
 Für Drucker am Server meldet kein Gerät; der Server schreibt selbst (5.8). Im Keller wartet die Meldung im Gerät, bis es den Server wieder erreicht. Erst dann sehen sie die anderen.
 
@@ -273,7 +274,7 @@ Seit 0.9.0 fragt die App auch ohne Etikett leise nach, ob der Drucker da ist (`G
 
 - **Anlässe:** Start der App, wieder sichtbar, geänderte Erlaubnis fürs lokale Netzwerk, der Server wird erreichbar oder ist es nicht mehr (daran merkt die App den Wechsel ins WLAN des Pi und zurück), ein Drucker ist neu oder hat andere Adressen, die Drucker-Seite öffnet sich. Antwortet dann ein Drucker nicht, den dieses Gerät in den letzten 7 Tagen erreicht hat, fragt sie nach 5 und nach 15 Sekunden noch einmal.
 - **Takt:** dazu alle 5 Minuten, solange die App sichtbar ist, ohne Wiederholungen. Im Hintergrund und im Service Worker nie.
-- **Wer gefragt wird:** alle Drucker gleichzeitig, neben dem Zustellen her. Ausgelassen wird, wer in der letzten Minute geantwortet hat; bei Takt und Wiederholung auch ein direkter Drucker, den dieses Gerät 7 Tage lang nicht erreicht hat; und einer, der das Token abgelehnt hat (wie beim Zustellen).
+- **Wer gefragt wird:** alle Drucker gleichzeitig, neben dem Zustellen her. Ausgelassen wird, wer in der letzten Minute geantwortet hat, außer der Server wurde seitdem erreichbar oder fiel weg, oder die App kam seitdem wieder nach vorn (dann kann das WLAN ein anderes sein); bei Takt und Wiederholung auch ein direkter Drucker, den dieses Gerät 7 Tage lang nicht erreicht hat; und einer, der das Token abgelehnt hat (wie beim Zustellen).
 - **Nie mit einer Frage des Browsers:** Ist die Erlaubnis noch offen (5.6), unterbleibt die Nachfrage. Gibt der Browser darüber keine Auskunft (Safari, ältere Firefox), fragt die App nur, wenn sie installiert läuft oder dieses Gerät den Drucker schon einmal erreicht hat.
 - **Zeitgrenze:** 4 Sekunden je Drucker für alle Adressen zusammen. Zuerst kommt die Adresse des letzten Erfolgs, bei mehreren höchstens 2,5 Sekunden lang. Den zweiten Versuch ohne CORS (5.6) und Schlüsse auf Zertifikat oder gemischte Inhalte gibt es hier nicht.
 
@@ -288,8 +289,8 @@ Was dabei herauskommt, merkt sich jedes Gerät für sich (`PrinterContact` in `w
 
 `reached_at` nennt die letzte Antwort an dieses Gerät. Es übersteht den Neustart, nicht das Abmelden. „Nicht erreichbar“ zeigt das Symbol nur, wenn dieses Gerät den Drucker in den letzten 7 Tagen erreicht hat, sonst „Zustand unbekannt“: Ein PC, der den Pi im Keller nie sieht, meldet keinen Fehler. Farbig wird das Symbol nur, wenn eigene Etiketten auf einen Drucker warten, der nicht bereit ist.
 
-- **Das Symbol** (`web/src/features/printers/reach.ts`) steht für alle Drucker zusammen: Warten eigene Etiketten auf einen, der nicht bereit ist, zeigt es diesen, sonst den besten Zustand. Die Zahl daneben zählt nur Etiketten dieses Geräts, denen ein Drucker zugeteilt ist. Der Tooltip hat eine Zeile je Drucker; am Handy steht der Zustand als Text in der Menüzeile „Drucker“.
-- **Die Karte** sagt in einer Zeile dasselbe in Worten: „Dieses Gerät: erreichbar und bereit.“, „… erreichbar, aber nicht bereit.“ mit dem Grund, „… gerade nicht erreichbar, zuletzt erreicht …“ oder „Dieses Gerät hat den Drucker noch nicht erreicht.“ Direkt nach „Verbindung prüfen“ fehlt die Zeile; dann gilt dessen Ergebnis.
+- **Das Symbol** (`web/src/features/printers/reach.ts`) steht für alle Drucker zusammen: Warten eigene Etiketten auf einen, der nicht bereit ist, zeigt es diesen, sonst den besten Zustand. Die Zahl daneben zählt nur Etiketten dieses Geräts, denen ein Drucker zugeteilt ist. Der Tooltip hat eine Zeile je Drucker; am Handy steht der Zustand als Text in der Menüzeile „Drucker“, solange keine Etiketten offen sind und er bekannt ist.
+- **Die Karte** sagt in einer Zeile dasselbe in Worten: „Dieses Gerät: erreichbar und bereit.“, „… erreichbar, aber nicht bereit.“ (liegt es am Druckdienst, mit dem Grund; was dem Drucker fehlt, steht unter „Zuletzt gesehen“), „… gerade nicht erreichbar, zuletzt erreicht …“ oder „Dieses Gerät hat den Drucker noch nicht erreicht.“ Direkt nach „Verbindung prüfen“ fehlt die Zeile; dann gilt dessen Ergebnis. Es bleibt stehen, bis der Dienst diesem Gerät wieder antwortet und es anders steht (`state`, `problem` und `trouble`: was dem Drucker fehlt).
 
 ### Drucker (`Printer`) und ihr Zustand (`PrinterStatus`)
 
@@ -343,6 +344,7 @@ Eine HTTPS-Seite, die einen anderen Ursprung anspricht, löst bei `PUT`, `DELETE
 | `GET /v1/jobs/{id}/image` | das gerenderte Etikett eines Auftrags, nur beim Bild-Treiber | 200 `image/png`; 404 |
 | `GET /p` | nur am Pi: Seite, die Aufträge selbst einreicht (5.7) | 200 `text/html` |
 | `POST /v1/network` | nur am Pi, seit 0.8.0: WLAN umschalten oder die Reichweite im eigenen WLAN einstellen (unten) | 202 `NetworkInfo` (der Helfer führt den Auftrag aus) oder 200 `NetworkInfo` (nichts zu tun); 404 `not_found`, wo der Dienst nicht umschalten kann; 409 `network_conflict` |
+| `POST /v1/network/setup` | nur am Pi und nur über HTTPS, seit 0.9.0: das eigene WLAN einrichten, ändern oder entfernen (unten) | 200 `NetworkInfo`, erst wenn gespeichert ist; 404 `not_found`, wo der Dienst es nicht kann; 409 `network_conflict` |
 
 `wait` (0 bis 30 Sekunden, Vorgabe 0): Die Antwort wartet so lange auf einen Endzustand, beim Einreichen nach dem Annehmen. Gerendert wird schon beim Einreichen: Was sich nicht rendern lässt, wird nicht angenommen (422).
 
@@ -387,7 +389,7 @@ Fehler haben denselben Rumpf wie am Server: `{ "error": { "code", "message", "de
 | 409 | `boot_mismatch` | `expect_boot_id` passt nicht; `details.boot_id` nennt die aktuelle |
 | 409 | `not_cancellable` | der Auftrag wartet nicht mehr |
 | 409 | `not_pending` | nur am Server: Das Etikett ist laut Datenbestand verworfen oder schon erledigt |
-| 409 | `network_conflict` | nur am Pi, seit 0.8.0 (`POST /v1/network`): Das WLAN lässt sich gerade nicht umschalten; `details.reason` ist `not_set_up`, `switching` oder `unavailable` |
+| 409 | `network_conflict` | nur am Pi, seit 0.8.0 (`POST /v1/network`, seit 0.9.0 auch `/v1/network/setup`): Das WLAN lässt sich gerade nicht umschalten oder einrichten; `details.reason` nennt den Grund (unten) |
 | 422 | `render_failed` | Vorlage oder Daten lassen sich nicht rendern |
 | 503 | `queue_full` | zu viele wartende Aufträge |
 
@@ -399,6 +401,25 @@ Fehler haben denselben Rumpf wie am Server: `{ "error": { "code", "message", "de
 - 404 `not_found` („Dieser Druckdienst kann das WLAN nicht umschalten.“), ohne Anmeldung: ein Druckdienst vor 0.8.0, der im Server, oder am Pi fehlt der Helfer. Dann fehlt auch `network` in `/v1/health` (5.5).
 - 409 `network_conflict` mit `details.reason`: `not_set_up` (das eigene WLAN ist nicht eingerichtet), `switching` (ein Wechsel läuft schon oder ein Auftrag wartet), `unavailable` (der Auftrag ließ sich nicht ablegen, oder der Helfer hat einen älteren seit einer Minute nicht abgeholt; diesen verwirft der Pi dabei, ausgeführt wird er nicht mehr, und der nächste Versuch legt einen neuen ab).
 - Wie der Wechsel ausging, zeigt `/v1/health` danach im anderen WLAN; scheiterte er, ist der Pi wieder im bisherigen, und `network.error` nennt den Grund.
+
+**Eigenes WLAN einrichten** (`POST /v1/network/setup`, seit 0.9.0, nur am Pi; Anleitung: [`../pi/README.md`](../pi/README.md), Abschnitt 6). Rumpf (`NetworkSetup`) und Token wie beim Umschalten. Darin `ssid` (1 bis 32 Zeichen), `password` (8 bis 63 Zeichen, beide nur druckbares ASCII), `channel` (1 bis 13), `country` (zwei Großbuchstaben) und `remove` (`true` = entfernen; die übrigen Angaben zählen dann nicht).
+
+- **Was fehlt, bleibt.** Beim ersten Einrichten sind `ssid` und `password` Pflicht; ohne weitere Angaben gelten Kanal 6 und Land `DE`. Was nur `access-point.sh` einstellt (`--hidden`, `--interface`, `--address`), bleibt dabei ebenfalls.
+- **Umgeschaltet wird dabei nicht:** Der Pi bleibt im Heim-WLAN, bis ein `POST /v1/network` kommt.
+- **Ablauf:** Der Dienst legt den Auftrag nach `/run/stowly-print/`, nur für ihn und root lesbar. Der WLAN-Helfer nimmt ihn, führt ihn mit der bisherigen Einrichtung zusammen, prüft und speichert, auch am Schreibschutz vorbei. Der Dienst antwortet, wenn der Helfer fertig ist, spätestens nach 30 Sekunden.
+- **Das Passwort** nimmt der Dienst nur über HTTPS an und gibt es nie wieder heraus: Es steht in keiner Antwort, keiner Meldung und keinem Log, auch nicht in `/v1/health`. Am Pi liegt es, wie bei `access-point.sh`, in einer Datei, die nur root lesen darf.
+- 200 mit `NetworkInfo`: gespeichert. `own_ssid` ist der neue Name, nach dem Entfernen `null`.
+- 404 `not_found` wie beim Umschalten, ebenso von einem Druckdienst 0.8.0, der den Aufruf nicht kennt; `network.can_set_up` in `/v1/health` (5.5) sagt es vorher.
+- 409 `network_conflict` mit `details.reason`:
+  - `https_required`: Die Anfrage kam über http. Geprüft vor Token und Rumpf.
+  - `own_active`: Der Pi ist gerade im eigenen WLAN; einrichten, ändern und entfernen geht nur im Heim-WLAN.
+  - `switching`: Ein Wechsel läuft, oder ein Auftrag wartet.
+  - `takeover_unfinished`: Es liegen noch Reste des eigenen WLANs aus 0.7 da; einmal `install.sh` oder `access-point.sh` räumt sie weg.
+  - `setup_failed`: Der Helfer konnte nicht speichern; es gilt, was vorher galt.
+  - `no_answer`: Der Helfer hat nicht rechtzeitig geantwortet. Ob gespeichert ist, zeigt `own_ssid` später.
+  - `unavailable`: Der Auftrag ließ sich nicht ablegen, oder der Helfer hat ihn 30 Sekunden lang nicht abgeholt; dann nimmt der Dienst ihn zurück, und ausgeführt wird er nicht.
+- 401 `unauthorized` wie bei Aufträgen. 400 `invalid_request`: nichts angegeben oder ein ungültiger Wert; die Meldung nennt das Feld, nie den Wert.
+- Die App schickt den Auftrag nur an `https://`-Adressen des Druckers, nie als Ausweichweg über http, und wartet 40 Sekunden.
 
 ### 5.4 Nie doppelt drucken
 
@@ -426,7 +447,7 @@ Die App rechnet nach (WebCrypto). So geht ein fremdes Gerät, das im falschen WL
 Seit 0.8.0 außerdem:
 
 - `certificate` (`CertificateInfo`): das Zertifikat, mit dem der Dienst HTTPS spricht. `origin` ist `stowly`, wenn es genau die Datei vom letzten Koppeln ist (ihre SHA-256 steht in `pairing.json`; bei einer `pairing.json` aus 0.7.x zählt der Ablauf), sonst `own`. Dazu `issuer` (Aussteller: CN, sonst O) und `not_after` (Ablauf, ISO 8601 in UTC), jeweils `null` = unbekannt. `certificate` ist `null` ohne HTTPS und bei einem älteren Dienst. Nur zur Anzeige: Welche Adressen es deckt und ob ein Gerät ihm traut, leitet die App daraus nicht ab.
-- `network` (`NetworkInfo`), nur am Pi: `mode` (`home`, `own`), `address` (IPv4-Adresse an `wlan0` oder `null`), `own_ssid` (Name des eigenen WLANs; `null` = nicht eingerichtet, dann bietet die App kein Umschalten an), `power` (`normal`, `medium`, `low`; gilt nur im eigenen WLAN), `switching` (ein Wechsel läuft), `persistent` (`false`: Der Modus gilt nur bis zum Ausschalten, weil die Karte sich nicht beschreiben ließ) und `error` (warum der letzte Wechsel scheiterte, nur einer der festen Sätze des Helfers; `null` = keiner). Den Namen des Heim-WLANs und Passwörter nennt der Pi nie: `/v1/health` ist ohne Token lesbar. `network` ist `null` beim Druckdienst im Server, bei einem älteren Dienst, ohne den WLAN-Helfer und wenn sich das WLAN nicht abfragen ließ.
+- `network` (`NetworkInfo`), nur am Pi: `mode` (`home`, `own`), `address` (IPv4-Adresse an `wlan0` oder `null`), `own_ssid` (Name des eigenen WLANs; `null` = nicht eingerichtet, dann bietet die App kein Umschalten an, mit `can_set_up` aber das Einrichten), `can_set_up` (seit 0.9.0: Der Dienst nimmt `POST /v1/network/setup` an; fehlt die Angabe, ist es ein Druckdienst 0.8.0), `power` (`normal`, `medium`, `low`; gilt nur im eigenen WLAN), `switching` (ein Wechsel läuft), `persistent` (`false`: Der Modus gilt nur bis zum Ausschalten, weil die Karte sich nicht beschreiben ließ) und `error` (warum der letzte Wechsel scheiterte, nur einer der festen Sätze des Helfers; `null` = keiner). Den Namen des Heim-WLANs und Passwörter nennt der Pi nie: `/v1/health` ist ohne Token lesbar. `network` ist `null` beim Druckdienst im Server, bei einem älteren Dienst, ohne den WLAN-Helfer und wenn sich das WLAN nicht abfragen ließ.
 
 `media=<Papier>` (seit 0.5.0, optional): Die App nennt das Papier des Haushalts. Dann vergleicht der Dienst die eingelegte Rolle damit statt mit `media` aus seiner Konfiguration und meldet bei einer anderen Rolle `media_mismatch`. Eine Kennung, die er nicht kennt, übergeht er. Ein Dienst vor 0.5.0 übergeht den Parameter ganz.
 
@@ -496,7 +517,7 @@ Der Server bindet denselben Dienst unter `/print` ein (`/print/v1/health` und so
 - **Nur bekannte Etiketten:** Ein Auftrag wird nur angenommen, wenn es ein Etikett (`PrintJob`) mit dieser Kennung gibt und es `pending` ist. Sonst 404 `not_found` (die Anforderung ist noch nicht abgeglichen) oder 409 `not_pending` (verworfen oder erledigt). Ein Auftrag, den der Dienst schon kennt, liefert wie immer seinen Zustand.
 - **Zustand fortschreiben:** Mit dem Annehmen und bei jedem Wechsel schreibt der Server Zustand, `printer_id`, `boot_id` und `error` des Etiketts selbst (Regel in [`sync-protokoll.md`](sync-protokoll.md), 6.6), damit er auch ankommt, wenn das Gerät inzwischen offline ist. Das Gerät meldet trotzdem; beide Meldungen sagen dasselbe. Ein am Dienst verworfener Auftrag (`failed` mit `cancelled`) wird für das Etikett `cancelled` ohne Fehler, so wie es das Gerät meldet; ein unterbrochener `unknown` mit `interrupted`. Ein Zwischenstand ändert kein Etikett, das schon einen Ausgang hat (4).
 - **Läuft der Druckdienst im Server nicht** (er ließ sich beim Start nicht einrichten, etwa weil sein Verzeichnis nicht beschreibbar ist), antwortet jeder Aufruf unter `/print` mit 503 `queue_full` und dem Grund im Klartext; der Rest des Servers läuft weiter. Die App lässt die Etiketten ausstehen und nennt den Grund `unavailable`.
-- **Zustand der Drucker:** Der Server schreibt `PrinterStatus` seiner Drucker selbst: nach jedem Auftrag und bei jeder Abfrage durch eine App, höchstens einmal je Minute und Drucker, außer es hat sich etwas geändert. `host` ist `null`.
+- **Zustand der Drucker:** Der Server schreibt `PrinterStatus` seiner Drucker selbst: nach jedem Auftrag und bei jeder Abfrage durch eine App, höchstens einmal je Minute und Drucker, außer es hat sich etwas geändert. Wie die App (4.1) schreibt er `busy` seit 0.9.0 nie. `host` ist `null`.
 - **Auftragsspeicher und `boot_id`** liegen in einer Datei im Datenverzeichnis und überleben den Neustart: Wartende Aufträge laufen weiter, einer, der beim Absturz gerade druckte, wird `unknown` (5.4).
 - **Bild-Treiber:** schreibt je Auftrag ein PNG ins Datenverzeichnis; `GET /print/v1/jobs/{id}/image` liefert es. So lässt sich der ganze Weg ohne Drucker ansehen.
 

@@ -25,7 +25,7 @@ Anleitung für den Betreiber einer Stowly-Installation: starten, erreichbar mach
 | wenige hundert MB Plattenplatz je Image, für einen eigenen Bau etwa 1 GB | Images; die Datenbank selbst bleibt klein |
 | HTTPS: Stowly selbst mit eigener Zertifizierungsstelle (Abschnitt 20) **oder** ein Reverse Proxy (Nginx Proxy Manager, Synology DSM, Tailscale) | siehe Abschnitte 4, 4.4, 5 und 20 |
 | eine feste IP-Adresse des NAS im Heimnetz (im Router einstellen) | Zertifikat und Adresse der App hängen daran (Abschnitt 6) |
-| im Betrieb optional Internet | für das Nachschlagen bei Open Food Facts und für Benachrichtigungen (die Push-Dienste von Apple, Google, Mozilla und Microsoft, Abschnitt 15) |
+| im Betrieb optional Internet | für das Nachschlagen bei Open Food Facts, für Rückrufe (ein Abruf am Tag bei lebensmittelwarnung.de, Abschnitt 25) und für Benachrichtigungen (die Push-Dienste von Apple, Google, Mozilla und Microsoft, Abschnitt 15) |
 | für die Sicherung: einen Ort für den geheimen Schlüssel (USB-Stick, Passwort-Manager) | Den Schlüssel erzeugt die App im Browser (Abschnitt 8.2). `age` auf einem eigenen Rechner braucht nur der Notweg auf der Kommandozeile (8.4), auf dem Server nie. |
 | optional Home Assistant mit der Integration Bring! | die Einkaufsliste in Bring! (Abschnitt 17) und der Sensor mit Ansage (Abschnitt 18) |
 
@@ -78,7 +78,7 @@ Diese Variablen gibt es; alles andere stellt man in der App ein:
 | Variable | Wofür | Ohne sie |
 |---|---|---|
 | `STOWLY_TIMEZONE` | Zeitzone für „heute“ und alle Uhrzeiten, als IANA-Name wie `Europe/Vienna` (Abschnitt 16) | `Europe/Berlin` |
-| `STOWLY_OFF_ENABLED` | `0`: Barcodes nie bei Open Food Facts nachschlagen. `1`: unbekannte Barcodes nachschlagen, höchstens 10 Abfragen je Minute | `1` |
+| `STOWLY_OFF_ENABLED` | `0`: Barcodes nie bei Open Food Facts nachschlagen und keine Rückrufe prüfen (seit 0.9.0). `1`: unbekannte Barcodes nachschlagen, höchstens 10 Abfragen je Minute, und Rückrufe prüfen (Abschnitt 25; einzeln abschaltbar in der App) | `1` |
 | `STOWLY_LOG_LEVEL` | Fehlersuche: `debug` zeigt mehr; ebenso `warning`, `error` … | `info` |
 | `STOWLY_CSP` | ersetzt die Regel, was der Browser laden darf (Content-Security-Policy); `off` schaltet sie ab (Abschnitt 13) | die Vorgabe |
 | `STOWLY_HA_CA` | Pfad zur eigenen Zertifizierungsstelle, falls Home Assistant über https ein eigenes Zertifikat hat, etwa `/data/ha-ca.pem` (Abschnitt 17.4) | die des Systems |
@@ -323,7 +323,7 @@ Auf dem iPhone ist die Installation nötig: Safari löscht die lokalen Daten ein
 - **Aus Versehen abgelehnt:** In Stowly „Kamera erneut versuchen“ tippen, dann „Erlauben“. Hilft das nicht, Stowly ganz schließen und neu öffnen.
 - **Ganz ohne Frage** geht es nur im Browser: Stowly in Safari öffnen, oder beim Hinzufügen zum Home-Bildschirm „Als Web-App öffnen“ ausschalten. Dann in Safari für die Adresse von Stowly unter „Website-Einstellungen“ die Kamera auf „Erlauben“ stellen. Der Preis: keine Benachrichtigungen (Abschnitt 15), eine eigene Anmeldung, und Safari löscht die lokale Kopie nach sieben Tagen ohne Besuch (oben).
 - **Immer die Hauptkamera:** Seit 0.8.0 öffnet der Scanner immer die Hauptkamera, nicht die Mehrfach-, Ultraweitwinkel- oder Telekamera; die Mehrfachkamera wechselt am iPhone von selbst die Linse (WebKit-Fehler 262416). „Kamera wechseln“ gilt nur, bis der Scanner verlassen wird. Welche Kamera läuft und nach welcher Regel, zeigen die „Kamera-Infos“ unter Einstellungen → „Über“ (seit 0.9.0; im Browser auch `/scan?diagnose`). „Ausblenden“ im Kasten schaltet sie wieder ab.
-- **Das Bild kommt etwa eine Sekunde nach dem Öffnen** (seit 0.9.0): iOS liefert es zuerst quer und dreht es kurz danach. Bis es steht, zeigt Stowly „Die Kamera wird geöffnet“; gescannt wird schon. Bleibt das Bild kleiner als seine Fläche, den Scanner verlassen und wieder öffnen, und bitte die „Kamera-Infos“ melden.
+- **Das Bild kommt etwa eine Sekunde nach dem Öffnen** (seit 0.9.0): iOS liefert es zuerst quer und dreht es kurz danach. Bis es steht, dreht sich ein Ring; gescannt wird schon. Bleibt das Bild kleiner als seine Fläche, den Scanner verlassen und wieder öffnen, und bitte die „Kamera-Infos“ melden.
 - **Zoom:** Der Scanner beginnt mit dem zuletzt gewählten Zoom, jedes Gerät für sich (seit 0.9.0). Ohne Wahl beginnen iPhone und iPad mit 2×.
 
 ## 8. Sicherung
@@ -400,7 +400,7 @@ Stowly startet dann neu und tauscht die Datenbank, bevor etwas sie öffnet. Das 
 - **Kennungen:** Packungen, die erst nach der Sicherung entstanden, behalten ihre Kennungen als reserviert. So bekommt kein schon gedrucktes Etikett eine Kennung ein zweites Mal.
 - **Bring!:** Zu welcher Liste in Home Assistant die gespiegelten Artikel gehören, kommt mit der Sicherung (17.5). Eine Sicherung aus 0.3.x weiß das nicht: Dann vergisst Stowly diese Artikel, ohne etwas abzuhaken, und spiegelt die offenen Einträge neu.
 - **Was wegfällt:** Produktbilder, die kein JPEG, PNG oder WebP sind oder deren Inhalt nicht dazu passt (das Produkt hat dann kein Bild; das Log nennt ihre Zahl), und Kopplungen eines Pi, die in der Sicherung noch offen waren: Sie gelten als abgebrochen, für den Pi einen neuen Kopplungscode erzeugen.
-- **Rückgängig:** Sieben Tage lang hebt Stowly die Datenbank von vor dem Zurückspielen auf (`/data/restore/previous.sqlite3`). Unter „Zurückspielen" stehen so lange **Rückgängig** (holt sie auf demselben Weg zurück, mit Neustart; auch das lässt sich wieder umkehren) und **Alte Datenbank löschen** (danach geht Rückgängig nicht mehr). Nach sieben Tagen löscht Stowly sie selbst. Stammt sie noch aus 0.7.x (zurückgespielt vor dem Update), bringt Rückgängig zuerst eine Kopie davon auf den eigenen Stand. Auch dann bleibt aus dem laufenden Stowly alles, was der erste Punkt nennt, samt den Zugängen für andere Programme. Die vier Schalter unter „Funktionen“ (Abschnitt 22) sind danach alle an; eine Datenbank aus 0.7.x kennt sie nicht.
+- **Rückgängig:** Sieben Tage lang hebt Stowly die Datenbank von vor dem Zurückspielen auf (`/data/restore/previous.sqlite3`). Unter „Zurückspielen" stehen so lange **Rückgängig** (holt sie auf demselben Weg zurück, mit Neustart; auch das lässt sich wieder umkehren) und **Alte Datenbank löschen** (danach geht Rückgängig nicht mehr). Nach sieben Tagen löscht Stowly sie selbst. Stammt sie noch aus 0.7.x (zurückgespielt vor dem Update), bringt Rückgängig zuerst eine Kopie davon auf den eigenen Stand. Auch dann bleibt aus dem laufenden Stowly alles, was der erste Punkt nennt, samt den Zugängen für andere Programme. Die Schalter unter „Funktionen“ (Abschnitt 22) sind danach alle an; eine Datenbank aus 0.7.x kennt sie nicht.
 
 **Erster Start auf einem neuen Rechner** (Umzug, Plattenausfall): „Willkommen bei Stowly" bietet neben dem ersten Passwort **Aus einer Sicherung wiederherstellen**:
 
@@ -556,7 +556,8 @@ Beim allerersten Image muss das Paket auf GitHub einmal öffentlich gestellt wer
 | Sicherungen, verschlüsselt | `/backups`, wenn dort ein eigener Ordner eingebunden ist (Docker Compose: die Zeile `- ./backups:/backups`; DSM: Abschnitt 19.4), sonst im Volume unter `/data/backups/` (Abschnitt 8.1); die geheimen Schlüssel dazu nur beim Haushalt |
 | Tokens aus der App: für Home Assistant und den Sensor; der API-Schlüssel für die Vorschläge von Claude | im Volume unter `/data/secrets/` (Ordner `0700`, Dateien `0600`); nicht in den Sicherungen (Abschnitte 17.2, 18.1, 21) |
 | Zurückspielen: die hochgeladene Datei, die geprüfte Kopie und 7 Tage lang die Datenbank von vor dem Zurückspielen (`previous.sqlite3`) | im Volume unter `/data/restore/` (`0700`); nicht in den Sicherungen (Abschnitt 8.3) |
-| Einstellungen des Servers | die fünf Variablen aus Abschnitt 3 in der Compose-Datei bzw. in den Einstellungen des Containers in DSM; alles, was in der App eingestellt wurde (Push-Kontakt, Updates, Sicherung, Adresse und Liste von Home Assistant, Modell und Tageszähler der Vorschläge von Claude, Stand der Einrichtung), in der Datenbank (`server_config`), das Passwort nur als Hash, die Tokens aus der App in `/data/secrets/` |
+| Rückrufe (seit 0.9.0): die zuletzt geladene Liste von lebensmittelwarnung.de | im Volume als `/data/recalls/feed.xml`; nicht in den Sicherungen, der Server lädt sie täglich neu (Abschnitt 25) |
+| Einstellungen des Servers | die fünf Variablen aus Abschnitt 3 in der Compose-Datei bzw. in den Einstellungen des Containers in DSM; alles, was in der App eingestellt wurde (Push-Kontakt, Updates, Sicherung, Adresse und Liste von Home Assistant, Modell und Tageszähler der Vorschläge von Claude, ausgeblendete Rückrufe, Stand der Einrichtung), in der Datenbank (`server_config`), das Passwort nur als Hash, die Tokens aus der App in `/data/secrets/` |
 | Zertifizierungsstelle und Zertifikat für HTTPS (Abschnitt 20) | im Volume unter `/data/tls/`; nicht in den Sicherungen, beim Umzug den ganzen Datenordner mitnehmen |
 | eigene Anpassungen: Ports, Netz des Proxys, Ordner der Sicherungen | in der Compose-Datei (Abschnitte 3, 4.3 und 8.1) |
 | die Zertifizierungsstelle für Home Assistant | im Volume als `/data/ha-ca.pem`, falls angelegt (Abschnitt 17.4) |
@@ -564,7 +565,7 @@ Beim allerersten Image muss das Paket auf GitHub einmal öffentlich gestellt wer
 
 Das Volume findet `docker volume inspect stowly-data` (unter Debian üblicherweise `/var/lib/docker/volumes/stowly-data/_data`). `docker compose down` lässt es bestehen; erst `docker compose down -v` löscht es und damit den ganzen Haushalt. Beim Container per Mausklick (Abschnitt 19) ist der Datenordner der Ordner, der unter `/data` eingebunden ist, etwa `docker/stowly`.
 
-**Was neben der Datenbank liegt** (`/data/tls`, `/data/secrets`, `/data/restore`, `/data/print`, eine `ha-ca.pem`), steht in keiner Sicherung. Wer umzieht, nimmt deshalb den ganzen Datenordner mit (Abschnitt 20.4). Sonst entsteht eine neue Zertifizierungsstelle, und die Tokens für Home Assistant und den Sensor sowie der API-Schlüssel für Anthropic sind neu einzutragen.
+**Was neben der Datenbank liegt** (`/data/tls`, `/data/secrets`, `/data/restore`, `/data/recalls`, `/data/print`, eine `ha-ca.pem`), steht in keiner Sicherung. Wer umzieht, nimmt deshalb den ganzen Datenordner mit (Abschnitt 20.4). Sonst entsteht eine neue Zertifizierungsstelle, und die Tokens für Home Assistant und den Sensor sowie der API-Schlüssel für Anthropic sind neu einzutragen.
 
 Im Log des Servers (`docker compose logs stowly`) stehen Zugriffe und Hinweise, nie Passwort, Tokens, API-Schlüssel oder ein geheimer Schlüssel. Von den Vorschlägen von Claude stehen dort nur Modell, Tokens und die Kennung der Anfrage, nie Vorratsliste, Wunsch oder Antwort.
 
@@ -583,6 +584,8 @@ Im Log des Servers (`docker compose logs stowly`) stehen Zugriffe und Hinweise, 
 | Scannen fehlt oder die App lässt sich nicht installieren | Die App läuft über `http://` statt über die HTTPS-Adresse (Abschnitt 6). |
 | Eine neue Version kommt nicht auf den Handys an | „Cache Assets" im Proxy ist an; Probe B4. |
 | Gescannte Produkte bleiben ohne Namen | Der Container kommt nicht ins Internet, oder Open Food Facts kennt den Barcode nicht; Probe A14. Der Name lässt sich immer von Hand eintragen. |
+| „Stowly erreicht lebensmittelwarnung.de … nicht“ auf der Seite Warnungen (seit 0.9.0) | Der Container kommt nicht ins Internet, oder das Portal antwortet seit zwei Tagen nicht. Stowly versucht es alle zwei Stunden; bisherige Hinweise bleiben stehen (Abschnitt 25). |
+| „Die Liste von lebensmittelwarnung.de sieht anders aus als erwartet …“ (seit 0.9.0) | Das Portal hat den Aufbau seiner Liste geändert. Hilft nur eine neuere Version von Stowly (Abschnitt 9). |
 | Nach dem Zurückspielen auf der Kommandozeile: Fehler „readonly database" im Log | Die Datei gehört nicht dem Benutzer des Containers. Nach Abschnitt 8.4 einspielen oder `chown 10001:10001` auf die Datei im Volume. |
 | Beim Zurückspielen: „Der Schlüssel passt nicht zu dieser Sicherung." | Die Sicherung ist für einen anderen Schlüssel verschlüsselt. Unter „Sicherung" zeigt „Schlüssel prüfen", ob ein aufgehobener Schlüssel zu den gespeicherten passt (Abschnitt 8.2). |
 | Unter „Zurückspielen" steht „Das Zurückspielen ist gescheitert: …" | Beim Neustart ging etwas schief; die bisherige Datenbank läuft weiter. Grund im Satz und im Log (Abschnitt 8.3). |
@@ -631,10 +634,10 @@ Im Log des Servers (`docker compose logs stowly`) stehen Zugriffe und Hinweise, 
 | Die Karte eines Druckers am Pi meldet „Der Browser sperrt die http-Adresse des Pi.“ (seit 0.8.0) | Stowly läuft über HTTPS, und daraus lässt der Browser keine Anfrage an eine http-Adresse zu (Mixed Content, Abschnitt 20.5). Fehlt beim Drucker unter „Bearbeiten“ die https-Adresse des Pi: neu koppeln. Bis dahin „Über die Seite des Druckers drucken“. |
 | Karte oder Editor meldet „… kann noch keine gedrehten Etiketten.“ (seit 0.8.0) | Die Gestaltung ist gedreht (Abschnitt 14.6), der Druckdienst auf dem Pi ist älter als 0.8.0. Steht „(zuletzt bekannt)“ dabei, urteilt Stowly nach der letzten Sichtung; ist der Pi inzwischen neuer, genügt einmal „Verbindung prüfen“ mit einem Gerät in seinem WLAN. Sonst den Pi neu koppeln („Raspberry Pi koppeln“, dann „Vorhandenen Drucker übernehmen“). Bis dahin bleiben seine Etiketten ausstehend; falsch gedruckt wird nichts. |
 | Das Drucker-Symbol neben der Wolke ist durchgestrichen oder zeigt ein Kreuz (seit 0.9.0) | Durchgestrichen: Dieses Gerät erreicht den Drucker gerade nicht, hat ihn aber in den letzten 7 Tagen erreicht; meist ist es in einem anderen WLAN als der Pi. Kreuz: Der Druckdienst antwortet, der Drucker druckt so nicht (aus, falsche Rolle, Druckdienst zu alt). Ein Tipp öffnet die Drucker-Seite; „Verbindung prüfen“ nennt Grund und Rat. Eine Zahl daneben sind eigene Etiketten, die auf einen Drucker warten, der nicht bereit ist. |
-| Das WLAN des Pi lässt sich nicht umschalten, oder der Pi ist danach nicht zu finden (seit 0.8.0) | [`../pi/README.md`](../pi/README.md), Fehlersuche (Zeilen zum WLAN) und Abschnitt 6. |
+| Das WLAN des Pi lässt sich nicht einrichten oder umschalten, oder der Pi ist danach nicht zu finden (seit 0.8.0) | [`../pi/README.md`](../pi/README.md), Fehlersuche (Zeilen zum WLAN) und Abschnitt 6. |
 | „Was koche ich?“, die Einkaufsliste oder die Statistik fehlt im Menü (seit 0.8.0) | Sie ist unter Einstellungen → „Funktionen“ ausgeschaltet, für alle Geräte (Abschnitt 22). Über ihre Adresse geöffnet, zeigt die Seite den Weg dorthin. |
 | Unter „KI-Vorschläge“ steht „Vorschläge von Claude sind in den Einstellungen unter „Funktionen“ ausgeschaltet …“ | Der Schalter unter „Funktionen“ ist aus (Abschnitt 22). Der Schlüssel bleibt gespeichert und gilt nach dem Einschalten wieder. |
-| „Die Schalter braucht Stowly 0.8.0 am Server. …“ | Die App ist neuer als der Server, etwa nach einem Rückweg auf 0.7.x. Der Schalter springt zurück; erst den Server aktualisieren (Abschnitt 9). |
+| Unter „Funktionen“: „Der Server ist älter als die App und kennt den Schalter noch nicht; …“ (0.8.x: „Die Schalter braucht Stowly 0.8.0 am Server. …“) | Die App ist neuer als der Server, etwa nach einem Rückweg auf eine ältere Version. Der Schalter springt zurück; erst den Server aktualisieren (Abschnitt 9), dann noch einmal versuchen. |
 | Ein Programm bekommt von `/api/read/v1/expiring` 401, ein Kalender 404 (seit 0.8.0) | Der Schlüssel stimmt nicht, ist von der anderen Art oder der Zugang ist gelöscht: neu anlegen (Abschnitt 23.1). Bei 401 auch prüfen, ob `Bearer` und ein Leerzeichen vor dem Schlüssel stehen. |
 | „Zu viele Abrufe mit diesem Zugang. …“ (429) | Mehr als 60 Abrufe in einer Minute mit einem Zugang, meist ein zu kurzes Intervall; bei Homepage zählt `refreshInterval` in Millisekunden. Je Programm einen eigenen Zugang nehmen (Abschnitt 23.1). |
 
@@ -732,7 +735,13 @@ Danach den Drucker neu einstecken. In der App: Treiber „Brother QL", Modell `Q
 
 Seit 0.3.0 koppelt man den Pi mit einem Befehl, den die App zeigt: im Einrichtungsassistenten (Abschnitt 19.2) oder unter Drucker → „Raspberry Pi koppeln". Der Pi lädt alles von Stowly, bekommt ein Zertifikat der CA von Stowly (Abschnitt 20), und der Drucker erscheint von selbst in der App. Für den Befehl muss Port 8010 im Heimnetz erreichbar sein. Eigene Anleitung samt Prüfliste und dem Weg von Hand: [`../pi/README.md`](../pi/README.md).
 
-**WLAN des Pi umschalten** (seit 0.8.0): Hat der Pi ein eigenes WLAN für den Keller (eingerichtet mit `access-point.sh`), schaltet ihn die App um: auf der Karte des Druckers „WLAN des Pi …“, dann „Heim-WLAN“ oder „Eigenes WLAN“, im eigenen WLAN dazu die „Reichweite“. Danach erreicht ihn nur ein Gerät im gewählten WLAN; bei fester Adresse im Heim-WLAN hat er im eigenen dieselbe. Kommt das eigene WLAN nicht hoch, kehrt der Pi von selbst ins Heim-WLAN zurück. Ein eigenes WLAN aus 0.7.x übernimmt `install.sh` beim Aktualisieren; hängt der Pi dabei über eine andere Schnittstelle im Heimnetz (meist ein Netzwerkkabel), bleibt es bei `10.71.83.1`; scheitert die Übernahme, läuft das alte eigene WLAN weiter, nur ohne Umschalten aus der App, bis `access-point.sh` es einrichtet ([`../pi/README.md`](../pi/README.md), Abschnitt 6, „Aus 0.7.x“). Einrichten, Umschalten von Hand, Reichweite und Fehlersuche: [`../pi/README.md`](../pi/README.md), Abschnitt 6 und „Reichweite“. Eigenes WLAN und Reichweite sind am Gerät noch nicht geprüft.
+**Eigenes WLAN des Pi einrichten** (seit 0.9.0): Steht der Pi dort, wo das Heim-WLAN nicht hinreicht, macht er sein eigenes. Eingerichtet wird es in der App, ohne Terminal: auf der Karte des Druckers „Verbindung prüfen“, dann „WLAN des Pi …“, Name und Passwort vergeben oder den Vorschlag nehmen und „Einrichten“. Danach zeigt Stowly beides einmal mit QR-Code für die anderen Handys; notieren, denn später zeigt es das Passwort nicht mehr. Ändern und Entfernen gehen im selben Dialog.
+
+- **Voraussetzung:** Der Pi ist nach dem Update auf 0.9.0 einmal neu gekoppelt (nur so bekommt er den neuen Druckdienst), er ist im Heim-WLAN, und das Gerät erreicht ihn über https. Das Passwort geht nur über HTTPS direkt an den Pi; über http schickt die App es nie, und der Server bekommt es nicht zu sehen.
+- **Passwort vergessen:** Ein Handy, das schon verbunden war, zeigt es in seinen WLAN-Einstellungen. Sonst die SD-Karte in einen PC stecken und auf der Boot-Partition eine leere Datei `stowly-heim-wlan` anlegen (mit oder ohne `.txt`), dann den Pi dort einschalten, wo das Heim-WLAN hinreicht: Er verbindet sich damit und löscht die Datei. Dort lässt sich ein neues Passwort setzen. Die Datei wirkt erst mit dem Druckdienst ab 0.9.0 und nicht bei einem eigenen WLAN aus 0.7.x, das noch nicht übernommen ist.
+- `access-point.sh` geht weiter und bleibt der Weg ohne App ([`../pi/README.md`](../pi/README.md), Abschnitt 6).
+
+**WLAN des Pi umschalten** (seit 0.8.0): Hat der Pi ein eigenes WLAN, schaltet ihn die App um: auf der Karte des Druckers „Verbindung prüfen“, dann „WLAN des Pi …“ und „Heim-WLAN“ oder „Eigenes WLAN“, im eigenen WLAN dazu die „Reichweite“. Danach erreicht ihn nur ein Gerät im gewählten WLAN; bei fester Adresse im Heim-WLAN hat er im eigenen dieselbe. Kommt das eigene WLAN nicht hoch, kehrt der Pi von selbst ins Heim-WLAN zurück. Ein eigenes WLAN aus 0.7.x übernimmt `install.sh` beim Aktualisieren; hängt der Pi dabei über eine andere Schnittstelle im Heimnetz (meist ein Netzwerkkabel), bleibt es bei `10.71.83.1`; scheitert die Übernahme, läuft das alte eigene WLAN weiter, nur ohne Umschalten aus der App, bis `access-point.sh` es einrichtet ([`../pi/README.md`](../pi/README.md), Abschnitt 6, „Aus 0.7.x“). Einrichten, Umschalten von Hand, Reichweite und Fehlersuche: [`../pi/README.md`](../pi/README.md), Abschnitt 6 und „Reichweite“. Das eigene WLAN läuft auf einem Pi Zero W; das Einrichten aus der App und die Reichweite sind am Gerät noch nicht geprüft.
 
 **Wer den Drucker zuletzt gesehen hat** (seit 0.9.0): Im Keller erreicht den Pi oft nur ein Handy. Es bringt mit, was es dort gesehen hat, und sobald seine App den Server wieder erreicht, zeigt die Karte des Druckers auf allen Geräten „Zuletzt gesehen … durch „<Gerät>““ mit Zustand, Rolle, Temperatur, SD-Karte und Speicher von diesem Moment. Dafür muss niemand drucken oder „Verbindung prüfen“ tippen: Solange Stowly offen ist, sieht die App von selbst nach dem Drucker, beim Öffnen, beim Wechsel des WLANs und alle 5 Minuten. Den Namen des Geräts ändert man unter Einstellungen → „Geräte“. Ist der Stand älter als einen Tag, steht das dabei.
 
@@ -756,7 +765,7 @@ Kleiner als die bisherige Stufe „klein“ wird der QR-Code absichtlich nicht (
 
 ## 15. Benachrichtigungen (Web-Push)
 
-Stowly schickt selbst Benachrichtigungen an die Handys, über die Push-Dienste der Browser (Apple, Google, Mozilla, Microsoft), ohne fremden Dienst dazwischen: einmal am Tag eine Nachricht „nur Neues" (15.1), dazu auf Wunsch eine Testnachricht.
+Stowly schickt selbst Benachrichtigungen an die Handys, über die Push-Dienste der Browser (Apple, Google, Mozilla, Microsoft), ohne fremden Dienst dazwischen: einmal am Tag eine Nachricht „nur Neues" (15.1), je neuer Version eine (Abschnitt 9), seit 0.9.0 nach dem täglichen Abruf der Rückrufe eine über neue Treffer (Abschnitt 25), dazu auf Wunsch eine Testnachricht.
 
 **Einrichten:** in der App unter Einstellungen → „Einrichtung und Zugang“ den Kontakt für Push eintragen, im Assistenten im Schritt „Benachrichtigungen“ (Abschnitt 19.2).
 
@@ -934,6 +943,7 @@ rest:
         json_attributes:
           - today
           - expired
+          - recalled
           - total
           - next
           - shopping
@@ -956,6 +966,8 @@ template:
         unique_id: stowly_message
         state: "{{ state_attr('sensor.stowly', 'message') }}"
 ```
+
+Seit 0.9.0 nennt die Zusammenfassung dazu `recalled`: Packungen, zu denen ein Rückruf passt (Abschnitt 25). Wer das YAML schon vor 0.9.0 übernommen hat, ergänzt dafür `- recalled` unter `json_attributes`.
 
 Danach HA neu starten (oder unter Entwicklerwerkzeuge „REST-Entitäten neu laden"). Der Sensor `sensor.stowly` aktualisiert sich alle fünf Minuten. Der Satz hat höchstens 255 Zeichen, die Listen höchstens fünf Einträge mit je höchstens 40 Zeichen: So passen auch die Vorlagen-Sensoren in die Grenze von HA für den Zustand einer Entität.
 
@@ -1239,13 +1251,14 @@ Ein Proxy aus der Umgebung des Containers (`HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PRO
 
 ## 22. Funktionen ein- und ausschalten
 
-Seit 0.8.0 lassen sich vier Teile von Stowly für den ganzen Haushalt ausblenden: in der App unter Einstellungen → „Funktionen“. Gelöscht wird dabei nichts; wieder eingeschaltet, ist alles wie vorher da.
+Seit 0.8.0 lassen sich Teile von Stowly für den ganzen Haushalt ausblenden: in der App unter Einstellungen → „Funktionen“. Vom Bestand wird dabei nichts gelöscht; wieder eingeschaltet, ist alles wie vorher da.
 
 | Schalter | Ausgeschaltet |
 |---|---|
 | „Was koche ich?“ | Es fehlen der Menüpunkt, der Knopf „Was koche ich daraus?“ bei den Warnungen und in den Einstellungen der Abschnitt „KI-Vorschläge“. Die Seite `/kochen` zeigt nur den Weg zum Schalter. Die Vorschläge von Claude sind damit ebenfalls aus. |
 | „Vorschläge von Claude“ | Auf „Was koche ich?“ bleiben Zutaten und Such-Links; nichts geht an Anthropic. Ein gespeicherter API-Schlüssel bleibt. Bedienen lässt sich der Schalter nur, wenn „Was koche ich?“ an ist. |
 | „Einkaufsliste“ | Es fehlen die Liste im Menü samt Zahl, ihre Kachel im Bestand, alle Knöpfe „Auf die Einkaufsliste“ und das Feld „Mindestbestand“; dessen Wert bleibt, und der Bestand zeigt weiter, was zum Mindestbestand fehlt („fehlt …“, „Unter Mindestbestand“). Die Seite `/einkaufsliste` zeigt den Weg zum Schalter. Die Einträge bleiben. |
+| „Rückrufe prüfen“ (seit 0.9.0) | Der Server lädt die Liste von lebensmittelwarnung.de nicht mehr und löscht die gespeicherte; Hinweise und Push dazu entfallen (Abschnitt 25). Was als „nicht betroffen“ ausgeblendet war, bleibt es nach dem Einschalten. |
 | „Statistik“ | Es fehlen Symbol und Menüeintrag; die Seite `/statistik` zeigt den Weg zum Schalter. Wieder an, zählt sie auch die Zeit dazwischen. |
 
 **Wann es wirkt:**
@@ -1253,7 +1266,7 @@ Seit 0.8.0 lassen sich vier Teile von Stowly für den ganzen Haushalt ausblenden
 - Auf dem Gerät, an dem der Schalter umgelegt wird, sofort, auch ohne Verbindung.
 - Auf den anderen Geräten beim nächsten Abgleich, meist beim Öffnen der App.
 - Eine ältere App, die noch im Speicher eines Handys liegt, kennt die Schalter nicht und zeigt alles, bis sie sich aktualisiert hat (Abschnitt 9).
-- Ein Server vor 0.8.0 lehnt die Änderung ab, und der Schalter springt zurück. Die App sagt es unter „Funktionen“ („Die Schalter braucht Stowly 0.8.0 am Server. …“) und im Sync-Status („Das Umlegen der Schalter unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt sie nicht.“).
+- Ein älterer Server, der einen Schalter noch nicht kennt, lehnt die Änderung ab, und der Schalter springt zurück. Die App sagt es unter „Funktionen“ („Der Server ist älter als die App und kennt den Schalter noch nicht; …“) und im Sync-Status („Das Umlegen eines Schalters unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als die App und kennt ihn noch nicht.“).
 
 **Was der Server dazu tut:**
 
@@ -1295,6 +1308,7 @@ Die App dafür über ihre HTTPS-Adresse öffnen: Dann stimmt die angezeigte Adre
   "soon": 2,
   "ok": 0,
   "count": 2,
+  "recalled": 0,
   "truncated": false,
   "updated_at": "2026-12-14T06:30:00.000Z",
   "items": [
@@ -1332,7 +1346,7 @@ Die App dafür über ihre HTTPS-Adresse öffnen: Dann stimmt die angezeigte Adre
 }
 ```
 
-- **Je Eintrag** ein Produkt mit einem MHD in einer Zone. `name` und `label` sind fertig zum Anzeigen, `packages` nennt die Packungs-IDs, älteste zuerst. Oben stehen die Zahlen der Packungen (`expired`, `soon`, `ok`) und der Einträge (`count`).
+- **Je Eintrag** ein Produkt mit einem MHD in einer Zone. `name` und `label` sind fertig zum Anzeigen, `packages` nennt die Packungs-IDs, älteste zuerst. Oben stehen die Zahlen der Packungen (`expired`, `soon`, `ok`) und der Einträge (`count`), seit 0.9.0 auch die der Packungen im ganzen Bestand, zu denen ein Rückruf passt (`recalled`, Abschnitt 25).
 - **Reihenfolge:** frühestes MHD zuerst. Höchstens 500 Einträge; mehr zeigt `truncated`, die Zahlen oben zählen trotzdem alles.
 - **Ohne Parameter** kommt, was auf der Seite Warnungen steht: bald Ablaufendes nach der Vorlaufzeit je Produkt und alles Abgelaufene.
 - **Parameter**, an die Adresse angehängt (etwa `?days=7&expired=exclude`):
@@ -1380,6 +1394,7 @@ widget:
     limit: 8
 ```
 
+- **Rückrufe** (seit 0.9.0): In der Kachel zeigt ein weiterer Eintrag unter `mappings` mit `field: recalled` und `label: Rückruf`, wie viele Packungen betroffen sein könnten (Abschnitt 25).
 - `name` steht links („2× Joghurt“), `label` rechts („Kühlschrank · heute“).
 - **Für Listen** `expired=exclude` setzen, gern zusammen mit `days` (etwa `?days=7&expired=exclude`): Sonst stehen die ältesten abgelaufenen Packungen oben. `days` allein lässt Abgelaufenes in der Liste (Vorgabe `include`).
 - `refreshInterval` zählt in Millisekunden; ohne die Zeile fragt Homepage alle 10 Sekunden. 300000 sind fünf Minuten.
@@ -1486,6 +1501,41 @@ Seit 0.8.0 fragt Stowly beim Entnehmen nicht mehr nach dem Grund:
 - Beim Scannen bleibt es, wie es war: Die Packung gilt als verbraucht, und der Knopf „Entsorgt“ ändert das gleich.
 
 Für die Statistik zählt falsch Erfasstes deshalb als verbraucht oder entsorgt, bis sein Grund in der Lösch-Historie auf „falsch erfasst“ steht.
+
+## 25. Rückrufe prüfen
+
+Seit 0.9.0 lädt der Server einmal am Tag die öffentliche Liste der Lebensmittelwarnungen von lebensmittelwarnung.de und vergleicht sie bei sich mit dem Bestand. Passt eine Meldung, steht es auf allen Geräten. Ab Werk ist das an; abschalten lässt es sich unter Einstellungen → „Funktionen“ → „Rückrufe prüfen“ (Abschnitt 22) oder zusammen mit Open Food Facts über `STOWLY_OFF_ENABLED=0` (Abschnitt 3).
+
+**Zwei Stufen:**
+
+| Hinweis | Wann |
+|---|---|
+| „Rückruf“ (rot) | Barcode und MHD der Packung stehen in der Meldung. |
+| „Rückruf prüfen“ (gelb) | Name und MHD passen zur Meldung. Oder der Barcode steht darin, aber das MHD fehlt oder ist nur ein Monat. |
+
+- Die meisten Meldungen nennen in der Liste keinen Barcode. Deshalb ist „Rückruf prüfen“ der Normalfall: eine Vermutung, die der Blick auf Hersteller und Charge klärt.
+- Passt das MHD nicht, kommt kein Hinweis. Bundesland und Packungsgröße spielen keine Rolle.
+- **Kein Hinweis heißt nicht, dass es keinen Rückruf gibt.** Manche Meldungen nennen kein lesbares MHD, und Stowly kennt nur, was im Bestand steht. Der Fuß der Seite Warnungen sagt, wie viele Meldungen sich vergleichen ließen.
+
+**Wo es steht:**
+
+- **Warnungen**, ganz oben: je Meldung eine Karte mit den eigenen Packungen und dem, was die Meldung zu Grund, Hersteller, MHD und Charge sagt, dazu ihr Datum und ein Link. So lässt sich am Regal vergleichen, auch ohne Verbindung.
+- **Kopfzeile und Menü:** Die Zahl bei den Warnungen zählt diese Packungen mit, jede nur einmal; bei einem „Rückruf“ ist sie rot.
+- **Bestand:** ein Hinweis über den Kennzahlen und ein Kennzeichen an der Zeile des Produkts, unter „Details“ auch an der Charge.
+- **Push:** nach dem täglichen Abruf eine Nachricht über neue Treffer, mehrere zusammen in einer, auf Geräten mit Benachrichtigungen (Abschnitt 15).
+- **Home Assistant und andere Programme:** die Zahl `recalled` (Abschnitte 18.2 und 23.2).
+- **„Was koche ich?“** lässt diese Packungen aus; andere vom selben Produkt bleiben.
+
+**Was zu tun ist:**
+
+- **„Nicht betroffen“** blendet den Hinweis für diese Packungen auf allen Geräten aus, auch ohne Verbindung. Ändert das Portal die Meldung, kommt er wieder. „Wieder zeigen“ am Fuß der Seite holt Ausgeblendetes zurück.
+- **„Entnehmen“** bucht die Packungen als entsorgt.
+
+**Wann geprüft wird:** abends zwischen 17 und 19 Uhr, das erste Mal zwischen 8 und 21 Uhr, sobald etwas im Bestand ist; nach einem Fehler frühestens zwei Stunden später. Was dazwischen eingelagert wird, vergleicht der Server sofort mit der gespeicherten Liste. Klappt der Abruf zwei Tage lang nicht, sagt es die Seite Warnungen.
+
+**Was nach außen geht:** ein Abruf am Tag an eine feste Adresse, für alle gleich. Das Portal sieht die Internetadresse des Anschlusses und „Stowly“ mit der Version. Kein Barcode, kein Name und kein MHD verlässt den Server. Erst wer den Link zur Meldung öffnet, ruft sie mit dem eigenen Gerät ab.
+
+Technisch: [`integrationen.md`](integrationen.md), Abschnitt 15.
 
 ## Prüfliste für die Zielumgebung
 

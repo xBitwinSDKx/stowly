@@ -188,3 +188,14 @@ Der Server importiert `PrintService` für seine eigenen Drucker und bindet diese
 - **Web Bluetooth:** `getDevices()` (dauerhafte Freigabe) steht in Chrome nur hinter einem Schalter; ohne ihn ist in jeder neuen Sitzung eine Geräteauswahl nötig. Safari und Firefox haben die API nicht. Der Brother QL-820NWBc spricht klassisches Bluetooth (SPP), kein GATT.
 - **Web Serial über Bluetooth RFCOMM:** Chrome Desktop ab 117, Chrome für Android ab 138. Das Gerät muss im System gekoppelt sein. Chromium speichert die Freigabe für Bluetooth-Ports dauerhaft (Schlüssel ist die Geräteadresse), `getPorts()` liefert den Port danach ohne Nachfrage. Safari hat die API nicht.
 - **Folge:** Auf Android wäre Druck ohne Nachfrage mit dem QL-820NWBc machbar, auf dem iPhone nicht. Der Weg bräuchte Rendering und Brother-Raster im Browser (es gibt `@thermal-label/brother-ql-core`, MIT, ein Maintainer). Entscheidung des Anwenders: nicht in Stufe 1.
+
+## 12. Rückrufe (Stand 26.12.2026)
+
+Grundlage für den Abgleich seit 0.9.0 ([`integrationen.md`](integrationen.md), Abschnitt 15).
+
+- **Quelle:** Maschinenlesbar bietet lebensmittelwarnung.de nur RSS-Feeds, einen davon nur für Lebensmittel. Je Meldung stehen darin Titel, Adresse, Zeitpunkt und als HTML die Felder Name für Name: Grund, Hersteller, Haltbarkeit, Charge und weitere. Eine JSON-Schnittstelle gibt es nicht; die der früheren App antwortet mit 410.
+- **Gezählt** an allen 233 geltenden Meldungen zu Lebensmitteln: 210 (90 %) nennen ein lesbares MHD, 6 (2,6 %) einen gültigen Barcode. Das MHD ist immer Freitext, oft mit mehreren Angaben, einen Barcode gibt es als eigenes Feld nirgends. Auf den Einzelseiten steht er öfter (Stichprobe von 83: bei 30 %).
+- **Folge:** Barcode und MHD zusammen träfen fast nie. Deshalb die zweite Stufe über Name und MHD.
+- **Wie oft das danebenliegt,** simuliert mit 1626 Produktnamen aus Open Food Facts und gewürfelten MHD: MHD allein passt im Mittel zu 3,7 Meldungen, der Name allein trifft 5,6 % der Produkte; beides ist unbrauchbar. Zusammen sind es mit dem fertigen Code 0,10 falsche Hinweise je 100 Packungen, bei Namen ohne Marke 0,27.
+- **Gegenprobe:** Von 22 Meldungen, deren Barcode Open Food Facts kennt, findet die Regel 19 schon über Name und MHD.
+- **Takt:** 85 % der Meldungen mit Uhrzeit erscheinen vor 17 Uhr, etwa jede dritte wird später geändert. Deshalb ein Abruf am Abend, und ein geänderter Eintrag gilt als neu.
