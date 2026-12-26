@@ -11,7 +11,9 @@ Es darf dazukommen, was eine ältere App nicht liest und nicht schicken muss:
 
 * neue Pfade und Methoden und neue Modelle;
 * neue Felder eines Modells, die keine Pflicht sind (``required`` bleibt, wie es war);
-* neue Werte einer Aufzählung, aber nur die aus ``ADDED``, je mit Begründung.
+* neue Werte einer Aufzählung, aber nur die aus ``ADDED``, je mit Begründung;
+* neue Befehle, aber nur die aus ``NEW_COMMANDS``: Eine ältere App schickt sie nicht, und ein älterer Server lehnt
+  genau diesen einen Befehl ab (docs/sync-protokoll.md, 6.5).
 
 Alles andere scheitert: was fehlt, umbenannt ist oder einen anderen Typ, andere Grenzen oder ein anderes Muster
 hat, und jede Änderung an einer Operation, die 0.8.0 kennt (Parameter, Rumpf, Antworten). Beschreibungen, Titel
@@ -48,6 +50,8 @@ FORWARDED = {
 # Neue Werte einer Aufzählung, die eine ältere App vorfinden kann: je Stelle (wie ``differences`` sie nennt, etwa
 # ``Modelle.LabelQrSide.enum``) der Wert und warum eine App von 0.8.0 damit zurechtkommt. Zurzeit keiner.
 ADDED: dict[str, dict[str, str]] = {}
+# Neue Befehle: je Art das Modell der Nutzlast. Die bekannten müssen bleiben, wie sie waren.
+NEW_COMMANDS = {"recall.dismiss": "CmdRecallDismiss"}
 METHODS = ("get", "put", "post", "patch", "delete")
 
 
@@ -138,6 +142,22 @@ def at(schemas: dict[str, Any], where: str) -> Any:
     return node
 
 
+def without_new_commands(schemas: dict[str, Any]) -> dict[str, Any]:
+    """``schemas``, in ``Command`` nur die Befehle, die nicht unter ``NEW_COMMANDS`` stehen."""
+    command = schemas["Command"]
+    added = [{"$ref": f"#/components/schemas/{model}"} for model in NEW_COMMANDS.values()]
+    mapping = command["discriminator"]["mapping"]
+    known = {kind: ref for kind, ref in mapping.items() if kind not in NEW_COMMANDS}
+    return {
+        **schemas,
+        "Command": {
+            **command,
+            "discriminator": {**command["discriminator"], "mapping": known},
+            "oneOf": [variant for variant in command["oneOf"] if variant not in added],
+        },
+    }
+
+
 @pytest.fixture(scope="module")
 def old() -> dict[str, Any]:
     contract = json.loads(FIXTURE.read_text("utf-8"))
@@ -165,8 +185,9 @@ def test_every_route_is_still_there_unchanged(old: dict[str, Any], new: dict[str
 
 def test_every_model_keeps_its_fields(old: dict[str, Any], new: dict[str, Any]) -> None:
     """Dieselben Modelle wie in 0.8.0, je mit denselben Feldern, Typen und derselben Pflicht. Neu dürfen Modelle
-    und Felder ohne Pflicht sein, in Aufzählungen nur die Werte aus ``ADDED``."""
-    found = _names(old["components"]["schemas"], new["components"]["schemas"], "Modelle", "schemas")
+    und Felder ohne Pflicht sein, in Aufzählungen nur die Werte aus ``ADDED``, Befehle nur aus ``NEW_COMMANDS``."""
+    schemas = without_new_commands(new["components"]["schemas"])
+    found = _names(old["components"]["schemas"], schemas, "Modelle", "schemas")
     assert not found, f"{len(found)} Abweichungen vom Vertrag von {OLD_VERSION}:\n" + "\n".join(found)
 
 
@@ -186,6 +207,21 @@ def test_every_allowed_new_value_is_new_and_used(old: dict[str, Any], new: dict[
             assert value not in before, f"{where}: {value} gab es schon in {OLD_VERSION}"
             assert value in after, f"{where}: {value} steht nicht mehr im Vertrag"
             assert reason.strip(), f"{where}: {value} ohne Begründung"
+
+
+def test_every_allowed_new_command_is_new_and_used(old: dict[str, Any], new: dict[str, Any]) -> None:
+    """``NEW_COMMANDS`` nennt nur Befehle, die 0.8.0 nicht kennt und dieser Vertrag hat, und nur sie fallen beim
+    Vergleich weg."""
+    before = old["components"]["schemas"]["Command"]["discriminator"]["mapping"]
+    after = new["components"]["schemas"]["Command"]["discriminator"]["mapping"]
+    for kind, model in NEW_COMMANDS.items():
+        assert kind not in before, f"{kind} gab es schon in {OLD_VERSION}"
+        assert after.get(kind) == f"#/components/schemas/{model}", f"{kind} steht nicht mehr im Vertrag"
+
+    compared = without_new_commands(new["components"]["schemas"])["Command"]
+    assert after.keys() - compared["discriminator"]["mapping"].keys() == NEW_COMMANDS.keys()
+    kept = {variant["$ref"] for variant in compared["oneOf"]}
+    assert kept == set(compared["discriminator"]["mapping"].values())
 
 
 def test_the_comparison_finds_what_would_trouble_an_old_app(monkeypatch: pytest.MonkeyPatch) -> None:

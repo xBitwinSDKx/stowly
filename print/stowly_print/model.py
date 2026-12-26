@@ -220,13 +220,16 @@ class NetworkInfo:
     # oft Familiennamen. Im eigenen WLAN heißt es wie own_ssid.
     mode: NetworkMode
     address: str | None  # IPv4-Adresse von wlan0; None = keine
-    own_ssid: str | None  # Name des eigenen WLANs; None = nicht eingerichtet, dann kein Umschalten
+    own_ssid: str | None  # Name des eigenen WLANs; None = noch nicht eingerichtet, dann kein Umschalten
     power: RadioPower  # Reichweite im eigenen WLAN; gilt nur dort
     switching: bool  # ein Wechsel läuft gerade
     persistent: bool  # der Modus gilt auch nach Strom aus und an; False = nur bis dahin (Schreibschutz)
     # Warum der letzte Wechsel scheiterte, als deutscher Satz; None = keiner. Nur feste Sätze des Helfers am
     # Pi, nie Teile eines Auftrags oder Ausgaben von nmcli oder hostapd.
     error: str | None
+    # Seit 0.9.0: Der Dienst nimmt POST /v1/network/setup an. Fehlt die Angabe, ist es ein Druckdienst 0.8.0, und
+    # das eigene WLAN lässt sich nur mit access-point.sh einrichten.
+    can_set_up: bool = False
 
 
 @dataclass(frozen=True)
@@ -245,6 +248,31 @@ class NetworkRequest:
 
     mode: NetworkMode | None = None
     power: RadioPower | None = None
+
+
+@dataclass(frozen=True)
+class NetworkSetup:
+    """``POST /v1/network/setup`` (seit 0.9.0, nur am Pi, nur über HTTPS): das eigene WLAN einrichten, ändern oder
+    mit ``remove`` entfernen. Gesendet wie ``NetworkRequest``. Umgeschaltet wird dabei nicht: Der Pi bleibt im
+    Heim-WLAN, bis ein ``NetworkRequest`` kommt.
+
+    Was fehlt, bleibt. Beim ersten Einrichten sind ``ssid`` und ``password`` Pflicht, sonst gelten Kanal 6 und
+    Land DE. Ein mit ``access-point.sh --hidden`` verstecktes WLAN bleibt versteckt.
+
+    Antwort 200 mit ``NetworkInfo``, erst wenn gespeichert ist; ``own_ssid`` ist dann der neue Name, nach dem
+    Entfernen null. 404: Dieser Druckdienst kann es nicht (wie bei ``NetworkRequest``). 409 ``network_conflict``
+    mit ``details.reason``: ``https_required`` (kam über http, geprüft vor Token und Rumpf), ``own_active`` (geht
+    nur im Heim-WLAN), ``switching``, ``takeover_unfinished`` (Reste des eigenen WLANs aus 0.7), ``setup_failed``
+    (nicht gespeichert), ``no_answer`` (der Helfer hat nicht rechtzeitig geantwortet; ob gespeichert ist, zeigt
+    ``own_ssid`` später) oder ``unavailable``. 401 wie bei Aufträgen. 400 ``invalid_request``: nichts angegeben oder
+    ein ungültiger Wert; die Meldung nennt nie einen Wert."""
+
+    ssid: str | None = None  # 1 bis 32 druckbare ASCII-Zeichen
+    # 8 bis 63 druckbare ASCII-Zeichen. Steht nie in einer Antwort, einem Log oder NetworkInfo.
+    password: str | None = dataclasses.field(default=None, repr=False)
+    channel: int | None = None  # 1 bis 13
+    country: str | None = None  # zwei Großbuchstaben, z. B. DE
+    remove: bool = False  # true = entfernen; die übrigen Angaben zählen dann nicht
 
 
 @dataclass(frozen=True)

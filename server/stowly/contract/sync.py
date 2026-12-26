@@ -21,6 +21,7 @@ from stowly.contract.entities import (
     Uuid,
     Zone,
 )
+from stowly.contract.recalls import RecallState
 
 
 class CommandStatus(StrEnum):
@@ -108,5 +109,14 @@ class SyncResponse(Model):
         description=(
             "Seit 0.9.0: die neuere Version von Stowly, die auf GitHub bereitsteht (docs/integrationen.md, 10.2). "
             "null = keine, die Suche ist aus, ein Update läuft gerade, oder der Server konnte es nicht feststellen."
+        ),
+    )
+    recalls: RecallState | None = Field(
+        default=None,
+        description=(
+            "Seit 0.9.0: Meldungen von lebensmittelwarnung.de, die zu Packungen im Bestand passen "
+            "(docs/integrationen.md, Abschnitt 15), berechnet nach den Befehlen dieser Anfrage. null = der Server "
+            "prüft nicht (STOWLY_OFF_ENABLED=0) oder konnte es nicht feststellen. Sind sie in den Einstellungen aus "
+            "(recalls_enabled), kommt ein leerer Stand."
         ),
     )

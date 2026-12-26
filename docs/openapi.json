@@ -1284,6 +1284,53 @@
         ],
         "type": "object"
       },
+      "CmdRecallDismiss": {
+        "additionalProperties": false,
+        "description": "„Nicht betroffen“ (seit 0.9.0, weiter Protokoll 2: ein älterer Server lehnt nur diesen Befehl ab): blendet\nden Hinweis auf eine Meldung für diese Packungen auf allen Geräten aus oder zeigt ihn wieder. Es gilt, was der\nServer zuletzt verarbeitet. Eine Meldung oder Packung, die es nicht mehr gibt, ist kein Fehler.",
+        "properties": {
+          "at": {
+            "description": "Wann der Anwender die Änderung gemacht hat (Geräteuhr, UTC).",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+            "type": "string"
+          },
+          "dismissed": {
+            "default": true,
+            "description": "true = ausblenden, false = wieder zeigen.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Kennung des Befehls (UUID v4, vom Gerät erzeugt). Der Server führt sie höchstens einmal aus.",
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "type": "string"
+          },
+          "key": {
+            "description": "RecallHit.key: Eine geänderte Meldung hat einen neuen.",
+            "pattern": "^[0-9a-f]{16}$",
+            "type": "string"
+          },
+          "package_ids": {
+            "items": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array"
+          },
+          "type": {
+            "const": "recall.dismiss",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "at",
+          "type",
+          "key",
+          "package_ids"
+        ],
+        "type": "object"
+      },
       "CmdSettingsUpdate": {
         "additionalProperties": false,
         "properties": {
@@ -1594,6 +1641,7 @@
             "product.merge": "#/components/schemas/CmdProductMerge",
             "product.remove_barcode": "#/components/schemas/CmdProductRemoveBarcode",
             "product.update": "#/components/schemas/CmdProductUpdate",
+            "recall.dismiss": "#/components/schemas/CmdRecallDismiss",
             "settings.update": "#/components/schemas/CmdSettingsUpdate",
             "shopping_item.create": "#/components/schemas/CmdShoppingItemCreate",
             "shopping_item.delete": "#/components/schemas/CmdShoppingItemDelete",
@@ -1670,6 +1718,9 @@
           },
           {
             "$ref": "#/components/schemas/CmdShoppingItemDelete"
+          },
+          {
+            "$ref": "#/components/schemas/CmdRecallDismiss"
           }
         ]
       },
@@ -2911,6 +2962,12 @@
             ],
             "description": "Das nächste ablaufende Produkt; null = keines."
           },
+          "recalled": {
+            "default": 0,
+            "description": "Seit 0.9.0: Packungen im Bestand mit Hinweis auf einen Rückruf (docs/integrationen.md, Abschnitt 15), beide Stufen, ohne ausgeblendete. 0 auch, wenn der Server nicht prüft.",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "shopping": {
             "description": "Offene Einträge der Einkaufsliste.",
             "minimum": 0.0,
@@ -3120,7 +3177,7 @@
       },
       "HouseholdSettings": {
         "additionalProperties": false,
-        "description": "Einstellungen des Haushalts; gelten für alle Geräte. Die Schalter ``*_enabled`` gibt es seit\n0.8.0; fehlt einer (älterer Server, ältere Sicherung), gilt er als an.",
+        "description": "Einstellungen des Haushalts; gelten für alle Geräte. Die Schalter ``*_enabled`` gibt es seit\n0.8.0 (``recalls_enabled`` seit 0.9.0); fehlt einer (älterer Server, ältere Sicherung), gilt er als an.",
         "properties": {
           "ai_enabled": {
             "default": true,
@@ -3160,6 +3217,11 @@
               }
             ],
             "description": "Primärzone; null = erste Zone der Reihenfolge."
+          },
+          "recalls_enabled": {
+            "default": true,
+            "description": "Seit 0.9.0: Rückrufe prüfen ist an. Aus = der Server lädt die Liste von lebensmittelwarnung.de nicht mehr, löscht die gespeicherte und nennt keine Hinweise.",
+            "type": "boolean"
           },
           "shopping_enabled": {
             "default": true,
@@ -5375,6 +5437,12 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "recalled": {
+            "default": 0,
+            "description": "Seit 0.9.0: Packungen im ganzen Bestand mit Hinweis auf einen Rückruf, unabhängig von den Filtern; wie HaSummary.recalled.",
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "soon": {
             "description": "Packungen im Ergebnis mit state soon, ebenso: dieselbe Warnstufe wie auf der Seite Warnungen und in HaSummary.",
             "minimum": 0.0,
@@ -5631,6 +5699,201 @@
         "required": [
           "tokens",
           "limit"
+        ],
+        "type": "object"
+      },
+      "RecallBasis": {
+        "description": "Worauf der Hinweis beruht; danach richtet sich der Satz in der App.",
+        "enum": [
+          "barcode",
+          "name"
+        ],
+        "type": "string"
+      },
+      "RecallHit": {
+        "additionalProperties": false,
+        "description": "Eine Meldung und die Packungen im Bestand, zu denen sie passt. Passen Packungen in verschiedener Stufe oder\naus verschiedenem Grund, steht die Meldung mehrmals da, je Stufe und Grund einmal.",
+        "properties": {
+          "basis": {
+            "$ref": "#/components/schemas/RecallBasis"
+          },
+          "best_before": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Haltbarkeit im Wortlaut, oft mehrere Angaben."
+          },
+          "date": {
+            "description": "Datum der Meldung in der Zeitzone des Servers.",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+            "type": "string"
+          },
+          "dismissed_ids": {
+            "description": "Davon: vom Haushalt als „nicht betroffen“ ausgeblendet (recall.dismiss).",
+            "items": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "key": {
+            "description": "Kurzhash aus Adresse und Zeitpunkt der Meldung. Ändert das Portal sie, ist er neu, und ein ausgeblendeter Hinweis erscheint wieder.",
+            "pattern": "^[0-9a-f]{16}$",
+            "type": "string"
+          },
+          "level": {
+            "$ref": "#/components/schemas/RecallLevel"
+          },
+          "lots": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Charge oder Los im Wortlaut."
+          },
+          "manufacturer": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Hersteller oder Inverkehrbringer."
+          },
+          "package_ids": {
+            "description": "Packungen im Bestand, zu denen die Meldung passt, auch ausgeblendete; nach MHD, dann nach Kennung.",
+            "items": {
+              "pattern": "^[0-9A-HJKMNP-TV-Z]{5}$",
+              "type": "string"
+            },
+            "maxItems": 500,
+            "minItems": 1,
+            "type": "array"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 500,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Grund der Meldung, wie das Portal ihn nennt, gekürzt; null = nennt sie nicht. Ebenso die nächsten drei."
+          },
+          "title": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "url": {
+            "description": "Adresse der Meldung, immer unter https://www.lebensmittelwarnung.de/.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "level",
+          "basis",
+          "title",
+          "url",
+          "date",
+          "reason",
+          "manufacturer",
+          "best_before",
+          "lots",
+          "package_ids",
+          "dismissed_ids"
+        ],
+        "type": "object"
+      },
+      "RecallLevel": {
+        "enum": [
+          "recall",
+          "check"
+        ],
+        "type": "string"
+      },
+      "RecallProblem": {
+        "description": "Warum der Server gerade nicht prüfen kann.",
+        "enum": [
+          "unreachable",
+          "format"
+        ],
+        "type": "string"
+      },
+      "RecallState": {
+        "additionalProperties": false,
+        "description": "Was der Server über Rückrufe weiß. Sind sie in den Einstellungen aus (``recalls_enabled``), ist alles leer.",
+        "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Letzter gelungener Abruf der Liste; null = noch keiner oder ausgeschaltet."
+          },
+          "compared": {
+            "description": "Davon: Meldungen mit lesbarem MHD oder Barcode. Nur sie lassen sich vergleichen.",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "hits": {
+            "description": "Erst recall, dann check, darin die neueste Meldung zuerst.",
+            "items": {
+              "$ref": "#/components/schemas/RecallHit"
+            },
+            "maxItems": 20,
+            "type": "array"
+          },
+          "more": {
+            "description": "Weitere Hinweise, die wegen der Grenze nicht in hits stehen.",
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecallProblem"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Gesetzt, wenn der letzte Versuch scheiterte und es noch keinen gelungenen gibt oder der letzte 48 Stunden her ist. Die Hinweise bleiben dabei stehen."
+          },
+          "reports": {
+            "description": "Meldungen in der Liste.",
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "checked_at",
+          "problem",
+          "reports",
+          "compared",
+          "hits",
+          "more"
         ],
         "type": "object"
       },
@@ -6356,6 +6619,10 @@
               }
             ]
           },
+          "can_set_up": {
+            "default": false,
+            "type": "boolean"
+          },
           "error": {
             "anyOf": [
               {
@@ -6426,6 +6693,57 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/ServiceRadioPower"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "ServiceNetworkSetup": {
+        "additionalProperties": false,
+        "description": "``POST /v1/network/setup`` (seit 0.9.0, nur am Pi, nur über HTTPS): das eigene WLAN einrichten, ändern oder\nmit ``remove`` entfernen. Gesendet wie ``NetworkRequest``. Umgeschaltet wird dabei nicht: Der Pi bleibt im\nHeim-WLAN, bis ein ``NetworkRequest`` kommt.\n\nWas fehlt, bleibt. Beim ersten Einrichten sind ``ssid`` und ``password`` Pflicht, sonst gelten Kanal 6 und\nLand DE. Ein mit ``access-point.sh --hidden`` verstecktes WLAN bleibt versteckt.\n\nAntwort 200 mit ``NetworkInfo``, erst wenn gespeichert ist; ``own_ssid`` ist dann der neue Name, nach dem\nEntfernen null. 404: Dieser Druckdienst kann es nicht (wie bei ``NetworkRequest``). 409 ``network_conflict``\nmit ``details.reason``: ``https_required`` (kam über http, geprüft vor Token und Rumpf), ``own_active`` (geht\nnur im Heim-WLAN), ``switching``, ``takeover_unfinished`` (Reste des eigenen WLANs aus 0.7), ``setup_failed``\n(nicht gespeichert), ``no_answer`` (der Helfer hat nicht rechtzeitig geantwortet; ob gespeichert ist, zeigt\n``own_ssid`` später) oder ``unavailable``. 401 wie bei Aufträgen. 400 ``invalid_request``: nichts angegeben oder\nein ungültiger Wert; die Meldung nennt nie einen Wert.",
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "country": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remove": {
+            "default": false,
+            "type": "boolean"
+          },
+          "ssid": {
+            "anyOf": [
+              {
+                "type": "string"
               },
               {
                 "type": "null"
@@ -6566,6 +6884,10 @@
                 "type": "null"
               }
             ]
+          },
+          "recalls_enabled": {
+            "description": "Seit 0.9.0.",
+            "type": "boolean"
           },
           "shopping_enabled": {
             "description": "Seit 0.8.0.",
@@ -7171,6 +7493,17 @@
           "protocol": {
             "type": "integer"
           },
+          "recalls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RecallState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Seit 0.9.0: Meldungen von lebensmittelwarnung.de, die zu Packungen im Bestand passen (docs/integrationen.md, Abschnitt 15), berechnet nach den Befehlen dieser Anfrage. null = der Server prüft nicht (STOWLY_OFF_ENABLED=0) oder konnte es nicht feststellen. Sind sie in den Einstellungen aus (recalls_enabled), kommt ein leerer Stand."
+          },
           "reset": {
             "description": "true = die Antwort ist ein vollständiger Abzug; lokale Kopie vorher leeren.",
             "type": "boolean"
@@ -7670,7 +8003,7 @@
   "info": {
     "description": "Selbst gehostete Lagerverwaltung für Lebensmittel. Vertrag: docs/sync-protokoll.md.",
     "title": "Stowly",
-    "version": "0.8.0"
+    "version": "0.9.0"
   },
   "openapi": "3.1.0",
   "paths": {

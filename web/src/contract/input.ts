@@ -58,8 +58,8 @@ export function checkDeviceName(value: unknown): string {
   return name;
 }
 
-/** Die Schalter der Funktionen in den Einstellungen des Haushalts (seit 0.8.0, `settings.update`). */
-export const FEATURE_SWITCHES = ["cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled"] as const;
+/** Die Schalter der Funktionen in den Einstellungen des Haushalts (`settings.update`; seit 0.8.0, `recalls_enabled` seit 0.9.0). */
+export const FEATURE_SWITCHES = ["cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled", "recalls_enabled"] as const;
 
 /** Ein Schalter der Funktionen (seit 0.8.0): nur an oder aus, nie leer. */
 export function checkFeatureSwitch(value: unknown): boolean {

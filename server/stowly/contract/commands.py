@@ -40,6 +40,7 @@ from stowly.contract.entities import (
     ZoneName,
 )
 from stowly.contract.limits import LIMITS
+from stowly.contract.recalls import RecallKey
 from stowly_print.model import DriverStatus, HostHealth
 
 
@@ -180,6 +181,7 @@ class SettingsChanges(Model):
     ai_enabled: bool = Field(default=None, description="Seit 0.8.0.")
     shopping_enabled: bool = Field(default=None, description="Seit 0.8.0.")
     stats_enabled: bool = Field(default=None, description="Seit 0.8.0.")
+    recalls_enabled: bool = Field(default=None, description="Seit 0.9.0.")
 
 
 class CmdSettingsUpdate(CommandBase):
@@ -227,6 +229,20 @@ class CmdShoppingItemDelete(CommandBase):
 
     type: Literal["shopping_item.delete"]
     item_id: Uuid
+
+
+# --- Rückrufe -------------------------------------------------------------------------
+
+
+class CmdRecallDismiss(CommandBase):
+    """„Nicht betroffen“ (seit 0.9.0, weiter Protokoll 2: ein älterer Server lehnt nur diesen Befehl ab): blendet
+    den Hinweis auf eine Meldung für diese Packungen auf allen Geräten aus oder zeigt ihn wieder. Es gilt, was der
+    Server zuletzt verarbeitet. Eine Meldung oder Packung, die es nicht mehr gibt, ist kein Fehler."""
+
+    type: Literal["recall.dismiss"]
+    key: RecallKey = Field(description="RecallHit.key: Eine geänderte Meldung hat einen neuen.")
+    package_ids: list[PackageId] = Field(min_length=1, max_length=LIMITS["recall_packages"])
+    dismissed: bool = Field(default=True, description="true = ausblenden, false = wieder zeigen.")
 
 
 # --- Drucker und Etiketten ------------------------------------------------------------
@@ -340,7 +356,8 @@ Command = Annotated[
     | CmdPrintReport
     | CmdShoppingItemCreate
     | CmdShoppingItemUpdate
-    | CmdShoppingItemDelete,
+    | CmdShoppingItemDelete
+    | CmdRecallDismiss,
     Field(discriminator="type"),
 ]
 
@@ -367,4 +384,5 @@ COMMAND_TYPES: tuple[str, ...] = (
     "shopping_item.create",
     "shopping_item.update",
     "shopping_item.delete",
+    "recall.dismiss",
 )

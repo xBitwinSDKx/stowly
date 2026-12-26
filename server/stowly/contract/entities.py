@@ -185,7 +185,7 @@ class Package(Model):
 
 class HouseholdSettings(Model):
     """Einstellungen des Haushalts; gelten für alle Geräte. Die Schalter ``*_enabled`` gibt es seit
-    0.8.0; fehlt einer (älterer Server, ältere Sicherung), gilt er als an."""
+    0.8.0 (``recalls_enabled`` seit 0.9.0); fehlt einer (älterer Server, ältere Sicherung), gilt er als an."""
 
     zone_mode: ZoneMode
     primary_zone_id: Uuid | None = Field(description="Primärzone; null = erste Zone der Reihenfolge.")
@@ -219,6 +219,13 @@ class HouseholdSettings(Model):
     )
     stats_enabled: bool = Field(
         default=True, description="Seit 0.8.0: Die Statistik ist an; aus blendet nur die App sie aus."
+    )
+    recalls_enabled: bool = Field(
+        default=True,
+        description=(
+            "Seit 0.9.0: Rückrufe prüfen ist an. Aus = der Server lädt die Liste von lebensmittelwarnung.de "
+            "nicht mehr, löscht die gespeicherte und nennt keine Hinweise."
+        ),
     )
     updated_at: Timestamp
 

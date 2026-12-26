@@ -78,8 +78,14 @@ VERSION_PATTERN = r"^[0-9]+\.[0-9]+\.[0-9]+$"
 # Wohin eine Push-Nachricht führt: Der Server setzt den Ursprung der App davor, den sie beim
 # Anmelden mitgibt (docs/integrationen.md, 4.5). Es sind Adressen der Web-App
 # (ROUTES in web/src/contract/routes.ts: warnings, settings). Seit 0.9.0 führt die Nachricht über eine neue
-# Version gleich zum Abschnitt „Aktualisierung“; eine ältere App öffnet damit die Einstellungen.
-PUSH_PATHS = {"daily": "/warnungen", "test": "/einstellungen", "update": "/einstellungen#aktualisierung"}
+# Version gleich zum Abschnitt „Aktualisierung“ und die über einen Rückruf zum Abschnitt „Rückrufe“; eine ältere
+# App öffnet damit die ganze Seite.
+PUSH_PATHS = {
+    "daily": "/warnungen",
+    "test": "/einstellungen",
+    "update": "/einstellungen#aktualisierung",
+    "recalls": "/warnungen#rueckrufe",
+}
 
 Month = Annotated[str, Field(pattern=MONTH_PATTERN)]
 Count = Annotated[int, Field(ge=0)]
@@ -304,6 +310,14 @@ class HaSummary(Model):
     total: int = Field(ge=0, description="Packungen im Bestand.")
     next: HaSummaryNext | None = Field(description="Das nächste ablaufende Produkt; null = keines.")
     shopping: int = Field(ge=0, description="Offene Einträge der Einkaufsliste.")
+    recalled: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Seit 0.9.0: Packungen im Bestand mit Hinweis auf einen Rückruf (docs/integrationen.md, Abschnitt 15), "
+            "beide Stufen, ohne ausgeblendete. 0 auch, wenn der Server nicht prüft."
+        ),
+    )
     soon_list: list[str] = Field(
         description="Bald ablaufend, nach MHD, höchstens 5 Einträge wie 'Joghurt (16.11.)'."
     )
@@ -1841,6 +1855,14 @@ class ReadExpiring(Model):
         description=(
             "Packungen im Ergebnis mit state ok, ebenso; nur mit days über die Vorlaufzeit des Produkts hinaus, "
             "sonst 0."
+        ),
+    )
+    recalled: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Seit 0.9.0: Packungen im ganzen Bestand mit Hinweis auf einen Rückruf, unabhängig von den Filtern; "
+            "wie HaSummary.recalled."
         ),
     )
     count: int = Field(ge=0, description="Einträge im Ergebnis, auch jenseits der Kürzung.")

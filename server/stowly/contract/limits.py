@@ -64,5 +64,10 @@ LIMITS: Final = MappingProxyType(
         "read_rate_per_min": 60,  # Abrufe der Lese-Schnittstelle je Minute und Zugang, darüber 429
         "read_expiring_max": 500,  # Einträge in GET /api/read/v1/expiring, darüber truncated
         "read_calendar_max": 1000,  # Termine im Kalender-Abo, die spätesten fallen weg
+        # Seit 0.9.0 (docs/plan-0.9.md):
+        "recall_hits": 20,  # Hinweise auf Rückrufe in einer Antwort des Abgleichs
+        "recall_packages": 500,  # Packungen je Hinweis und je recall.dismiss
+        "recall_title": 200,  # Titel einer Meldung
+        "recall_text": 500,  # je Angabe einer Meldung: Grund, Hersteller, MHD, Charge
     }
 )

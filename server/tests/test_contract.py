@@ -151,6 +151,7 @@ def test_openapi_has_no_dangling_references():
         "ServiceJob",
         "ServiceHealth",
         "ServiceNetworkRequest",
+        "ServiceNetworkSetup",
     ):
         assert name in schemas, name
 
@@ -189,6 +190,7 @@ def test_every_command_type_parses():
         "shopping_item.create": {"item_id": ID, "product_id": OTHER},
         "shopping_item.update": {"item_id": ID, "changes": {"done": True}},
         "shopping_item.delete": {"item_id": ID},
+        "recall.dismiss": {"key": "0123456789abcdef", "package_ids": ["A2B3C"]},
     }
     assert tuple(samples) == COMMAND_TYPES
     for kind, payload in samples.items():
@@ -365,6 +367,29 @@ def test_sync_request_and_response_round_trip():
             "id_pool": {"grant": ["7K9QX"], "target": 300},
             "lookup_enabled": True,
             "update_version": "0.9.0",
+            "recalls": {
+                "checked_at": AT,
+                "problem": None,
+                "reports": 3,
+                "compared": 2,
+                "hits": [
+                    {
+                        "key": "0123456789abcdef",
+                        "level": "check",
+                        "basis": "name",
+                        "title": "Musterhof Haferflocken",
+                        "url": "https://www.lebensmittelwarnung.de/beispiel",
+                        "date": "2026-12-22",
+                        "reason": "Fremdkörper",
+                        "manufacturer": None,
+                        "best_before": "25.03.2027",
+                        "lots": None,
+                        "package_ids": ["A2B3C"],
+                        "dismissed_ids": [],
+                    }
+                ],
+                "more": 0,
+            },
         }
     )
     dumped = response.model_dump(mode="json")

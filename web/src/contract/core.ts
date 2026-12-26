@@ -77,6 +77,7 @@ import type {
   ReadTokenCreate,
   ReadTokenCreated,
   ReadTokenList,
+  RecallState,
   RejectCode,
   RemovalReason,
   RestoreApplyInput,
@@ -89,6 +90,7 @@ import type {
   ServiceHealth,
   ServiceNetwork,
   ServiceNetworkRequest,
+  ServiceNetworkSetup,
   SettingsChanges,
   SetupChanges,
   SetupStatus,
@@ -321,6 +323,15 @@ export interface DataApi {
    * Automatische Einträge (`origin: "min_stock"`) legt nur der Server an.
    */
   readonly shoppingItems: Live<ShoppingItem[]>;
+  /**
+   * Seit 0.9.0: Rückrufe, die zum Bestand passen, wie der Server sie beim letzten Abgleich nannte (docs/integrationen.md,
+   * Abschnitt 15); liegt am Gerät und ist auch offline da. Was hier ausgeblendet oder wieder gezeigt wurde
+   * (`recalls.dismiss`), gilt in `dismissed_ids` sofort. Entnommene Packungen können noch in `package_ids` stehen,
+   * bis der Server wieder geantwortet hat: Wer Hinweise zeigt, verbindet sie mit `packages` (`openRecalls`).
+   * null = es gibt nichts zu zeigen und keinen Schalter dafür: vor dem ersten Abgleich, bei einem Server vor 0.9.0 oder mit
+   * STOWLY_OFF_ENABLED=0. Ein leerer Stand mit `checked_at: null` heißt dagegen: noch nicht geprüft oder ausgeschaltet.
+   */
+  readonly recalls: Live<RecallState | null>;
 
   /** Eine Packung nach ID, auch wenn sie entnommen ist. */
   findPackage(id: string): Promise<Package | undefined>;
@@ -538,9 +549,9 @@ export interface SettingsApi {
    * Servers (`IntegrationStatus.timezone`), nicht in der des Geräts.
    *
    * Seit 0.8.0 auch die Schalter der Funktionen (`cook_enabled`, `ai_enabled`, `shopping_enabled`,
-   * `stats_enabled`; nur true oder false). Sie wirken wie alles hier sofort auf diesem Gerät, auch
-   * offline. Ein Server vor 0.8.0 kennt sie nicht und lehnt den Befehl ab (`sync.problems`, Code
-   * "invalid"); dann gilt wieder, was er hat.
+   * `stats_enabled`, seit 0.9.0 `recalls_enabled`; nur true oder false). Sie wirken wie alles hier sofort
+   * auf diesem Gerät, auch offline. Ein älterer Server kennt sie nicht und lehnt den Befehl ab
+   * (`sync.problems`, Code "invalid"); dann gilt wieder, was er hat.
    * @throws CoreError invalid | not_found (Zone, Drucker)
    */
   update(changes: SettingsChanges): Promise<void>;
@@ -591,6 +602,22 @@ export interface ShoppingApi {
    * @throws CoreError not_found
    */
   remove(id: string): Promise<void>;
+}
+
+// --------------------------------------------------------------------------------------
+// Rückrufe (seit 0.9.0)
+// --------------------------------------------------------------------------------------
+
+/** Hinweise auf Rückrufe ausblenden und wieder zeigen; lesen über `data.recalls`. */
+export interface RecallsApi {
+  /**
+   * „Nicht betroffen“ (`dismissed: true`) oder „Wieder zeigen“ (`false`) für diese Packungen einer Meldung
+   * (`RecallHit.key`). Gilt für alle Geräte, wirkt hier sofort und gelingt offline wie jede Änderung. Ändert das
+   * Portal die Meldung, hat sie einen neuen Schlüssel, und der Hinweis erscheint wieder. Eine Meldung, die es nicht
+   * mehr gibt, ist kein Fehler.
+   * @throws CoreError invalid (kein Schlüssel, keine oder ungültige Packungen)
+   */
+  dismiss(key: string, packageIds: readonly string[], dismissed: boolean): Promise<void>;
 }
 
 // --------------------------------------------------------------------------------------
@@ -1216,8 +1243,23 @@ export interface PiNetworkResult {
  * Seit 0.8.0: warum ein Pi sein WLAN gerade nicht umschaltet (409 `network_conflict`,
  * `details.reason`): eigenes WLAN nicht eingerichtet, ein Wechsel läuft schon, oder es geht gerade
  * nicht (der Satz des Pi sagt, warum).
+ *
+ * Seit 0.9.0 nur beim Einrichten (`setUpNetwork`):
+ * - "https_required": Das Passwort geht nur über https. Meist sagt das schon der Kern, ohne etwas zu senden.
+ * - "own_active": Der Pi ist in seinem eigenen WLAN; ändern geht nur im Heim-WLAN.
+ * - "takeover_unfinished": Auf dem Pi liegen Reste des eigenen WLANs aus 0.7; erst install.sh noch einmal.
+ * - "setup_failed": nicht gespeichert, es gilt der alte Stand.
+ * - "no_answer": Der Pi hat nicht rechtzeitig geantwortet. Ob gespeichert ist, zeigt `own_ssid` nach `probe`.
  */
-export type PiNetworkConflict = "not_set_up" | "switching" | "unavailable";
+export type PiNetworkConflict =
+  | "not_set_up"
+  | "switching"
+  | "unavailable"
+  | "https_required"
+  | "own_active"
+  | "takeover_unfinished"
+  | "setup_failed"
+  | "no_answer";
 
 /** Seit 0.8.0: das WLAN eines Pi umschalten (docs/plan-0.8.md, Teil 4). Gehört zu `Core.printers`. */
 export interface PiNetworkApi {
@@ -1237,6 +1279,20 @@ export interface PiNetworkApi {
    *   | conflict (409 `network_conflict`: `details.reason` ist ein `PiNetworkConflict`, `message` der Satz des Pi)
    */
   network(id: string, request: ServiceNetworkRequest): Promise<PiNetworkResult>;
+  /**
+   * Seit 0.9.0: richtet das eigene WLAN des Pi ein, ändert oder entfernt es (`POST /v1/network/setup`). Umgeschaltet
+   * wird dabei nicht. Was in `request` fehlt, bleibt; beim ersten Mal sind Name und Passwort Pflicht. Geht wie
+   * `network` direkt an den Pi, aber nur über seine https-Adressen: Über http schickt der Kern das Passwort nie,
+   * auch nicht als Ausweichweg. Er merkt es sich nicht und schreibt es in kein Log.
+   * Der Pi antwortet erst, wenn gespeichert ist; das kann eine halbe Minute dauern (Zeitgrenze 40 Sekunden).
+   * Liefert den neuen Stand.
+   * @throws CoreError wie `network`, dazu
+   *   | invalid (Name, Passwort, Kanal oder Land; `message` sagt, was; geprüft vor dem Senden)
+   *   | not_supported (404: ein Druckdienst vor 0.9.0, oder der Helfer fürs WLAN fehlt)
+   *   | conflict (`details.reason`: siehe `PiNetworkConflict`; "https_required" auch, wenn der Drucker keine
+   *     https-Adresse hat)
+   */
+  setUpNetwork(id: string, request: ServiceNetworkSetup): Promise<ServiceNetwork>;
 }
 
 /**
@@ -1542,6 +1598,8 @@ export interface Core {
   readonly app: AppApi;
   /** Einkaufsliste (Stufe 2); lesen über `data.shoppingItems`. */
   readonly shopping: ShoppingApi;
+  /** Hinweise auf Rückrufe ausblenden (seit 0.9.0); lesen über `data.recalls`. */
+  readonly recalls: RecallsApi;
   /** Push auf diesem Gerät (Stufe 2). */
   readonly push: PushApi;
   /** Statistik (Stufe 2). Braucht den Server. */

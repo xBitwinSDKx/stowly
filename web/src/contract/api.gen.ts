@@ -49,7 +49,7 @@ export const HA_SYNC_INTERVAL_S = 120;
 /** Höchstens eine Testnachricht je Gerät in so vielen Sekunden. */
 export const PUSH_TEST_INTERVAL_S = 10;
 /** Wohin eine Push-Nachricht führt; der Server setzt den Ursprung der App davor. */
-export const PUSH_PATHS = {"daily": "/warnungen", "test": "/einstellungen", "update": "/einstellungen#aktualisierung"};
+export const PUSH_PATHS = {"daily": "/warnungen", "test": "/einstellungen", "update": "/einstellungen#aktualisierung", "recalls": "/warnungen#rueckrufe"};
 /** KI-Vorschläge: Frist eines Auftrags am Server; die App wartet etwas länger. */
 export const COOK_DEADLINE_S = 90;
 /** KI-Vorschläge: Ein Gerät startet höchstens alle so viele Sekunden einen Auftrag. */
@@ -122,6 +122,10 @@ export const LIMITS = {
   read_rate_per_min: 60,
   read_expiring_max: 500,
   read_calendar_max: 1000,
+  recall_hits: 20,
+  recall_packages: 500,
+  recall_title: 200,
+  recall_text: 500,
 } as const;
 /** Fehlercodes der HTTP-Antworten des Druckdienstes (docs/etiketten.md, 5.3). */
 export const SERVICE_ERROR_CODES = [
@@ -175,6 +179,7 @@ export const COMMAND_TYPES = [
   "shopping_item.create",
   "shopping_item.update",
   "shopping_item.delete",
+  "recall.dismiss",
 ] as const;
 
 /** Alle Endpunkte des Servers. Platzhalter wie {device_id} ersetzt der Aufrufer. */
@@ -587,6 +592,24 @@ export interface CmdProductUpdate {
   changes: ProductChanges;
 }
 
+/**
+ * „Nicht betroffen“ (seit 0.9.0, weiter Protokoll 2: ein älterer Server lehnt nur diesen Befehl ab): blendet
+ * den Hinweis auf eine Meldung für diese Packungen auf allen Geräten aus oder zeigt ihn wieder. Es gilt, was der
+ * Server zuletzt verarbeitet. Eine Meldung oder Packung, die es nicht mehr gibt, ist kein Fehler.
+ */
+export interface CmdRecallDismiss {
+  /** Kennung des Befehls (UUID v4, vom Gerät erzeugt). Der Server führt sie höchstens einmal aus. */
+  id: string;
+  /** Wann der Anwender die Änderung gemacht hat (Geräteuhr, UTC). */
+  at: string;
+  type: "recall.dismiss";
+  /** RecallHit.key: Eine geänderte Meldung hat einen neuen. */
+  key: string;
+  package_ids: string[];
+  /** true = ausblenden, false = wieder zeigen. */
+  dismissed?: boolean;
+}
+
 export interface CmdSettingsUpdate {
   /** Kennung des Befehls (UUID v4, vom Gerät erzeugt). Der Server führt sie höchstens einmal aus. */
   id: string;
@@ -686,7 +709,8 @@ export type Command =
   | CmdPrintReport
   | CmdShoppingItemCreate
   | CmdShoppingItemUpdate
-  | CmdShoppingItemDelete;
+  | CmdShoppingItemDelete
+  | CmdRecallDismiss;
 
 export interface CommandResult {
   id: string;
@@ -1038,6 +1062,8 @@ export interface HaSummary {
   next: HaSummaryNext | null;
   /** Offene Einträge der Einkaufsliste. */
   shopping: number;
+  /** Seit 0.9.0: Packungen im Bestand mit Hinweis auf einen Rückruf (docs/integrationen.md, Abschnitt 15), beide Stufen, ohne ausgeblendete. 0 auch, wenn der Server nicht prüft. */
+  recalled?: number;
   /** Bald ablaufend, nach MHD, höchstens 5 Einträge wie 'Joghurt (16.11.)'. */
   soon_list: string[];
   /** Abgelaufen, nach MHD, höchstens 5 Einträge. */
@@ -1089,7 +1115,7 @@ export interface HostHealth {
 
 /**
  * Einstellungen des Haushalts; gelten für alle Geräte. Die Schalter `*_enabled` gibt es seit
- * 0.8.0; fehlt einer (älterer Server, ältere Sicherung), gilt er als an.
+ * 0.8.0 (`recalls_enabled` seit 0.9.0); fehlt einer (älterer Server, ältere Sicherung), gilt er als an.
  */
 export interface HouseholdSettings {
   zone_mode: ZoneMode;
@@ -1111,6 +1137,8 @@ export interface HouseholdSettings {
   shopping_enabled?: boolean;
   /** Seit 0.8.0: Die Statistik ist an; aus blendet nur die App sie aus. */
   stats_enabled?: boolean;
+  /** Seit 0.9.0: Rückrufe prüfen ist an. Aus = der Server lädt die Liste von lebensmittelwarnung.de nicht mehr, löscht die gespeicherte und nennt keine Hinweise. */
+  recalls_enabled?: boolean;
   updated_at: string;
 }
 
@@ -1712,6 +1740,8 @@ export interface ReadExpiring {
   soon: number;
   /** Packungen im Ergebnis mit state ok, ebenso; nur mit days über die Vorlaufzeit des Produkts hinaus, sonst 0. */
   ok: number;
+  /** Seit 0.9.0: Packungen im ganzen Bestand mit Hinweis auf einen Rückruf, unabhängig von den Filtern; wie HaSummary.recalled. */
+  recalled?: number;
   /** Einträge im Ergebnis, auch jenseits der Kürzung. */
   count: number;
   /** true: nach READ_EXPIRING_MAX Einträgen gekürzt. */
@@ -1786,6 +1816,58 @@ export interface ReadTokenList {
   tokens: ReadToken[];
   /** Höchstens so viele Zugänge hat ein Haushalt (LIMITS.read_tokens). */
   limit: number;
+}
+
+/** Worauf der Hinweis beruht; danach richtet sich der Satz in der App. */
+export type RecallBasis = "barcode" | "name";
+
+/**
+ * Eine Meldung und die Packungen im Bestand, zu denen sie passt. Passen Packungen in verschiedener Stufe oder
+ * aus verschiedenem Grund, steht die Meldung mehrmals da, je Stufe und Grund einmal.
+ */
+export interface RecallHit {
+  /** Kurzhash aus Adresse und Zeitpunkt der Meldung. Ändert das Portal sie, ist er neu, und ein ausgeblendeter Hinweis erscheint wieder. */
+  key: string;
+  level: RecallLevel;
+  basis: RecallBasis;
+  title: string;
+  /** Adresse der Meldung, immer unter https://www.lebensmittelwarnung.de/. */
+  url: string;
+  /** Datum der Meldung in der Zeitzone des Servers. */
+  date: string;
+  /** Grund der Meldung, wie das Portal ihn nennt, gekürzt; null = nennt sie nicht. Ebenso die nächsten drei. */
+  reason: string | null;
+  /** Hersteller oder Inverkehrbringer. */
+  manufacturer: string | null;
+  /** Haltbarkeit im Wortlaut, oft mehrere Angaben. */
+  best_before: string | null;
+  /** Charge oder Los im Wortlaut. */
+  lots: string | null;
+  /** Packungen im Bestand, zu denen die Meldung passt, auch ausgeblendete; nach MHD, dann nach Kennung. */
+  package_ids: string[];
+  /** Davon: vom Haushalt als „nicht betroffen“ ausgeblendet (recall.dismiss). */
+  dismissed_ids: string[];
+}
+
+export type RecallLevel = "recall" | "check";
+
+/** Warum der Server gerade nicht prüfen kann. */
+export type RecallProblem = "unreachable" | "format";
+
+/** Was der Server über Rückrufe weiß. Sind sie in den Einstellungen aus (`recalls_enabled`), ist alles leer. */
+export interface RecallState {
+  /** Letzter gelungener Abruf der Liste; null = noch keiner oder ausgeschaltet. */
+  checked_at: string | null;
+  /** Gesetzt, wenn der letzte Versuch scheiterte und es noch keinen gelungenen gibt oder der letzte 48 Stunden her ist. Die Hinweise bleiben dabei stehen. */
+  problem: RecallProblem | null;
+  /** Meldungen in der Liste. */
+  reports: number;
+  /** Davon: Meldungen mit lesbarem MHD oder Barcode. Nur sie lassen sich vergleichen. */
+  compared: number;
+  /** Erst recall, dann check, darin die neueste Meldung zuerst. */
+  hits: RecallHit[];
+  /** Weitere Hinweise, die wegen der Grenze nicht in hits stehen. */
+  more: number;
 }
 
 export type RejectCode = "invalid" | "not_found" | "id_conflict" | "last_zone" | "internal";
@@ -1986,6 +2068,7 @@ export interface ServiceNetwork {
   switching: boolean;
   persistent: boolean;
   error: string | null;
+  can_set_up?: boolean;
 }
 
 /** In welchem WLAN der Pi ist (seit 0.8.0). */
@@ -2007,6 +2090,30 @@ export type ServiceNetworkMode = "home" | "own";
 export interface ServiceNetworkRequest {
   mode?: ServiceNetworkMode | null;
   power?: ServiceRadioPower | null;
+}
+
+/**
+ * `POST /v1/network/setup` (seit 0.9.0, nur am Pi, nur über HTTPS): das eigene WLAN einrichten, ändern oder
+ * mit `remove` entfernen. Gesendet wie `NetworkRequest`. Umgeschaltet wird dabei nicht: Der Pi bleibt im
+ * Heim-WLAN, bis ein `NetworkRequest` kommt.
+ *
+ * Was fehlt, bleibt. Beim ersten Einrichten sind `ssid` und `password` Pflicht, sonst gelten Kanal 6 und
+ * Land DE. Ein mit `access-point.sh --hidden` verstecktes WLAN bleibt versteckt.
+ *
+ * Antwort 200 mit `NetworkInfo`, erst wenn gespeichert ist; `own_ssid` ist dann der neue Name, nach dem
+ * Entfernen null. 404: Dieser Druckdienst kann es nicht (wie bei `NetworkRequest`). 409 `network_conflict`
+ * mit `details.reason`: `https_required` (kam über http, geprüft vor Token und Rumpf), `own_active` (geht
+ * nur im Heim-WLAN), `switching`, `takeover_unfinished` (Reste des eigenen WLANs aus 0.7), `setup_failed`
+ * (nicht gespeichert), `no_answer` (der Helfer hat nicht rechtzeitig geantwortet; ob gespeichert ist, zeigt
+ * `own_ssid` später) oder `unavailable`. 401 wie bei Aufträgen. 400 `invalid_request`: nichts angegeben oder
+ * ein ungültiger Wert; die Meldung nennt nie einen Wert.
+ */
+export interface ServiceNetworkSetup {
+  ssid?: string | null;
+  password?: string | null;
+  channel?: number | null;
+  country?: string | null;
+  remove?: boolean;
 }
 
 /**
@@ -2049,6 +2156,8 @@ export interface SettingsChanges {
   shopping_enabled?: boolean;
   /** Seit 0.8.0. */
   stats_enabled?: boolean;
+  /** Seit 0.9.0. */
+  recalls_enabled?: boolean;
 }
 
 export interface SetupAddress {
@@ -2219,6 +2328,8 @@ export interface SyncResponse {
   lookup_enabled: boolean;
   /** Seit 0.9.0: die neuere Version von Stowly, die auf GitHub bereitsteht (docs/integrationen.md, 10.2). null = keine, die Suche ist aus, ein Update läuft gerade, oder der Server konnte es nicht feststellen. */
   update_version?: string | null;
+  /** Seit 0.9.0: Meldungen von lebensmittelwarnung.de, die zu Packungen im Bestand passen (docs/integrationen.md, Abschnitt 15), berechnet nach den Befehlen dieser Anfrage. null = der Server prüft nicht (STOWLY_OFF_ENABLED=0) oder konnte es nicht feststellen. Sind sie in den Einstellungen aus (recalls_enabled), kommt ein leerer Stand. */
+  recalls?: RecallState | null;
 }
 
 export interface UpdateConfig {
