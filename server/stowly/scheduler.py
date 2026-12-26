@@ -12,13 +12,14 @@ Takt nach dem Start nach.
 
 Was blockiert (Datenbank, Packen, Verschlüsseln, Schreiben), läuft in einem eigenen Thread, damit
 der Sync nicht wartet; jeder Zugriff auf die Datenbank öffnet eine eigene Verbindung. Eine Aufgabe,
-die selbst ins Netz spricht (die Tagesnachricht über ``push.PushService``), läuft als Koroutine in
+die selbst ins Netz spricht (die Tagesnachricht, die Rückrufe), läuft als Koroutine in
 der Ereignisschleife und gibt ihre Datenbankarbeit selbst an einen Thread ab. Je Aufgabe läuft
 höchstens ein Lauf zugleich. Ein Fehler in einer Aufgabe beendet die Schleife nie; er steht im Log
 und in ``job_runs``.
 
-Aufgaben: ``backup`` (``stowly.autobackup``) und ``push_daily`` (``stowly.daily``, Abschnitt 4.8) mit
-dem Fenster der Tagesnachricht aus ``push_window`` und ``push_daily_due``.
+Aufgaben: ``backup`` (``stowly.autobackup``), ``push_daily`` (``stowly.daily``, Abschnitt 4.8) mit
+dem Fenster der Tagesnachricht aus ``push_window`` und ``push_daily_due``, und ``recalls``
+(``stowly.recalls``, Abschnitt 15.1) mit eigenen Zeiten.
 """
 
 import asyncio

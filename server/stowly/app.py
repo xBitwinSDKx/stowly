@@ -38,6 +38,7 @@ from stowly import (
     off,
     push,
     readtokens,
+    recalls,
     restore,
     scheduler,
     secretstore,
@@ -220,6 +221,7 @@ def build_app(
     update_clock: off.Clock | None = None,
     ai_transport: httpx2.AsyncBaseTransport | None = None,
     ai_clock: off.Clock | None = None,
+    recall_transport: httpx2.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Baut die Anwendung, ohne Dateien oder die Datenbank anzufassen.
 
@@ -229,7 +231,8 @@ def build_app(
     ``ha_clock`` die Verbindung zu Home Assistant und die Uhr des Abgleichs mit Bring!,
     ``update_transport`` und ``update_clock`` die Verbindung zu GitHub und die Uhr der Updates (Takt
     der Abfragen, Bremse des Knopfs, Alter der Dateien des Updaters), ``ai_transport`` und ``ai_clock``
-    die Verbindung zu Anthropic und die Uhr der KI-Vorschläge (Bremsen, Tageszähler, Aufträge).
+    die Verbindung zu Anthropic und die Uhr der KI-Vorschläge (Bremsen, Tageszähler, Aufträge),
+    ``recall_transport`` die Verbindung zum Portal der Rückrufe.
     """
 
     gateway = PrintGateway()
@@ -246,9 +249,12 @@ def build_app(
         app.state.push = sender
         # Aufgaben des Zeitplans (docs/integrationen.md, 1.1), in dieser Reihenfolge: die Sicherung (immer;
         # sie liest ihre Einstellungen bei jedem Takt und ruht ohne Schlüssel), die Tagesnachricht (sie prüft
-        # den Kontakt selbst) und mit HTTPS die Erneuerung des Zertifikats.
+        # den Kontakt selbst), die Liste der Rückrufe (sie liest ihren Schalter selbst) und mit HTTPS die
+        # Erneuerung des Zertifikats.
         tasks: list[scheduler.Job] = [autobackup.BackupJob(settings)]
         tasks.append(daily.PushDailyJob(settings, sender, clock=job_clock))
+        if settings.recall_url is not None:
+            tasks.append(recalls.RecallJob(app.state.recalls, sender, transport=recall_transport))
         if settings.https_port is not None:
             tasks.append(
                 tls.TlsRenewJob(
@@ -274,7 +280,7 @@ def build_app(
         # KI-Vorschläge (docs/plan-0.6.md, 2): der Draht zu Anthropic (das SDK lädt erst der erste Aufruf) und
         # die Aufträge mit ihrem Worker; beide gibt es nur, solange die App bedient wird.
         wire = claude.Claude(base_url=settings.anthropic_base_url, transport=ai_transport)
-        kitchen = cook.CookService(settings, app.state.secrets, app.state.cook_guard, wire)
+        kitchen = cook.CookService(settings, app.state.secrets, app.state.cook_guard, wire, app.state.recalls)
         kitchen.start()
         app.state.claude = wire
         app.state.cook = kitchen
@@ -395,6 +401,9 @@ def build_app(
     app.state.cook_guard = cook.CookGuard(ai_timer)
     app.state.claude = None
     app.state.cook = None
+    # Rückrufe (stowly/recalls.py): der Stand für Abgleich, Sensor, Lese-Schnittstelle und „Was koche ich?“.
+    # Die Liste dazu lädt eine Aufgabe des Zeitplans.
+    app.state.recalls = recalls.RecallService(settings)
     # Zurückspielen (stowly/restore.py): Hochgeladenes und Geprüftes im Arbeitsspeicher, dazu der Neustart,
     # den die Listener bereitstellen (__main__.Listeners.request_restart); ohne sie gibt es keinen.
     app.state.restore = restore.RestoreManager(settings)
@@ -512,6 +521,7 @@ def create_app(
     update_clock: off.Clock | None = None,
     ai_transport: httpx2.AsyncBaseTransport | None = None,
     ai_clock: off.Clock | None = None,
+    recall_transport: httpx2.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Anwendung für den Betrieb: legt die Datenbank an und migriert sie, im Entwicklungsmodus ohne Passwort
     das feste (``create_dev_password``), legt den Ordner für den Austausch mit dem Updater an
@@ -535,6 +545,7 @@ def create_app(
         update_clock=update_clock,
         ai_transport=ai_transport,
         ai_clock=ai_clock,
+        recall_transport=recall_transport,
     )
     app.state.tls.prepare(wizard.stored_certificate_addresses(settings))
     # /data/secrets (0700); scheitert das, steht es im Zustand von HA und der KI-Vorschläge, und der Server

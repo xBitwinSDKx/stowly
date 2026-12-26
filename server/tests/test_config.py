@@ -29,6 +29,7 @@ def test_defaults_point_into_the_checkout_not_the_working_directory(real_place):
     assert settings.dev is False
     assert settings.off_enabled is True
     assert settings.off_url == "https://world.openfoodfacts.org"
+    assert settings.recall_url == "https://www.lebensmittelwarnung.de"
 
 
 def test_no_test_reaches_a_real_data_folder(monkeypatch):
@@ -67,6 +68,7 @@ def test_arguments_move_the_place_and_the_environment_gives_the_rest():
     assert settings.off_url == "http://127.0.0.1:1"
     assert settings.log_level == "warning"
     assert settings.update_dir == Path("/data") / "update"
+    assert settings.recalls_dir == Path("/data") / "recalls"
 
 
 def test_the_settings_know_no_password():
@@ -103,6 +105,20 @@ def test_open_food_facts_has_one_address_and_log_levels_ignore_case():
     assert Settings.from_env({}, dev=True, off_url="http://127.0.0.1:9").off_url == "http://127.0.0.1:9"
     assert not hasattr(Settings.from_env({"STOWLY_OFF_CONTACT": "betreiber@example.org"}), "off_contact")
     assert Settings.from_env({"STOWLY_LOG_LEVEL": "Trace"}).log_level == "trace"
+
+
+def test_recalls_come_from_the_portal_and_in_development_only_from_a_stand_in():
+    """``None`` heißt: Der Server prüft keine Rückrufe (recalls.py). So ruft weder ein Test noch die Arbeit am
+    Code je das Portal ab, und ``STOWLY_OFF_ENABLED=0`` schaltet jede Abfrage nach außen ab."""
+    stand_in, off = "http://127.0.0.1:9", {"STOWLY_OFF_ENABLED": "0"}
+    assert Settings.from_env({}).recall_url == config.RECALL_URL
+    assert Settings.from_env(off).recall_url is None
+    assert Settings.from_env({}, dev=True).recall_url is None
+    assert Settings.from_env({}, dev=True, recall_url=stand_in).recall_url == stand_in
+    assert Settings.from_env(off, dev=True, recall_url=stand_in).recall_url is None
+    # Ein falsches Argument fällt auch dann auf, wenn es gerade nichts bewirkt.
+    with pytest.raises(ValueError, match="--recall-url"):
+        Settings.from_env(off, recall_url=stand_in)
 
 
 # --- Stufe 2: Zeitzone, Sicherung, Home Assistant, Sensor, Push (docs/integrationen.md, 7) -------

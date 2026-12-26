@@ -286,6 +286,14 @@ def subscription_of(con: sqlite3.Connection, device_id: str) -> Subscription | N
     return None if row is None else Subscription(**{key: row[key] for key in row.keys()})
 
 
+def subscriptions(con: sqlite3.Connection) -> list[Subscription]:
+    """Alle Abos des Haushalts, das älteste zuerst: die Empfänger jeder Nachricht außer dem Test."""
+    rows = con.execute(
+        "SELECT device_id, endpoint, p256dh, auth, origin FROM push_subscriptions ORDER BY created_at, device_id"
+    )
+    return [Subscription(**{key: row[key] for key in row.keys()}) for row in rows]
+
+
 def save(
     con: sqlite3.Connection, device_id: str, *, endpoint: str, p256dh: str, auth: str, origin: str, now: str
 ) -> bool:

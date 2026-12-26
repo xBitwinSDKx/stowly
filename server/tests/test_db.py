@@ -47,7 +47,9 @@ EXPECTED_TABLES = {
     # Schema-Version 7 (0.8.0, Lese-Zugänge)
     "read_tokens",
 }
-SWITCHES = ("cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled")
+SWITCHES = ("cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled")  # Migration 0007
+# Seit 0.9.0 ohne Migration: In einer älteren Datenbank fehlt die Zeile, und das heißt an.
+WITHOUT_MIGRATION = "recalls_enabled"
 
 
 @pytest.fixture
@@ -104,6 +106,7 @@ def test_seed_creates_dataset_first_zone_and_settings(con):
         "ai_enabled": True,
         "shopping_enabled": True,
         "stats_enabled": True,
+        "recalls_enabled": True,
     }
 
     rev = db.current_rev(con)
@@ -546,8 +549,9 @@ def test_a_stage_2_database_has_no_password_and_the_migrations_keep_a_hash(old):
 def version_0_7_database(path: Path) -> sqlite3.Connection:
     """Eine Datenbank, wie sie 0.7.x hinterlassen hat: Schema-Version 6, Einstellungen ohne die Schalter."""
     con = database_at_version(path, 6)
+    later = (*SWITCHES, WITHOUT_MIGRATION)
     with db.transaction(con):
-        con.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' * len(SWITCHES))})", SWITCHES)
+        con.execute(f"DELETE FROM settings WHERE key IN ({', '.join('?' * len(later))})", later)
     return con
 
 
@@ -585,7 +589,7 @@ def test_migration_7_switches_everything_on_and_changes_nothing_else(tmp_path):
         settings = {row["key"]: row["value"] for row in con.execute("SELECT key, value FROM settings")}
         assert settings == {**before["settings"], **dict.fromkeys(SWITCHES, "true")}
         household = records.household_settings(con)
-        assert [household[key] for key in SWITCHES] == [True] * 4
+        assert [household[key] for key in (*SWITCHES, WITHOUT_MIGRATION)] == [True] * 5
         assert (household["warn_days"], household["updated_at"]) == (3, "2026-11-02T08:00:00.000Z")
         assert con.execute("SELECT COUNT(*) FROM read_tokens").fetchone()[0] == 0
         assert db.get_meta(con, "dataset_id") == before["dataset_id"]
@@ -608,7 +612,7 @@ def test_migration_7_switches_everything_on_and_changes_nothing_else(tmp_path):
 
 
 def test_a_server_started_on_a_version_0_7_database_delivers_the_switches(old, clock):
-    """Nach dem Hochziehen stehen die Schalter in den Einstellungen des Abzugs, alle an."""
+    """Nach dem Hochziehen stehen die Schalter in den Einstellungen des Abzugs, alle an, auch der ohne Zeile."""
     settings = old
     con = version_0_7_database(settings.database_path)
     with db.transaction(con):
@@ -632,7 +636,8 @@ def test_a_server_started_on_a_version_0_7_database_delivers_the_switches(old, c
         )
     assert response.status_code == 200, response.text
     received = response.json()["changes"]["settings"]
-    assert {key: received[key] for key in SWITCHES} == dict.fromkeys(SWITCHES, True)
+    switches = (*SWITCHES, WITHOUT_MIGRATION)
+    assert {key: received[key] for key in switches} == dict.fromkeys(switches, True)
 
 
 def test_read_tokens_keep_their_kind_and_a_unique_hash(con):

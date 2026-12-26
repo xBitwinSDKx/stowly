@@ -1864,7 +1864,7 @@ export interface RecallState {
   reports: number;
   /** Davon: Meldungen mit lesbarem MHD oder Barcode. Nur sie lassen sich vergleichen. */
   compared: number;
-  /** Erst recall, dann check, darin die neueste Meldung zuerst. */
+  /** Offene vor ganz ausgeblendeten, darin erst recall, dann check, darin die neueste Meldung zuerst. */
   hits: RecallHit[];
   /** Weitere Hinweise, die wegen der Grenze nicht in hits stehen. */
   more: number;

@@ -134,6 +134,28 @@ def test_a_report_without_a_version_keeps_the_known_one(make_device, clock):
         assert shown(phone, pi) == (known, known)
 
 
+def test_a_late_sighting_still_brings_a_newer_version(make_device, clock):
+    """Das Handy sah den neuen Druckdienst im WLAN des Pi, ohne Server. Bis seine Meldung ankommt, hat ein Tablet
+    mit einer App vor 0.9.0 ihn später gesehen: Es nennt keine Version, also zählt die des Handys."""
+    phone, tablet = make_device("Handy"), make_device("Tablet")
+    pi = couple(phone, "0.7.1")
+    clock.advance(600)
+    sees(tablet, pi, None)
+    sees(phone, pi, "0.9.0", age=300)
+    assert [shown(device, pi) for device in (phone, tablet)] == [("0.9.0", "0.9.0")] * 2
+    # Der Zustand bleibt der jüngere, und eine ältere Version macht eine verspätete Meldung nie daraus.
+    assert tablet.printer_status[pi]["device_name"] == "Tablet"
+    sees(phone, pi, "0.8.0", age=200)
+    assert shown(tablet, pi) == ("0.9.0", "0.9.0")
+    # Vor der letzten Kopplung gesehen: Dann gilt die Version der Kopplung.
+    clock.advance(60)
+    couple(phone, "0.8.0", printer_id=pi)
+    clock.advance(60)
+    sees(tablet, pi, None)
+    sees(phone, pi, "0.9.0", age=90)
+    assert shown(tablet, pi) == ("0.8.0", "0.8.0")
+
+
 def test_without_a_pairing_the_version_stays_unknown(make_device):
     phone = make_device("Handy")
     by_hand = make_direct_printer(phone)
@@ -195,9 +217,7 @@ def test_the_state_names_the_device_that_saw_the_pi(client, make_device, clock, 
     assert seen_by(tablet) == "Handy"
     path = f"/api/devices/{phone.id}"
     assert client.patch(path, json={"name": "Handy Küche"}, headers=tablet.headers).status_code == 200
-    # Umbenennen allein ändert den Zustand des Druckers nicht: Der neue Name kommt mit der nächsten Meldung.
-    clock.advance(60)
-    sees(phone, pi, "0.8.0")
+    # Der neue Name kommt mit dem nächsten Abgleich, auch wenn seitdem niemand den Pi sah.
     assert seen_by(tablet) == "Handy Küche"
     # Abgemeldet bleibt es das Gerät, das den Pi sah.
     assert client.delete(path, headers=tablet.headers).status_code == 204

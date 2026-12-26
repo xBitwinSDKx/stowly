@@ -174,11 +174,16 @@ def test_a_port_is_a_number(option, launch, capsys):
     [
         ("--off-url", "off_url", config.OFF_URL),
         ("--anthropic-url", "anthropic_base_url", "https://api.anthropic.com"),
+        ("--recall-url", "recall_url", config.RECALL_URL),
     ],
 )
 def test_a_stand_in_for_a_service_needs_dev_and_this_computer(option, field, service, launch):
     plain = launch([], quick=True).settings
-    assert (plain.off_url, plain.anthropic_base_url) == (config.OFF_URL, None)
+    assert (plain.off_url, plain.anthropic_base_url, plain.recall_url) == (
+        config.OFF_URL,
+        None,
+        config.RECALL_URL,
+    )
     stand_in = launch(["--dev", option, "http://127.0.0.1:9/"], quick=True)
     assert (stand_in.code, stand_in.lines) == (QUICK, ())
     assert getattr(stand_in.settings, field) == "http://127.0.0.1:9"
@@ -265,6 +270,7 @@ def test_the_help_names_every_argument_and_no_removed_variable(capsys):
         "--web-dir",
         "--off-url",
         "--anthropic-url",
+        "--recall-url",
         "--new-dataset",
         "--check",
         "--set-password",

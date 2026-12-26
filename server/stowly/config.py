@@ -33,6 +33,9 @@ DEV_PASSWORD = "stowly"
 UPDATE_REPO = "xBitwinSDKx/stowly"
 # Open Food Facts. Nur ein Test im Entwicklungsmodus nennt einen Ersatz auf diesem Rechner (``--off-url``).
 OFF_URL = "https://world.openfoodfacts.org"
+# Das Portal der Lebensmittelwarnungen (stowly/recalls.py). Ein Test im Entwicklungsmodus nennt einen Ersatz
+# auf diesem Rechner (``--recall-url``); ohne ihn prüft Stowly dort keine Rückrufe.
+RECALL_URL = "https://www.lebensmittelwarnung.de"
 # Obergrenze für den Rumpf einer Anfrage. 500 Befehle eines Sync bleiben weit darunter.
 MAX_REQUEST_BYTES = 4 * 1024 * 1024
 
@@ -379,8 +382,9 @@ def _port(argument: str, value: int) -> int:
 
 
 def _local_url(argument: str, raw: str | None, dev: bool, real: str) -> str | None:
-    """``--off-url`` und ``--anthropic-url``: nur im Entwicklungsmodus und nur ``http://127.0.0.1:<port>``,
-    für die nachgebildeten Dienste der Tests. Im Betrieb spricht Stowly nur mit dem echten Dienst ``real``."""
+    """``--off-url``, ``--anthropic-url`` und ``--recall-url``: nur im Entwicklungsmodus und nur
+    ``http://127.0.0.1:<port>``, für die nachgebildeten Dienste der Tests. Im Betrieb spricht Stowly nur mit dem
+    echten Dienst ``real``."""
     if raw is None:
         return None
     if not dev:
@@ -393,6 +397,16 @@ def _local_url(argument: str, raw: str | None, dev: bool, real: str) -> str | No
             f"{argument}: Erwartet ist http://127.0.0.1:<port> (ein nachgebildeter Dienst der Tests)."
         )
     return f"http://127.0.0.1:{int(match.group(1))}"
+
+
+def _recall_url(raw: str | None, dev: bool, enabled: bool) -> str | None:
+    """Woher die Rückrufe kommen: im Betrieb vom Portal, im Entwicklungsmodus nur vom Ersatz
+    (``--recall-url``), damit weder ein Test noch die Arbeit am Code je das Portal abruft. ``None`` = Der Server
+    prüft keine Rückrufe, ebenso mit ``STOWLY_OFF_ENABLED=0`` (``enabled``)."""
+    stand_in = _local_url("--recall-url", raw, dev, RECALL_URL)
+    if not enabled:
+        return None
+    return stand_in if dev else RECALL_URL
 
 
 @functools.cache
@@ -532,7 +546,7 @@ class Settings:
     web_dir: Path  # die gebaute Web-App
     # Entwicklungsmodus (--dev): API-Dokumentation, beim ersten Start das Passwort DEV_PASSWORD (app.py).
     dev: bool
-    off_enabled: bool  # Open Food Facts abfragen
+    off_enabled: bool  # Open Food Facts abfragen; aus prüft der Server auch keine Rückrufe
     off_url: str
     log_level: str
     # Content-Security-Policy der Web-App; None = keine (STOWLY_CSP=off).
@@ -549,6 +563,8 @@ class Settings:
     # Nur mit --dev: http://127.0.0.1:<port> der nachgebildeten Anthropic-API (e2e-Tests der App); None =
     # https://api.anthropic.com.
     anthropic_base_url: str | None = None
+    # Das Portal für Rückrufe (RECALL_URL) oder mit --dev sein Ersatz; None = der Server prüft keine.
+    recall_url: str | None = None
 
     @property
     def database_path(self) -> Path:
@@ -577,13 +593,14 @@ class Settings:
         web_dir: Path | None = None,
         off_url: str | None = None,
         anthropic_base_url: str | None = None,
+        recall_url: str | None = None,
     ) -> "Settings":
         """Die Einstellungen dieses Servers: der Ort aus dem Code, dazu die Namen aus ``ENVIRONMENT`` (ohne
         ``env`` aus der Umgebung des Prozesses).
 
         Die Schlüsselwörter sind die Argumente von ``python -m stowly``, mit denen Entwicklung und Tests
-        den Ort verlegen; ohne sie gilt ``_place``. ``off_url`` und ``anthropic_base_url`` gibt es nur
-        zusammen mit ``dev``.
+        den Ort verlegen; ohne sie gilt ``_place``. ``off_url``, ``anthropic_base_url`` und ``recall_url``
+        gibt es nur zusammen mit ``dev``.
         """
         env = os.environ if env is None else env
         place = _place()
@@ -597,6 +614,7 @@ class Settings:
             raise ValueError(
                 f"STOWLY_LOG_LEVEL: Der Wert ist keine Stufe (erwartet {', '.join(LOG_LEVELS)})."
             )
+        off_enabled = _off_enabled(env)
 
         return cls(
             host=host or place.host,
@@ -604,7 +622,7 @@ class Settings:
             data_dir=place.data_dir if data_dir is None else data_dir,
             web_dir=place.web_dir if web_dir is None else web_dir,
             dev=dev,
-            off_enabled=_off_enabled(env),
+            off_enabled=off_enabled,
             off_url=_local_url("--off-url", off_url, dev, OFF_URL) or OFF_URL,
             log_level=log_level,
             csp=_csp(env),
@@ -615,6 +633,7 @@ class Settings:
             anthropic_base_url=_local_url(
                 "--anthropic-url", anthropic_base_url, dev, "https://api.anthropic.com"
             ),
+            recall_url=_recall_url(recall_url, dev, off_enabled),
         )
 
     @property
@@ -627,3 +646,8 @@ class Settings:
         """Tokens und Schlüssel aus der App (Home Assistant, Sensor, Anthropic), außerhalb der Datenbank und
         jeder Sicherung (``secretstore.py``)."""
         return self.data_dir / "secrets"
+
+    @property
+    def recalls_dir(self) -> Path:
+        """Die zuletzt geladene Liste des Portals für Rückrufe, ebenso in keiner Sicherung (``recalls.py``)."""
+        return self.data_dir / "recalls"

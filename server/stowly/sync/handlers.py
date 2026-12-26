@@ -30,7 +30,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from stowly import db, events, off, pairing, records, shopping
+from stowly import db, events, off, pairing, recalls, records, shopping
 from stowly.contract import commands as c
 from stowly.contract.ids import is_store_internal_barcode, is_valid_barcode
 from stowly.contract.sync import CommandStatus, RejectCode
@@ -258,9 +258,12 @@ class CommandRunner:
         self.con.execute("UPDATE counters SET value = ? WHERE name = 'settings_rev'", (self._rev(),))
 
     def _set_setting(self, key: str, value: Any) -> None:
+        """Auch für einen Schalter, dessen Zeile noch fehlt (``features.py``)."""
         self.con.execute(
-            "UPDATE settings SET value = ?, updated_at = max(updated_at, ?) WHERE key = ?",
-            (json.dumps(value), self.at, key),
+            "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (key) DO UPDATE SET value = excluded.value, "
+            "updated_at = max(updated_at, excluded.updated_at)",
+            (key, json.dumps(value), self.at),
         )
 
     # ------------------------------------------------------------------ Verweisen folgen
@@ -944,6 +947,8 @@ class CommandRunner:
             con.execute(
                 "UPDATE printer_status SET rev = ? WHERE printer_id = ?", (self._rev(), cmd.printer_id)
             )
+            if cmd.version is not None:
+                pairing.seen_version(con, cmd.printer_id, cmd.version, at=self.at, late=True)
             return APPLIED
         con.execute(
             "INSERT INTO printer_status (printer_id, observed_at, device_id, boot_id, status, host, rev) "
@@ -1158,6 +1163,20 @@ class CommandRunner:
             shopping.lock(self._cause(), row["product_id"])
         return APPLIED
 
+    # ------------------------------------------------------------------ Rückrufe
+
+    def _recall_dismiss(self, cmd: c.CmdRecallDismiss) -> CommandStatus:
+        """„Nicht betroffen“ und „Wieder zeigen“. Ohne Feld-Uhr: Es gilt, was zuletzt verarbeitet wurde. Der neue
+        Stand steht in derselben Antwort (``service._recalls``)."""
+        changed = recalls.dismiss(
+            self.con, cmd.key, cmd.package_ids, cmd.dismissed, now=self.recorded_at, by=self.device_id
+        )
+        if changed:
+            self._event(
+                "recall.dismissed", "recall", cmd.key, {"package_ids": changed, "dismissed": cmd.dismissed}
+            )
+        return APPLIED
+
 
 _HANDLERS: dict[str, Callable[[CommandRunner, Any], CommandStatus]] = {
     "product.create": CommandRunner._product_create,
@@ -1182,6 +1201,7 @@ _HANDLERS: dict[str, Callable[[CommandRunner, Any], CommandStatus]] = {
     "shopping_item.create": CommandRunner._shopping_item_create,
     "shopping_item.update": CommandRunner._shopping_item_update,
     "shopping_item.delete": CommandRunner._shopping_item_delete,
+    "recall.dismiss": CommandRunner._recall_dismiss,
 }
 
 
@@ -1223,4 +1243,5 @@ _SUBJECTS: dict[str, tuple[str, str]] = {
     "shopping_item.create": ("shopping_item", "item_id"),
     "shopping_item.update": ("shopping_item", "item_id"),
     "shopping_item.delete": ("shopping_item", "item_id"),
+    "recall.dismiss": ("recall", "key"),
 }

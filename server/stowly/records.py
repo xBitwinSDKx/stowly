@@ -9,6 +9,8 @@ import sqlite3
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from stowly import features
+
 SETTINGS_KEYS = (
     "zone_mode",
     "primary_zone_id",
@@ -21,6 +23,7 @@ SETTINGS_KEYS = (
     "ai_enabled",
     "shopping_enabled",
     "stats_enabled",
+    "recalls_enabled",  # seit 0.9.0
 )
 
 # SQLite erlaubt nur eine begrenzte Zahl von Platzhaltern je Anweisung.
@@ -121,12 +124,16 @@ def shopping_item(row: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def settings_values(con: sqlite3.Connection) -> dict[str, Any]:
-    """Die Einstellungen des Haushalts als ``{schlüssel: wert}``, ohne ``updated_at``."""
-    return {row["key"]: json.loads(row["value"]) for row in con.execute("SELECT key, value FROM settings")}
+    """Die Einstellungen des Haushalts als ``{schlüssel: wert}``, ohne ``updated_at``. Ein Schalter ohne Zeile
+    gilt als an (``features.py``)."""
+    values: dict[str, Any] = dict.fromkeys(features.SWITCHES, True)
+    for row in con.execute("SELECT key, value FROM settings"):
+        values[row["key"]] = json.loads(row["value"])
+    return values
 
 
 def household_settings(con: sqlite3.Connection) -> dict[str, Any]:
-    values: dict[str, Any] = {}
+    values: dict[str, Any] = dict.fromkeys(features.SWITCHES, True)
     updated_at = ""
     for row in con.execute("SELECT key, value, updated_at FROM settings"):
         if row["key"] in SETTINGS_KEYS:

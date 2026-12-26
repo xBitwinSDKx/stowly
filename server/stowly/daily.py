@@ -201,13 +201,9 @@ class PushDailyJob:
         con = db.connect(self.settings.database_path)
         try:
             news = find_news(con, now, self.settings.tz, scheduler.load_run(con, JOB))
-            rows = con.execute(
-                "SELECT device_id, endpoint, p256dh, auth, origin FROM push_subscriptions "
-                "ORDER BY created_at, device_id"
-            ).fetchall()
+            subscriptions = push.subscriptions(con)
         finally:
             con.close()
-        subscriptions = [push.Subscription(**{key: row[key] for key in row.keys()}) for row in rows]
         return _Plan(at=format_timestamp(now), news=news, subscriptions=subscriptions)
 
     async def _send(self, subscription: push.Subscription, text: str) -> push.Delivery | None:

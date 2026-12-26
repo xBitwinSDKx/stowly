@@ -121,7 +121,14 @@ def read_expiring(
     """
     settings = get_settings(request)
     found = expiring.build(
-        con, settings.tz, settings.timezone, server_now(), days=days, expired=expired, zone=zone
+        con,
+        settings.tz,
+        settings.timezone,
+        server_now(),
+        days=days,
+        expired=expired,
+        zone=zone,
+        recalled=len(request.app.state.recalls.open_packages(con)),
     )
     return ReadExpiring.model_validate(found)
 

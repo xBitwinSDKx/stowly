@@ -35,6 +35,8 @@ DEFAULT_SETTINGS: dict[str, object] = {
     "ai_enabled": True,
     "shopping_enabled": True,
     "stats_enabled": True,
+    # Seit 0.9.0 ohne Migration: In bestehenden Datenbanken fehlt die Zeile, und das heißt an (features.py).
+    "recalls_enabled": True,
 }
 DEFAULT_ZONE_NAME = "Vorrat"
 DEFAULT_ZONE_ICON = "shelf"

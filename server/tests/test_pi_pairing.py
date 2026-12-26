@@ -587,6 +587,50 @@ def test_pairing_signs_the_request_and_the_printer_comes_by_sync(client, device,
     }
 
 
+def test_the_first_new_printer_becomes_the_default_without_the_app(client, device, con):
+    """Der Dialog in der App darf zu sein, während sich der Pi einrichtet: Dann setzt ihn niemand sonst."""
+    first = pair(client, pair_body(code_of(create(client, device)), new_csr()[1])).json()["printer_id"]
+    device.sync()
+    assert device.settings["default_printer_id"] == first
+    (event,) = events_of(con, "settings.updated")
+    assert (event["device_id"], event["command_id"], event["entity_id"]) == (None, None, "household")
+    assert json.loads(event["data"]) == {
+        "changes": {"default_printer_id": {"old": None, "new": first}},
+        "superseded": {},
+    }
+
+    # Ein zweiter ändert daran nichts.
+    second = pair(client, pair_body(code_of(create(client, device)), new_csr()[1])).json()["printer_id"]
+    device.sync()
+    assert second != first and device.settings["default_printer_id"] == first
+
+    # Eine ältere Änderung eines Geräts (offline gemacht) nimmt ihn nicht wieder weg, eine spätere schon.
+    changes = {"default_printer_id": None}
+    device.sync([device.cmd("settings.update", changes=changes, age=30)])
+    assert device.settings["default_printer_id"] == first
+    device.sync([device.cmd("settings.update", changes=changes)])
+    assert device.settings["default_printer_id"] is None
+
+
+def test_a_printer_the_pi_names_itself_becomes_the_default_too(client, device, con):
+    """In der App war „Neuen Drucker anlegen“ gewählt, der Pi bringt aber seinen bekannten mit."""
+    first = pair(client, pair_body(code_of(create(client, device)), new_csr()[1])).json()["printer_id"]
+    device.sync([device.cmd("settings.update", changes={"default_printer_id": None})])
+    code = code_of(create(client, device))
+    assert pair(client, pair_body(code, new_csr()[1], printer_id=first)).json()["printer_id"] == first
+    device.sync()
+    assert device.settings["default_printer_id"] == first
+
+
+def test_who_chose_no_default_printer_keeps_that_when_pairing_again(client, device, con):
+    printer_id = make_direct_printer(device)
+    code = code_of(create(client, device, printer_id=printer_id))
+    assert pair(client, pair_body(code, new_csr()[1])).json()["printer_id"] == printer_id
+    device.sync()
+    assert device.settings["default_printer_id"] is None
+    assert events_of(con, "settings.updated") == []
+
+
 def test_without_a_model_the_printer_is_named_after_the_pi(client, device):
     code = code_of(create(client, device))
     response = pair(

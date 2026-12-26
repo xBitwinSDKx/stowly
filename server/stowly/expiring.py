@@ -133,8 +133,10 @@ def build(
     days: int | None,
     expired: ReadExpiredFilter,
     zone: str | None,
+    recalled: int = 0,
 ) -> dict[str, Any]:
-    """``ReadExpiring`` zum Zeitpunkt ``now``."""
+    """``ReadExpiring`` zum Zeitpunkt ``now``; ``recalled`` sind die Packungen mit offenem Rückruf-Hinweis im
+    ganzen Bestand (``recalls.RecallService.open_packages``), unabhängig von der Auswahl."""
     zones = zones_of(con)
     wanted_zones = zone_filter(zone, zones)
     today = localtime.today(now, tz).isoformat()
@@ -190,6 +192,7 @@ def build(
         **counts,
         "count": len(groups),
         "truncated": len(groups) > READ_EXPIRING_MAX,
+        "recalled": recalled,
         "updated_at": format_timestamp(now),
         "items": items,
     }

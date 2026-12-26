@@ -20,7 +20,8 @@ from stowly import db, labels, printing
 from stowly.app import create_app
 from stowly.contract import ids, timeutil
 from stowly.contract.entities import PrintJobState
-from stowly_print.model import Job, JobState
+from stowly_print.drivers.image import ImageDriver
+from stowly_print.model import DriverStatus, Job, JobState
 
 IMAGE = {"driver": "image", "model": None, "address": None, "media": "62"}
 # Ein Brother, den der Treiber nicht kennt: Er bleibt in der Liste und meldet „config".
@@ -571,6 +572,31 @@ def test_printer_status_is_written_and_throttled(client, make_device, settings, 
     wait_until(
         lambda: row()["rev"] > before and row()["status"] is not None and '"errors":[]' in row()["status"]
     )
+
+
+def test_the_server_never_writes_busy(client, make_device, monkeypatch):
+    """„Beschäftigt“ gilt nur für den Augenblick; im Bestand bliebe es stehen, bis wieder jemand fragt."""
+    device = make_device()
+    printer_id = add_printer(device)
+    service = client.app.state.printing.service
+    ready = DriverStatus(reachable=True, ready=True, media_detected=True, errors=[])
+    busy = DriverStatus(reachable=True, ready=False, media_detected=None, errors=["busy"])
+    empty = DriverStatus(reachable=True, ready=False, media_detected=False, errors=["no_media"])
+
+    def shown(status: DriverStatus) -> list[str] | None:
+        monkeypatch.setattr(ImageDriver, "status", lambda _driver: status)
+        service.printers(fresh=True)
+        device.sync()
+        known = device.printer_status.get(printer_id)
+        return None if known is None else known["status"]["errors"]
+
+    assert [shown(status) for status in (busy, ready, busy, empty, busy)] == [
+        None,
+        [],
+        [],
+        ["no_media"],
+        ["no_media"],
+    ]
 
 
 # --- Neustart ----------------------------------------------------------------------------

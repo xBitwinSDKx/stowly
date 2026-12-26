@@ -5858,7 +5858,7 @@
             "type": "integer"
           },
           "hits": {
-            "description": "Erst recall, dann check, darin die neueste Meldung zuerst.",
+            "description": "Offene vor ganz ausgeblendeten, darin erst recall, dann check, darin die neueste Meldung zuerst.",
             "items": {
               "$ref": "#/components/schemas/RecallHit"
             },

@@ -51,6 +51,7 @@ from stowly_print.model import (
     Job,
     JobRequest,
     JobState,
+    PrinterError,
     ServiceError,
     to_dict,
 )
@@ -357,7 +358,11 @@ class ServerPrinting:
     # ------------------------------------------------------------------ Zustand der Drucker
 
     def _on_status(self, name: str, status: DriverStatus) -> None:
-        """Schreibt den Zustand eines Druckers, höchstens einmal je Minute, außer er hat sich geändert."""
+        """Schreibt den Zustand eines Druckers, höchstens einmal je Minute, außer er hat sich geändert. Nie
+        „beschäftigt“, wie bei den Meldungen der App (docs/etiketten.md, 4.1): Das gilt nur für den Augenblick und
+        bliebe stehen, wenn der Server mitten im Druck endet."""
+        if status.reachable and status.errors[:1] == [PrinterError.BUSY]:
+            return
         key = (
             self.service.boot_id,
             status.reachable,

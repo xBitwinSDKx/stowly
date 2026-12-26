@@ -55,7 +55,10 @@ class Clock:
 
 
 def make_settings(tmp_path: Path, *, https: bool = True) -> Settings:
-    return Settings.from_env({}, data_dir=tmp_path / "data", https_port=8443 if https else None)
+    """Ohne Abfragen nach außen, also auch ohne die Aufgabe der Rückrufe (``Settings.recall_url``)."""
+    return Settings.from_env(
+        {"STOWLY_OFF_ENABLED": "0"}, data_dir=tmp_path / "data", https_port=8443 if https else None
+    )
 
 
 @pytest.fixture

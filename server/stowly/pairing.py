@@ -28,7 +28,8 @@
   ``rev``, Ereignis ohne Gerät und ohne Befehl, nie mit Token. Ein neuer Drucker entsteht ohne Feld-Uhr;
   beim Übernehmen ändert sich nur die Verbindung, und ihre Feld-Uhr geht auf die Serverzeit, damit eine
   ältere Änderung eines Geräts die Kopplung nicht überschreibt (7.1). Den Drucker einer früheren Kopplung,
-  den der Pi nennt, übernimmt der Server nur mit dessen Token; die Wahl der App gilt immer.
+  den der Pi nennt, übernimmt der Server nur mit dessen Token; die Wahl der App gilt immer. War in der App keiner
+  gewählt, wird er Standarddrucker, wenn der Haushalt keinen hat (``_make_default``).
 
 Alles, was schreibt, läuft in einer ``db.transaction``. Code und Token stehen nie im Log.
 """
@@ -52,7 +53,7 @@ from typing import Any
 
 from cryptography import x509
 
-from stowly import __version__, db, events, tls, wizard
+from stowly import __version__, db, events, records, tls, updates, wizard
 from stowly.auth import LoginGuard
 from stowly.config import Settings
 from stowly.contract import ids
@@ -801,6 +802,35 @@ def _write_printer(
     return row["id"], row["name"], False, config, old.get("token") != token
 
 
+def _make_default(con: sqlite3.Connection, printer_id: str, *, stamp: str) -> None:
+    """Macht den gekoppelten Drucker zum Standarddrucker, wenn der Haushalt keinen hat (seit 0.9.0). Bis 0.8.0 tat
+    das allein die App im offenen Koppeldialog; der darf zu sein, während sich der Pi einrichtet, und dann blieben
+    Etiketten ohne Drucker liegen."""
+    field, entity_id = "default_printer_id", events.SETTINGS_ENTITY_ID
+    if records.settings_values(con).get(field) is not None:
+        return
+    con.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT (key) DO UPDATE SET "
+        "value = excluded.value, updated_at = max(updated_at, excluded.updated_at)",
+        (field, json.dumps(printer_id), stamp),
+    )
+    con.execute(
+        "INSERT INTO field_clocks (entity, entity_id, field, at) VALUES ('settings', ?, ?, ?) "
+        "ON CONFLICT (entity, entity_id, field) DO UPDATE SET at = max(at, excluded.at)",
+        (entity_id, field, stamp),
+    )
+    con.execute("UPDATE counters SET value = ? WHERE name = 'settings_rev'", (db.next_rev(con),))
+    events.record(
+        con,
+        at=stamp,
+        recorded_at=stamp,
+        type="settings.updated",
+        entity="settings",
+        entity_id=entity_id,
+        data={"changes": {field: {"old": None, "new": printer_id}}, "superseded": {}},
+    )
+
+
 def _dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
@@ -923,6 +953,9 @@ def pair(
             urls=urls,
             stamp=stamp,
         )
+        # Wer in der App einen vorhandenen Drucker wählt, behält auch sein „keiner“.
+        if created or row["printer_id"] is None:
+            _make_default(con, printer_id, stamp=stamp)
         result = {
             "printer_id": printer_id,
             "name": name,
@@ -978,12 +1011,17 @@ def pair(
     return result
 
 
-def seen_version(con: sqlite3.Connection, printer_id: str, version: str, *, at: str) -> None:
+def seen_version(
+    con: sqlite3.Connection, printer_id: str, version: str, *, at: str, late: bool = False
+) -> None:
     """Ein Gerät hat den Druckdienst um ``at`` mit dieser Version gesehen (``printer.report``, seit 0.9.0).
 
     Der Pi selbst nennt sie dem Server nur beim Koppeln, bekommt aber auch ohne Koppeln eine neue: install.sh
     hält vor einem eigenen Zertifikat an oder läuft ohne ``--pair``. Die Version steht deshalb bei der jüngsten
     gelungenen Kopplung des Druckers (``wizard.paired_printers``); eine Sichtung von davor ändert sie nicht.
+
+    ``late``: Inzwischen hat ein anderes Gerät den Drucker später gesehen, vielleicht mit einer App vor 0.9.0 und
+    deshalb ohne Version. Dann zählt nur eine neuere.
     """
     row = con.execute(
         "SELECT id, paired_at, pi FROM pi_pairings WHERE printer_id = ? AND paired_at IS NOT NULL "
@@ -993,6 +1031,8 @@ def seen_version(con: sqlite3.Connection, printer_id: str, version: str, *, at: 
     if row is None or at < row["paired_at"]:
         return
     pi = _pi_info(row["pi"])
-    if pi is not None and pi["version"] != version:
+    if pi is None or (late and not updates.newer(version, pi["version"])):
+        return
+    if pi["version"] != version:
         pi["version"] = version
         con.execute("UPDATE pi_pairings SET pi = ? WHERE id = ?", (_dumps(pi), row["id"]))

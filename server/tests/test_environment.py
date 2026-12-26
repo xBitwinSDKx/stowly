@@ -316,6 +316,7 @@ def test_from_env_reads_exactly_the_names_in_environment(real):
         web_dir=Path("web"),
         off_url="http://127.0.0.1:9",
         anthropic_base_url="http://127.0.0.1:4010",
+        recall_url="http://127.0.0.1:4020",
     )
     for watched in (empty, full):
         assert watched.asked == set(config.ENVIRONMENT)

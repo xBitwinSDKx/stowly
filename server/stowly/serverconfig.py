@@ -60,6 +60,8 @@ HTTPS_PORT = "https_port"
 HTTP_PORT = "http_port"
 HTTPS_SEEN_AT = "https_seen_at"
 APP_ORIGINS_SEEN = "app_origins_seen"
+# Ausgeblendete Rückrufe (seit 0.9.0; recalls.py): je Meldung die Packungen.
+RECALLS_DISMISSED = "recalls_dismissed"
 
 INVALID_CONTACT = "Erwartet ist eine E-Mail-Adresse (mailto:) oder eine https-Adresse."
 SECRET_KEY = (

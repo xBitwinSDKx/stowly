@@ -1,8 +1,13 @@
 """Schalter für Funktionen des Haushalts (seit 0.8.0; docs/plan-0.8.md, Teil 5).
 
-Vier Einstellungen wie ``notify_time``, je mit eigener Feld-Uhr und über ``settings.update`` geändert, auch
-offline: „Was koche ich?“, Vorschläge von Claude, Einkaufsliste und Statistik. Sie gehören dem Haushalt und
-kommen mit jeder Sicherung. Der Server liest sie bei Gebrauch, also wirkt eine Änderung ohne Neustart.
+Einstellungen wie ``notify_time``, je mit eigener Feld-Uhr und über ``settings.update`` geändert, auch
+offline: „Was koche ich?“, Vorschläge von Claude, Einkaufsliste, Statistik und (seit 0.9.0) Rückrufe prüfen.
+Sie gehören dem Haushalt und kommen mit jeder Sicherung. Der Server liest sie bei Gebrauch, also wirkt eine
+Änderung ohne Neustart.
+
+Ein Schalter ohne Zeile in ``settings`` gilt überall als an (``enabled``, ``records.settings_values``), und das
+erste Umlegen legt sie an. So braucht ein neuer Schalter keine Migration, und der Weg zurück zur Version davor
+bleibt offen.
 
 Was am Server daran hängt:
 
@@ -12,6 +17,7 @@ Was am Server daran hängt:
 * Einkaufsliste aus: Sie ruht. Der Server führt die Einträge zum Mindestbestand still weiter, Bring! bekommt
   nichts (``bring.py``), und die Zusammenfassung für Home Assistant meldet sie leer (``summary.py``).
 * Statistik aus: nichts; die App blendet sie aus.
+* Rückrufe aus: kein Abruf und keine Hinweise; die gespeicherte Liste wird gelöscht (``recalls.py``).
 """
 
 import json
@@ -21,7 +27,8 @@ COOK = "cook_enabled"
 AI = "ai_enabled"
 SHOPPING = "shopping_enabled"
 STATS = "stats_enabled"
-SWITCHES = (COOK, AI, SHOPPING, STATS)
+RECALLS = "recalls_enabled"
+SWITCHES = (COOK, AI, SHOPPING, STATS, RECALLS)
 
 
 def enabled(con: sqlite3.Connection, key: str) -> bool:
@@ -43,3 +50,7 @@ def ai_enabled(con: sqlite3.Connection) -> bool:
 
 def shopping_enabled(con: sqlite3.Connection) -> bool:
     return enabled(con, SHOPPING)
+
+
+def recalls_enabled(con: sqlite3.Connection) -> bool:
+    return enabled(con, RECALLS)

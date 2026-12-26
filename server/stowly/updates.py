@@ -806,13 +806,9 @@ class UpdateChecker:
     def _subscriptions(self) -> list[push.Subscription]:
         con = db.connect(self.settings.database_path)
         try:
-            rows = con.execute(
-                "SELECT device_id, endpoint, p256dh, auth, origin FROM push_subscriptions "
-                "ORDER BY created_at, device_id"
-            ).fetchall()
+            return push.subscriptions(con)
         finally:
             con.close()
-        return [push.Subscription(**{key: row[key] for key in row.keys()}) for row in rows]
 
     async def _send(self, subscription: push.Subscription, text: str) -> push.Delivery | None:
         assert self._sender is not None

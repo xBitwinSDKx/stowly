@@ -178,8 +178,9 @@ def message(*, today: list[Stocked], soon: list[Stocked], expired: int, shopping
     return texts.cut_at_word(" ".join(parts), HA_SUMMARY_MESSAGE_MAX)
 
 
-def build(con: sqlite3.Connection, tz: Any, now: datetime) -> dict[str, Any]:
-    """``HaSummary`` zum Zeitpunkt ``now``."""
+def build(con: sqlite3.Connection, tz: Any, now: datetime, *, recalled: int = 0) -> dict[str, Any]:
+    """``HaSummary`` zum Zeitpunkt ``now``; ``recalled`` sind die Packungen mit offenem Rückruf-Hinweis
+    (``recalls.RecallService.open_packages``)."""
     today = localtime.today(now, tz).isoformat()
     packages = stocked(con, today)
     soon = [package for package in packages if package.state == "soon"]
@@ -223,6 +224,7 @@ def build(con: sqlite3.Connection, tz: Any, now: datetime) -> dict[str, Any]:
         "total": len(packages),
         "next": following,
         "shopping": shopping,
+        "recalled": recalled,
         "soon_list": _stage_list(soon),
         "expired_list": _stage_list(expired),
         "shopping_list": _shopping(con, first_barcodes(con)) if listed else [],

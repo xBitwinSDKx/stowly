@@ -1,8 +1,9 @@
 """Dateien sicher schreiben: atomar und mit festen Rechten.
 
 Für alles, was Stowly neben der Datenbank im Datenordner ablegt und was in keiner Sicherung steht:
-``/data/tls`` (CA, Zertifikat), ``/data/secrets`` (Token von Home Assistant, Sensor-Token) und
-``/data/restore`` (eine Sicherung beim Zurückspielen). Nach dem Muster von ``autobackup.write_file``.
+``/data/tls`` (CA, Zertifikat), ``/data/secrets`` (Token von Home Assistant, Sensor-Token),
+``/data/restore`` (eine Sicherung beim Zurückspielen) und ``/data/recalls`` (die Liste der Rückrufe). Nach
+dem Muster von ``autobackup.write_file``.
 """
 
 import contextlib

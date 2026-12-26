@@ -15,7 +15,7 @@ from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
-from stowly import db, events, features, updates
+from stowly import db, events, features, recalls, updates
 from stowly.config import Settings
 from stowly.contract import ID_POOL_TARGET, MAX_COMMANDS_PER_SYNC, PROTOCOL_VERSION, timeutil
 from stowly.contract.api import ErrorCode
@@ -394,8 +394,24 @@ def _update_version(settings: Settings, con: sqlite3.Connection, now: datetime) 
         return None
 
 
+def _recalls(service: recalls.RecallService, con: sqlite3.Connection, now: datetime) -> dict[str, Any] | None:
+    """Der Stand der Rückrufe samt dem, was die Befehle dieses Aufrufs daran geändert haben. Wie bei
+    ``_update_version`` kostet ein Fehler nur ihn."""
+    try:
+        return service.state(con, now)
+    except Exception as exc:
+        recalls.log_failure("Der Stand für den Abgleich fehlt", exc)
+        return None
+
+
 def run(
-    con: sqlite3.Connection, *, device_id: str, frame: Frame, received: datetime, settings: Settings
+    con: sqlite3.Connection,
+    *,
+    device_id: str,
+    frame: Frame,
+    received: datetime,
+    settings: Settings,
+    recall_service: recalls.RecallService,
 ) -> Outcome:
     """Führt einen Sync-Aufruf aus. Gehört in den Thread-Pool, nicht in die Ereignisschleife."""
     request = frame.request
@@ -446,6 +462,7 @@ def run(
         # Die App richtet danach, was sie verspricht und vorwegnimmt (Protokoll, Abschnitt 10).
         "lookup_enabled": settings.off_enabled,
         "update_version": _update_version(settings, con, received),
+        "recalls": _recalls(recall_service, con, received),
     }
     try:
         # Die Antwort gegen den Vertrag prüfen, bevor sie hinausgeht.

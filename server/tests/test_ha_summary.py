@@ -135,6 +135,7 @@ def test_an_empty_database(client, device):
         "total": 0,
         "next": None,
         "shopping": 0,
+        "recalled": 0,
         "soon_list": [],
         "expired_list": [],
         "shopping_list": [],

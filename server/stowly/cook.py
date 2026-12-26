@@ -6,7 +6,7 @@
   eigenen Abfrage. Platzhalter ohne Namen fallen weg, auch Namen aus nur unsichtbaren Zeichen. Reihenfolge:
   abgelaufen und bald fällig nach Tagen, dann der Rest nach MHD, ohne MHD zuletzt, dann nach Name. Höchstens
   ``COOK_STOCK_MAX`` Produkte, die gewählten Zutaten immer. Nie dabei: Zone, Barcode, Packungs-ID, Bild, Gerät,
-  Einkaufsliste.
+  Einkaufsliste, und (seit 0.9.0) keine Packung mit offenem Rückruf-Hinweis (``recalls.py``).
 * **Prompt** (``SYSTEM``, ``prompt``): fest und deutsch; die Liste als JSON-Zeilen mit kurzen Schlüsseln
   ``P1``…``Pn``, die nur im Auftrag leben, Name, Marke und Größe gekürzt (``PROMPT_*_MAX``). Liste, Wunsch und
   Schwerpunkte sind Daten, keine Anweisungen; als JSON mit maskiertem ``<`` und ``>`` schließt kein Name und
@@ -34,7 +34,7 @@ import secrets
 import sqlite3
 import threading
 import traceback
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from typing import Any
@@ -72,6 +72,7 @@ from stowly.contract.mhd import days_until, expiry_state, fifo_key, warn_days_fo
 from stowly.contract.timeutil import format_timestamp
 from stowly.errors import ApiError
 from stowly.off import Clock
+from stowly.recalls import RecallService
 from stowly.secretstore import SecretStore
 
 log = logging.getLogger("stowly.ai")
@@ -142,8 +143,11 @@ def _order(entry: Entry) -> tuple[int, int, str, str]:
     return (rank, entry.days if entry.days is not None else 0, texts.sort_name(entry.name), entry.product_id)
 
 
-def stock(con: sqlite3.Connection, today: str, focus: Sequence[str] = ()) -> Stock:
-    """Die Vorratsliste für ``today``; ``focus`` sind die gewählten Zutaten (nur solche im Bestand zählen)."""
+def stock(
+    con: sqlite3.Connection, today: str, focus: Sequence[str] = (), *, without: Collection[str] = ()
+) -> Stock:
+    """Die Vorratsliste für ``today``; ``focus`` sind die gewählten Zutaten (nur solche im Bestand zählen),
+    ``without`` die Packungen, die außen vor bleiben."""
     household = records.settings_values(con)
     products = {
         row["id"]: dict(row)
@@ -153,7 +157,8 @@ def stock(con: sqlite3.Connection, today: str, focus: Sequence[str] = ()) -> Sto
     for row in con.execute(
         "SELECT id, product_id, best_before, created_at FROM packages WHERE removed_at IS NULL"
     ):
-        packages.setdefault(row["product_id"], []).append(row)
+        if row["id"] not in without:
+            packages.setdefault(row["product_id"], []).append(row)
 
     found: list[Entry] = []
     for product_id, group in packages.items():
@@ -464,11 +469,13 @@ class CookService:
         store: SecretStore,
         guard: CookGuard,
         client: claude.Claude,
+        recalls: RecallService,
     ) -> None:
         self._settings = settings
         self._store = store
         self._guard = guard
         self._claude = client
+        self._recalls = recalls
         self._clock = guard.clock
         self._lock = threading.Lock()
         self._jobs: dict[str, Job] = {}
@@ -524,7 +531,7 @@ class CookService:
             raise aiconfig.not_configured(current)
         tz = self._settings.tz
         today = localtime.today(self._clock.now(), tz).isoformat()
-        listed = stock(con, today, focus)
+        listed = stock(con, today, focus, without=self._recalls.open_packages(con))
         if not listed.entries:
             raise ApiError(409, ErrorCode.CONFLICT, EMPTY_STOCK)
         # Vor dem Zulassen: Danach darf nichts mehr scheitern, sonst hielte die Bremse den Platz fest.

@@ -388,6 +388,7 @@ def test_without_stock_everything_is_zero(client, clock, read_clock):
         "expired": 0,
         "soon": 0,
         "ok": 0,
+        "recalled": 0,
         "count": 0,
         "truncated": False,
         "updated_at": STAMP,

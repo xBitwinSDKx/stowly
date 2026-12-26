@@ -1,9 +1,10 @@
 """Die Schalter unter „Funktionen“: ``cook_enabled``, ``ai_enabled``, ``shopping_enabled``, ``stats_enabled``
-(seit 0.8.0; docs/plan-0.8.md, Teil 5; stowly/features.py).
+(seit 0.8.0; docs/plan-0.8.md, Teil 5; stowly/features.py) und ``recalls_enabled`` (seit 0.9.0; test_recalls.py).
 
-Vier Einstellungen mit Feld-Uhr, Vorgabe an. Eine ältere App, die sie nicht kennt, ändert sie nicht. Sind die KI
-oder „Was koche ich?“ aus, lehnt der Server Vorschläge und die Prüfung des Schlüssels vor allem anderen mit 503
-``disabled`` ab, ohne Anthropic zu fragen; der Schlüssel bleibt. Die Statistik ist allein Sache der App.
+Einstellungen mit Feld-Uhr, Vorgabe an, auch ohne Zeile in der Datenbank. Eine ältere App, die sie nicht kennt,
+ändert sie nicht. Sind die KI oder „Was koche ich?“ aus, lehnt der Server Vorschläge und die Prüfung des
+Schlüssels vor allem anderen mit 503 ``disabled`` ab, ohne Anthropic zu fragen; der Schlüssel bleibt. Die
+Statistik ist allein Sache der App.
 """
 
 import logging
@@ -19,7 +20,7 @@ from stowly import aiconfig, db, features, off
 from stowly.app import create_app
 from stowly.contract.api import AiConfig
 
-SWITCHES = ("cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled")
+SWITCHES = ("cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled", "recalls_enabled")
 IDEAS = "/api/cook/ideas"
 CONFIG = "/api/server-config/ai"
 CHECK = "/api/server-config/ai/check"
@@ -87,7 +88,7 @@ def disabled(response, message: str) -> None:
 # --- Einstellungen ------------------------------------------------------------------------------
 
 
-def test_all_four_are_on_by_default_and_follow_their_own_clock(make_device, clock):
+def test_all_are_on_by_default_and_follow_their_own_clock(make_device, clock):
     phone, tablet = make_device("Handy"), make_device("Tablet")
     assert {key: phone.settings[key] for key in SWITCHES} == dict.fromkeys(SWITCHES, True)
     clock.advance(3600)
@@ -100,6 +101,7 @@ def test_all_four_are_on_by_default_and_follow_their_own_clock(make_device, cloc
         "ai_enabled": True,
         "shopping_enabled": False,
         "stats_enabled": False,
+        "recalls_enabled": True,
     }
     log = [event["data"] for event in events_of(phone.client, phone, entity="settings")]
     assert log == [
@@ -117,13 +119,13 @@ def test_all_four_are_on_by_default_and_follow_their_own_clock(make_device, cloc
 def test_an_older_app_changes_none_of_them(make_device):
     """Eine App von 0.7 kennt die Felder nicht und schickt sie nicht mit: Dann bleiben sie, wie sie sind."""
     phone, old_app = make_device("Handy"), make_device("Alte App")
-    switch(phone, cook_enabled=False, ai_enabled=False, shopping_enabled=False, stats_enabled=False)
+    switch(phone, **dict.fromkeys(SWITCHES, False))
     old_app.sync([old_app.cmd("settings.update", changes={"warn_days": 21, "notify_time": "07:30"})])
     assert {key: old_app.settings[key] for key in SWITCHES} == dict.fromkeys(SWITCHES, False)
     assert old_app.settings["warn_days"] == 21
     con = db.connect(phone.client.app.state.settings.database_path)
     try:
-        assert [features.enabled(con, key) for key in SWITCHES] == [False] * 4
+        assert [features.enabled(con, key) for key in SWITCHES] == [False] * 5
     finally:
         con.close()
 
@@ -152,6 +154,73 @@ def test_a_missing_or_broken_row_counts_as_on(settings):
         assert features.enabled(con, features.STATS) is True
     finally:
         con.close()
+
+
+def forget_the_row(settings, key: str) -> None:
+    """Wie eine Datenbank aus der Zeit vor diesem Schalter: Die Zeile fehlt, sonst ist alles da."""
+    con = db.connect(settings.database_path)
+    try:
+        with db.transaction(con):
+            assert con.execute("DELETE FROM settings WHERE key = ?", (key,)).rowcount == 1
+    finally:
+        con.close()
+
+
+def rows_of(settings, key: str) -> list[tuple[str, str]]:
+    con = db.connect(settings.database_path)
+    try:
+        return [
+            tuple(row) for row in con.execute("SELECT value, updated_at FROM settings WHERE key = ?", (key,))
+        ]
+    finally:
+        con.close()
+
+
+def test_the_list_of_switches_is_complete():
+    assert features.SWITCHES == SWITCHES
+
+
+@pytest.mark.parametrize("key", SWITCHES)
+def test_a_switch_without_a_row_is_on_and_the_first_change_adds_the_row(settings, make_device, clock, key):
+    phone = make_device("Handy")
+    forget_the_row(settings, key)
+    tablet = make_device("Tablet")  # der vollständige Abzug eines neuen Geräts
+    assert {name: tablet.settings[name] for name in SWITCHES} == dict.fromkeys(SWITCHES, True)
+    # Andere Einstellungen lassen sich ändern, ohne dass die Zeile entsteht.
+    switch(phone, warn_days=21)
+    assert rows_of(settings, key) == []
+
+    clock.advance(60)
+    switch(phone, **{key: False})
+    assert rows_of(settings, key) == [("false", clock.stamp())]
+    tablet.sync()
+    assert (tablet.settings[key], tablet.settings["updated_at"]) == (False, clock.stamp())
+    assert events_of(phone.client, phone, entity="settings")[-1]["data"] == {
+        "changes": {key: {"old": True, "new": False}},
+        "superseded": {},
+    }
+
+    clock.advance(60)
+    switch(tablet, **{key: True})
+    assert rows_of(settings, key) == [("true", clock.stamp())]
+
+
+def test_a_switch_without_a_row_has_its_clock_from_the_first_change_on(settings, make_device, clock):
+    """Die Zeile entsteht mit dem wirksamen Zeitpunkt; danach gewinnt wie sonst die spätere Änderung, und
+    ``updated_at`` läuft nie rückwärts."""
+    phone, tablet = make_device("Handy"), make_device("Tablet")
+    forget_the_row(settings, "recalls_enabled")
+    clock.advance(3600)
+    tablet.sync([tablet.cmd("settings.update", age=30, changes={"recalls_enabled": False})])
+    assert rows_of(settings, "recalls_enabled") == [("false", clock.stamp(30))]
+    phone.sync([phone.cmd("settings.update", age=60, changes={"recalls_enabled": True})])
+    assert rows_of(settings, "recalls_enabled") == [("false", clock.stamp(30))]
+    assert phone.settings["recalls_enabled"] is False
+    # Eine Zeile ohne Uhr (vom Anlegen der Datenbank) weicht auch einer älteren Änderung, behält aber ihren Stand.
+    [(_value, seeded_at)] = rows_of(settings, "stats_enabled")
+    laptop = make_device("Laptop")
+    laptop.sync([laptop.cmd("settings.update", age=86400, changes={"stats_enabled": False})])
+    assert rows_of(settings, "stats_enabled") == [("false", seeded_at)]
 
 
 def test_switching_the_shopping_list_wakes_bring_and_nothing_else_does(client, make_device):

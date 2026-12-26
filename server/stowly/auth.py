@@ -231,6 +231,11 @@ def rename_device(con: sqlite3.Connection, device_id: str, name: str, *, by: str
             return None
         if device["name"] != name:
             con.execute("UPDATE devices SET name = ? WHERE id = ?", (name, device_id))
+            # Der Zustand eines Druckers nennt das Gerät, das ihn zuletzt sah: Mit neuem ``rev`` kommt der neue Name
+            # zu allen, nicht erst mit der nächsten Meldung.
+            con.execute(
+                "UPDATE printer_status SET rev = ? WHERE device_id = ?", (db.next_rev(con), device_id)
+            )
             _device_event(con, "device.renamed", device, by, {"name": name, "old": device["name"]})
         return con.execute("SELECT * FROM devices WHERE id = ?", (device_id,)).fetchone()
 

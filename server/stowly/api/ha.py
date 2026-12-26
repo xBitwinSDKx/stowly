@@ -50,7 +50,8 @@ def ha_summary(request: Request, response: Response, con: Db) -> HaSummary:
     401 ohne gültigen Sensor-Token (ein Geräte-Token gilt nicht), 503, solange die App keinen erzeugt hat.
     """
     settings = _sensor(request, response)
-    return HaSummary.model_validate(summary.build(con, settings.tz, server_now()))
+    recalled = len(request.app.state.recalls.open_packages(con))
+    return HaSummary.model_validate(summary.build(con, settings.tz, server_now(), recalled=recalled))
 
 
 @router.get("/stock", operation_id="ha_stock", response_model=HaStock)

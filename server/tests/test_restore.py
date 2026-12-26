@@ -781,8 +781,10 @@ def test_undo_to_a_database_of_0_7_keeps_what_the_running_stowly_had(settings, c
         devices = client.get("/api/devices", headers=phone.headers).json()["devices"]
         assert [device["id"] for device in devices] == [phone.id]  # nicht das Gerät von damals
         assert phone.sync()["reset"] is True
-        assert {key: phone.settings[key] for key in (*SWITCHES, "warn_days")} == {
+        # Den Schalter der Rückrufe (seit 0.9.0) legt keine Migration an: Ohne Zeile gilt er als an.
+        assert {key: phone.settings[key] for key in (*SWITCHES, "recalls_enabled", "warn_days")} == {
             **dict.fromkeys(SWITCHES, True),
+            "recalls_enabled": True,
             "warn_days": 21,
         }
         config = client.get("/api/server-config", headers=phone.headers).json()
@@ -790,6 +792,37 @@ def test_undo_to_a_database_of_0_7_keeps_what_the_running_stowly_had(settings, c
         old_password = {"password": "passwort-von-damals", "device_name": "Laptop"}
         assert client.post("/api/auth/login", json=old_password).status_code == 401
         Device(client, "Laptop")  # mit dem Passwort des laufenden Stowly
+
+
+def test_a_backup_of_0_8_0_comes_back_without_the_row_of_the_recalls(settings, clock, pairs):
+    """0.8.0 hat denselben Stand der Datenbank (Schema 7), aber keine Zeile ``recalls_enabled``. Nach dem
+    Zurückspielen gilt der Schalter als an, auch wenn er hier gerade aus war; alles andere kommt aus der
+    Sicherung, und das erste Umlegen legt die Zeile an."""
+    with server(settings) as client:
+        phone = Device(client, "Handy", clock=clock)
+        phone.sync([phone.cmd("settings.update", changes={"warn_days": 21, "stats_enabled": False})])
+        con = db.connect(settings.database_path)
+        try:
+            with db.transaction(con):
+                con.execute("DELETE FROM settings WHERE key = 'recalls_enabled'")
+            backup = sealed(settings, pairs[0]["public"])
+        finally:
+            con.close()
+        clock.advance(60)
+        phone.sync([phone.cmd("settings.update", changes={"warn_days": 7, "recalls_enabled": False})])
+        assert phone.settings["recalls_enabled"] is False
+    restore_running(settings, phone, backup, pairs[0]["secret"])
+    with server(settings) as client:
+        phone.client = client
+        assert phone.sync()["reset"] is True
+        assert {key: phone.settings[key] for key in ("recalls_enabled", "stats_enabled", "warn_days")} == {
+            "recalls_enabled": True,
+            "stats_enabled": False,
+            "warn_days": 21,
+        }
+        clock.advance(60)
+        phone.sync([phone.cmd("settings.update", changes={"recalls_enabled": False})])
+        assert phone.settings["recalls_enabled"] is False
 
 
 def test_undo_migrates_only_the_copy(settings, clock, monkeypatch):

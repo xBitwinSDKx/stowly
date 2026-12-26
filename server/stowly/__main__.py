@@ -3,8 +3,8 @@
 Im Image ohne jedes Argument: Wo Stowly lauscht und seine Dateien findet, steht im Code (``config.py``), und
 aus der Umgebung kommen nur die Namen in ``config.ENVIRONMENT``. Die Argumente verlegen den Ort für
 Entwicklung und Tests (``--dev``, ``--host``, ``--port``, ``--https-port``, ``--data-dir``, ``--web-dir``,
-``--off-url``, ``--anthropic-url``); ``--new-dataset``, ``--check`` und ``--set-password`` erledigen eine
-Aufgabe und enden.
+``--off-url``, ``--anthropic-url``, ``--recall-url``); ``--new-dataset``, ``--check`` und ``--set-password``
+erledigen eine Aufgabe und enden.
 
 Exit-Codes: 2 bei einem Konfigurationsfehler (ein Wert oder Argument taugt nicht, oder am Container steht
 noch eine Variable aus ``config.REFUSED``) und wenn ``--set-password`` unter einem anderen Benutzer läuft
@@ -488,6 +488,14 @@ def _arguments() -> argparse.ArgumentParser:
         metavar="URL",
         help="Nur mit --dev: ein Ersatz für die Anthropic-API auf diesem Rechner, http://127.0.0.1:<port>",
     )
+    parser.add_argument(
+        "--recall-url",
+        metavar="URL",
+        help=(
+            "Nur mit --dev: ein Ersatz für das Portal der Rückrufe auf diesem Rechner, "
+            "http://127.0.0.1:<port>; ohne ihn prüft Stowly dort keine Rückrufe"
+        ),
+    )
     task = parser.add_mutually_exclusive_group()
     task.add_argument(
         "--new-dataset",
@@ -545,6 +553,7 @@ def main(argv: list[str] | None = None) -> int:
             web_dir=args.web_dir,
             off_url=args.off_url,
             anthropic_base_url=args.anthropic_url,
+            recall_url=args.recall_url,
         )
     except ValueError as exc:
         errors.append(f"{config.CONFIG_ERROR}{exc}")

@@ -91,6 +91,6 @@ class RecallState(Model):
     )
     hits: list[RecallHit] = Field(
         max_length=LIMITS["recall_hits"],
-        description="Erst recall, dann check, darin die neueste Meldung zuerst.",
+        description="Offene vor ganz ausgeblendeten, darin erst recall, dann check, darin die neueste Meldung zuerst.",
     )
     more: int = Field(ge=0, description="Weitere Hinweise, die wegen der Grenze nicht in hits stehen.")

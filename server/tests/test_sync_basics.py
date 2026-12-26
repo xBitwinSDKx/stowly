@@ -47,6 +47,7 @@ def test_first_sync_delivers_the_whole_stock(make_device, con):
         "ai_enabled": True,
         "shopping_enabled": True,
         "stats_enabled": True,
+        "recalls_enabled": True,
         "updated_at": changes["settings"]["updated_at"],
     }
     assert changes["shopping_items"] == []
