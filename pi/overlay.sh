@@ -22,7 +22,7 @@
 set -euo pipefail
 
 CONFIG=/etc/stowly-print/stowly-print.toml
-# Seit 0.8.0: das eingerichtete eigene WLAN und der WLAN-Helfer (access-point.sh, network.sh).
+# Seit 0.8.0: das eingerichtete eigene WLAN (aus Stowly oder mit access-point.sh) und der WLAN-Helfer.
 AP_SETUP=/etc/stowly-print/access-point.conf
 OLD_AP_MARKER=/etc/dnsmasq.d/stowly-ap.conf
 NETWORK=/opt/stowly-print/pi/network.sh
@@ -67,7 +67,8 @@ case "$1" in
     dpkg-query -W -f='${Status}' overlayroot 2>/dev/null | grep -q "install ok installed" \
       || fail "Das Paket overlayroot fehlt. Es kommt mit install.sh (braucht Internet; README, „Aktualisieren trotz Schreibschutz\", Schritt 5)."
     if [ ! -f "$AP_SETUP" ] && [ ! -f "$OLD_AP_MARKER" ]; then
-      note "Hinweis: Das eigene WLAN ist nicht eingerichtet (access-point.sh). Trotzdem weiter?"
+      note "Hinweis: Das eigene WLAN ist nicht eingerichtet. In Stowly geht das auch mit Schreibschutz noch (auf der"
+      note "Karte des Druckers mit „WLAN des Pi …“), mit access-point.sh nur ohne. Trotzdem weiter?"
       read -r -p "    [j/N] " answer || answer=""
       case "$answer" in j | J | ja | y | Y) ;; *) fail "Abgebrochen, nichts geändert." ;; esac
     fi

@@ -22,8 +22,9 @@
 # Stowly stammt. Konfiguration und Zertifikate bleiben dann, wie sie sind.
 #
 # Es braucht Internet für fehlende Pakete (Debian/Raspberry Pi) und die Brother-Bibliothek von PyPI,
-# außer mit --offline. Das eigene WLAN richtet erst access-point.sh ein: erst installieren, dann
-# umschalten (seit 0.8.0 aus der App oder mit network.sh, ohne Neustart).
+# außer mit --offline. Das eigene WLAN richtet es nicht ein: Das geht danach in Stowly (auf der Karte des
+# Druckers mit „WLAN des Pi …“, seit 0.9.0) oder mit access-point.sh, umschalten dann in der App oder mit
+# network.sh, ohne Neustart (seit 0.8.0).
 set -euo pipefail
 # Python läuft überall mit -P: Der Arbeitsordner (etwa das Home des Benutzers) kommt so nicht in
 # sys.path, und keine Datei dort ersetzt ein Modul wie json oder ssl. (python3 --version braucht es nicht.)
@@ -254,7 +255,8 @@ if [ -n "$PAIR_SERVER" ]; then
       # Bis 0.7.x gibt es weder network.sh noch das Umschalten in der App (pi/README.md, „Neu koppeln“).
       note "Von dort erreicht er den Stowly-Server meist nicht, und ein Druckdienst vor 0.8.0 kann nicht umschalten."
       note "Dann einmal wie bis 0.7.x: sudo bash $PREFIX/pi/access-point.sh --remove, neu starten, den Befehl"
-      note "aus der App wiederholen, danach access-point.sh mit denselben Angaben (pi/README.md, „Neu koppeln“)."
+      note "aus der App wiederholen, danach das eigene WLAN mit denselben Angaben neu einrichten, in der App oder"
+      note "mit access-point.sh (pi/README.md, „Neu koppeln“)."
     fi
   fi
   step "Bei Stowly melden ($PAIR_SERVER)"
@@ -555,8 +557,8 @@ bash "$PREFIX/pi/access-point.sh" --migrate --yes \
 if ! systemctl is-active --quiet stowly-network-request.path \
   && { [ -e "$NETWORK_REQUEST" ] || [ -L "$NETWORK_REQUEST" ]; }; then
   rm -f "$NETWORK_REQUEST"
-  note "Ein Auftrag aus Stowly zum Umschalten, den der WLAN-Helfer nicht abgeholt hatte, ist verworfen;"
-  note "umschalten danach wieder in der App."
+  note "Ein Auftrag aus Stowly, den der WLAN-Helfer nicht abgeholt hatte, ist verworfen;"
+  note "umschalten oder einrichten danach wieder in der App."
 fi
 systemctl enable --now stowly-network-request.path
 bash "$PREFIX/pi/network.sh" refresh >/dev/null || note "Hinweis: Der WLAN-Helfer meldet einen Fehler (Meldung oben)."
@@ -635,8 +637,9 @@ if [ -n "$PAIR_SERVER" ]; then
   step "Fertig: Der Pi ist mit Stowly gekoppelt"
   note "Der Drucker steht in Stowly unter Einstellungen → Drucker; die App zeigt die Kopplung als fertig."
   note "Neu koppeln (neue IP-Adresse, Zertifikat von Stowly läuft ab): denselben Befehl mit einem neuen Code aus der App."
-  note "Später, wenn alles läuft (README): eigenes WLAN einrichten mit sudo bash $PREFIX/pi/access-point.sh"
-  note "(umschalten dann in Stowly), zuletzt der Schreibschutz mit sudo bash $PREFIX/pi/overlay.sh on."
+  note "Später, wenn alles läuft (README): eigenes WLAN einrichten und umschalten in Stowly, auf der Karte des"
+  note "Druckers mit „WLAN des Pi …“ (ohne App: sudo bash $PREFIX/pi/access-point.sh), zuletzt der Schreibschutz"
+  note "mit sudo bash $PREFIX/pi/overlay.sh on."
   exit 0
 fi
 step "Fertig"
@@ -649,6 +652,7 @@ fi
 note "Nächste Schritte (README):"
 note "  1. Drucker anschließen (Editor-Lite-Modus aus) und Probe wiederholen:"
 note "     curl -s http://127.0.0.1:8080/v1/health"
-note "  2. Eigenes WLAN einrichten: sudo bash pi/access-point.sh --ssid ... (umschalten dann in Stowly oder mit"
-note "     network.sh; im eigenen WLAN hat der Pi kein Internet)"
+note "  2. Eigenes WLAN einrichten: in Stowly auf der Karte des Druckers mit „WLAN des Pi …“ (braucht HTTPS) oder mit"
+note "     sudo bash pi/access-point.sh --ssid ... (umschalten dann in Stowly oder mit network.sh; im eigenen WLAN"
+note "     hat der Pi kein Internet)"
 note "  3. Zuletzt die SD-Karte schreibschützen: sudo bash pi/overlay.sh on"

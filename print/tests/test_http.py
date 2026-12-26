@@ -12,13 +12,17 @@ import io
 import json
 import logging
 import re
+import signal
 
 import pytest
+import uvicorn
 from PIL import Image
 from print_support import PACKAGE, FakeDriver, format2, new_id, wait_until
 from starlette.testclient import TestClient
 
-from stowly_print import __version__
+from stowly_print import __main__ as cli
+from stowly_print import __version__, network
+from stowly_print.config import load_config
 from stowly_print.drivers.image import ImageDriver
 from stowly_print.http import MAX_BODY_BYTES, TokenAuthorizer, create_app, page_html, unauthorized
 from stowly_print.model import (
@@ -28,6 +32,7 @@ from stowly_print.model import (
     NetworkInfo,
     NetworkMode,
     NetworkRequest,
+    NetworkSetup,
     PrintOutcome,
     RadioPower,
     to_dict,
@@ -775,9 +780,11 @@ class FakeNetwork:
             switching=False,
             persistent=True,
             error=None,
+            can_set_up=True,
         )
         self.requests: list[NetworkRequest] = []
-        self.fail: NetworkError | None = None
+        self.setups: list[NetworkSetup] = []
+        self.fail: Exception | None = None
         self.broken = False
 
     def info(self) -> NetworkInfo:
@@ -795,6 +802,14 @@ class FakeNetwork:
             self.state, mode=mode, power=power, switching=mode != self.state.mode
         )
         return NetworkAnswer(self.state, placed)
+
+    def setup(self, wanted: NetworkSetup) -> NetworkInfo:
+        self.setups.append(wanted)
+        if self.fail is not None:
+            raise self.fail
+        name = None if wanted.remove else wanted.ssid or self.state.own_ssid
+        self.state = dataclasses.replace(self.state, own_ssid=name)
+        return self.state
 
 
 OWN_CERTIFICATE = CertificateInfo(CertificateOrigin.OWN, "Meine Heim-CA", "2028-01-17T22:11:46.000Z")
@@ -822,6 +837,14 @@ def wlan(tmp_path):
     service.close()
 
 
+@pytest.fixture
+def secure(wlan):
+    """Derselbe Dienst über HTTPS."""
+    client = TestClient(wlan.app, base_url="https://192.168.1.20:8443", raise_server_exceptions=False)
+    client.network = wlan.network
+    return client
+
+
 def test_health_names_the_certificate_and_the_network(wlan, bench):
     body = wlan.get("/v1/health").json()
     assert body["certificate"] == {
@@ -831,6 +854,7 @@ def test_health_names_the_certificate_and_the_network(wlan, bench):
     }
     assert body["network"] == to_dict(wlan.network.state)
     assert body["network"]["mode"] == "home" and body["network"]["power"] == "normal"
+    assert body["network"]["can_set_up"] is True
     # Ohne beides (HTTPS aus, kein Helfer, im Server) sind beide null.
     plain = bench.get("/v1/health").json()
     assert plain["certificate"] is None and plain["network"] is None
@@ -848,10 +872,11 @@ def test_health_answers_when_the_network_cannot_be_read_and_logs_it_once(wlan, c
     assert wlan.get("/v1/health").json()["network"]["mode"] == "home"
 
 
-def test_without_a_network_helper_switching_is_404_even_without_a_token(bench, mounted):
+@pytest.mark.parametrize("path", ["/v1/network", "/v1/network/setup"])
+def test_without_a_network_helper_switching_is_404_even_without_a_token(bench, mounted, path):
     for client in (bench, mounted):
         for kwargs in (as_text({"mode": "own"}), {"content": b"{}"}):
-            response = client.post("/v1/network", **kwargs)
+            response = client.post(path, **kwargs)
             assert (response.status_code, error_code(response)) == (404, "not_found")
             assert response.json()["error"]["message"] == "Dieser Druckdienst kann das WLAN nicht umschalten."
 
@@ -950,3 +975,160 @@ def test_the_token_of_a_network_request_never_appears_in_the_log(wlan, caplog):
         wlan.post("/v1/network", **as_text({"mode": "own"}))
         wlan.post("/v1/network", content=b"kaputt " + TOKEN.encode(), headers=AUTH)
     assert TOKEN not in "\n".join(record.getMessage() for record in caplog.records)
+
+
+# --- Eigenes WLAN einrichten (seit 0.9.0) ---------------------------------------------------------
+
+SETUP = "/v1/network/setup"
+PASSWORD = "geheim-und-lang-genug"
+
+
+def test_over_http_setting_up_is_refused_before_token_and_body(wlan):
+    """Auch wer sich nicht ausweist oder Unsinn schickt, erfährt über http nur das: Sonst berichtigte er seine Angaben
+    und schickte das Passwort noch einmal offen."""
+    for kwargs in (
+        as_text({"ssid": "Stowly-Drucker", "password": PASSWORD}),
+        {"json": {"ssid": "Stowly-Drucker", "password": PASSWORD, "token": "falsch-falsch-falsch"}},
+        {"content": b"kein json", "headers": {**AUTH, "X-Forwarded-Proto": "https"}},
+    ):
+        response = wlan.post(SETUP, **kwargs)
+        assert (response.status_code, error_code(response)) == (409, "network_conflict")
+        assert response.json()["error"]["details"] == {"reason": "https_required"}
+    assert wlan.network.setups == []
+
+
+def test_a_forwarded_scheme_from_the_pi_itself_does_not_count(tmp_path, monkeypatch):
+    """uvicorn glaubt ``X-Forwarded-Proto`` von Haus aus Anfragen von diesem Rechner. Vor dem Druckdienst steht aber
+    kein Proxy: Für ihn zählt nur, über welchen Zugang die Anfrage kam."""
+    configs: list[uvicorn.Config] = []
+
+    class Server:
+        started = True
+
+        def __init__(self, config: uvicorn.Config) -> None:
+            configs.append(config)
+
+        def run(self) -> None:
+            """Endet sofort; damit endet auch der Dienst."""
+
+    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    monkeypatch.setattr(network, "control", FakeNetwork)
+    config = tmp_path / "stowly-print.toml"
+    config.write_text(
+        f'token = "{TOKEN}"\n[http]\nhost = "127.0.0.1"\nport = 8080\n'
+        '[[printers]]\nname = "bild"\ndriver = "image"\ndirectory = "bilder"\n',
+        encoding="utf-8",
+    )
+    assert cli.serve(load_config(config), tmp_path / "pairing.json") == 0
+    (served,) = configs
+    served.load()
+    client = TestClient(served.loaded_app, client=("127.0.0.1", 50000))
+    response = client.post(SETUP, headers={**AUTH, "X-Forwarded-Proto": "https"}, json={"remove": True})
+    assert (response.status_code, response.json()["error"]["details"]) == (409, {"reason": "https_required"})
+
+
+def test_setting_up_needs_the_token_like_a_job(secure):
+    wanted = {"ssid": "Stowly-Drucker", "password": PASSWORD}
+    for kwargs in (
+        {"json": wanted},
+        {"json": {**wanted, "token": "falsch-falsch-falsch"}},
+        {"json": wanted, "headers": {"Authorization": "Bearer falsch-falsch-falsch"}},
+        {"json": {"ssid": ""}},
+        {"content": b"[1, 2]"},
+    ):
+        response = secure.post(SETUP, **kwargs)
+        assert (response.status_code, error_code(response)) == (401, "unauthorized"), kwargs
+        assert response.headers["www-authenticate"] == "Bearer"
+    assert secure.network.setups == []
+
+
+@pytest.mark.parametrize(
+    ("body", "word"),
+    [
+        (b"[]", "JSON-Objekt"),
+        (b"kein json", ""),
+        (b"{}", "weder"),
+        (b'{"ssid": null, "password": null, "channel": null, "country": null, "remove": null}', "weder"),
+        (b'{"remove": false}', "weder"),
+        (b'{"remove": "true"}', "'remove'"),
+        (b'{"remove": 1}', "'remove'"),
+        (b'{"ssid": "K\xc3\xbcche", "password": "geheim-und-lang-genug"}', "'ssid'"),
+        (b'{"ssid": ["Stowly-Drucker"]}', "'ssid'"),
+        (b'{"password": ""}', "'password'"),
+        (b'{"password": "geheim-und-lang-genug\\nssid=x"}', "'password'"),
+        (b'{"channel": "6"}', "'channel'"),
+        (b'{"channel": true}', "'channel'"),
+        (b'{"country": "de"}', "'country'"),
+    ],
+)
+def test_wrong_setups_are_400_and_never_show_a_value(secure, body, word):
+    response = secure.post(SETUP, content=body, headers=AUTH)
+    assert (response.status_code, error_code(response)) == (400, "invalid_request")
+    message = response.json()["error"]["message"]
+    assert word in message
+    assert not any(value in message for value in ("geheim", "K\u00fcche", "Stowly-Drucker"))
+    assert secure.network.setups == []
+
+
+@pytest.mark.parametrize(
+    ("body", "wanted"),
+    [
+        (
+            {"ssid": "Stowly-Keller", "password": PASSWORD, "channel": 11, "country": "AT"},
+            NetworkSetup("Stowly-Keller", PASSWORD, 11, "AT"),
+        ),
+        ({"ssid": "Stowly-Keller", "password": None, "hidden": True}, NetworkSetup("Stowly-Keller")),
+        ({"channel": 1}, NetworkSetup(channel=1)),
+        # Mit remove zählen die übrigen Angaben nicht, auch keine falschen.
+        ({"remove": True, "ssid": "", "channel": 99}, NetworkSetup(remove=True)),
+    ],
+    ids=["alles", "nur-der-name", "nur-der-kanal", "entfernen"],
+)
+def test_setting_up_is_200_with_the_state_after(secure, body, wanted):
+    response = secure.post(SETUP, **as_text(body))
+    assert response.status_code == 200
+    assert response.json() == to_dict(secure.network.state)
+    assert response.headers["cache-control"] == "no-store"
+    assert PASSWORD not in response.text
+    assert secure.network.setups == [wanted]
+
+
+def test_a_conflict_while_setting_up_keeps_status_and_reason(secure):
+    secure.network.fail = NetworkError("Satz.", reason="own_active")
+    response = secure.post(SETUP, **as_text({"channel": 1}))
+    assert response.status_code == 409
+    assert response.json()["error"] == {
+        "code": "network_conflict",
+        "message": "Satz.",
+        "details": {"reason": "own_active"},
+    }
+    # Was erst der Zustand am Pi entscheidet (beim ersten Einrichten fehlt das Passwort), ist trotzdem 400.
+    secure.network.fail = NetworkError("Satz.", reason=None, status=400, code="invalid_request")
+    response = secure.post(SETUP, **as_text({"channel": 1}))
+    assert (response.status_code, response.json()["error"]["details"]) == (400, None)
+
+
+def test_setting_up_from_the_app_gets_cors_like_a_job_even_when_refused(wlan, secure):
+    for client, status in ((secure, 200), (wlan, 409)):
+        request = as_text({"channel": 1})
+        response = client.post(
+            SETUP, content=request["content"], headers={**request["headers"], "Origin": ORIGIN}
+        )
+        assert response.status_code == status
+        assert response.headers["access-control-allow-origin"] == ORIGIN
+
+
+def test_password_and_token_never_appear_in_the_log(wlan, secure, caplog):
+    wanted = {"ssid": "Stowly-Drucker", "password": PASSWORD}
+    with caplog.at_level(logging.DEBUG):
+        wlan.post(SETUP, **as_text(wanted))
+        secure.post(SETUP, **as_text(wanted))
+        secure.post(SETUP, **as_text({**wanted, "channel": 99}))
+        secure.post(SETUP, content=b"kaputt " + PASSWORD.encode(), headers=AUTH)
+        # Ein unerwarteter Fehler steht mit seinem Traceback im Log.
+        secure.network.fail = RuntimeError("unerwartet")
+        response = secure.post(SETUP, **as_text(wanted))
+    assert response.status_code == 500 and PASSWORD not in response.text
+    assert "RuntimeError: unerwartet" in caplog.text
+    assert PASSWORD not in caplog.text and TOKEN not in caplog.text

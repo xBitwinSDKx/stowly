@@ -15,6 +15,8 @@ und in Starlette 1.x (Server) gleichermaßen gibt.
   Papiers der Vorlage, so wie man es liest. Protokoll 1 bleibt: Es kommt nur etwas hinzu.
 * Seit 0.8.0 nennt ``/v1/health`` am Pi das Zertifikat für HTTPS (``certificate``) und das WLAN
   (``network``). ``POST /v1/network`` schaltet das WLAN um; wo es das nicht gibt, antwortet es 404.
+* Seit 0.9.0 richtet ``POST /v1/network/setup`` das eigene WLAN des Pi ein, nur über HTTPS: Im Rumpf steht sein
+  Passwort. Keine Antwort und keine Meldung nennt es.
 """
 
 import base64
@@ -48,11 +50,18 @@ from stowly_print.model import (
     NetworkInfo,
     NetworkMode,
     NetworkRequest,
+    NetworkSetup,
     RadioPower,
     ServiceError,
     to_dict,
 )
-from stowly_print.network import NetworkAnswer, NetworkControl, NetworkError
+from stowly_print.network import (
+    SETUP_FIELDS,
+    NetworkAnswer,
+    NetworkControl,
+    NetworkError,
+    check_network_setup,
+)
 from stowly_print.service import PrintService, ServiceFault
 
 log = logging.getLogger("stowly_print.http")
@@ -68,6 +77,7 @@ PREFLIGHT_MAX_AGE = "7200"
 NO_STORE = {"Cache-Control": "no-store"}
 # Seit 0.8.0: POST /v1/network, wo der Dienst das WLAN nicht umschalten kann (kein Pi, Helfer fehlt, Server).
 NO_NETWORK = "Dieser Druckdienst kann das WLAN nicht umschalten."
+HTTPS_REQUIRED = "Das eigene WLAN richtet der Pi nur über HTTPS ein, denn dabei geht das Passwort mit."
 
 
 class Authorizer(Protocol):
@@ -186,6 +196,20 @@ def network_request(body: dict[str, Any]) -> NetworkRequest:
     return NetworkRequest(mode=wanted_mode, power=wanted_power)
 
 
+def network_setup(body: dict[str, Any]) -> NetworkSetup:
+    """``POST /v1/network/setup`` als ``NetworkSetup`` (seit 0.9.0). ``null`` und weitere Schlüssel wie bei
+    ``network_request``; mit ``remove`` zählt sonst nichts. Eine Meldung nennt nie einen Wert."""
+    remove = body.get("remove")
+    if remove is not None and not isinstance(remove, bool):
+        raise invalid("'remove' muss true oder false sein.")
+    if remove:
+        return NetworkSetup(remove=True)
+    try:
+        return check_network_setup(NetworkSetup(**{key: body.get(key) for key in SETUP_FIELDS}))
+    except ValueError as exc:
+        raise invalid(str(exc)) from None
+
+
 def normalise_origin(origin: str) -> str:
     """Ein Ursprung, wie ihn der Browser schickt: Schema, Rechner, Port, klein und ohne Schrägstrich."""
     return origin.strip().rstrip("/").lower()
@@ -269,8 +293,8 @@ def create_app(
     Eingebunden im Server gibt es beides nicht; ``authorize`` prüft dort das Geräte-Token.
     ``host_health`` liefert den Zustand des Rechners für ``/v1/health``; ohne ist ``host`` null.
     Seit 0.8.0: ``certificate`` ist das Zertifikat für HTTPS, einmal beim Start gelesen; ohne ist es null.
-    ``network`` schaltet das WLAN um (``POST /v1/network``) und nennt es in ``/v1/health``; ohne antwortet
-    ``POST /v1/network`` mit 404, und ``network`` ist null.
+    ``network`` schaltet das WLAN um (``POST /v1/network``), richtet das eigene ein (``POST /v1/network/setup``,
+    seit 0.9.0) und nennt es in ``/v1/health``; ohne antworten beide mit 404, und ``network`` ist null.
     """
     # Die letzte Meldung, weil das WLAN nicht lesbar war: Die App fragt /v1/health alle paar Sekunden, und
     # dieselbe Meldung jedes Mal füllte das Journal im RAM.
@@ -397,6 +421,29 @@ def create_app(
         except NetworkError as exc:
             return error_response(exc.status, exc.code, exc.message, exc.details)
         return json_response(to_dict(answer.info), 202 if answer.placed else 200)
+
+    async def set_up_network(request: Request) -> Response:
+        """``POST /v1/network/setup``: angemeldet wie ``POST /v1/network``; antwortet erst, wenn gespeichert ist."""
+        if network is None:
+            raise ServiceFault(ServiceError.NOT_FOUND, NO_NETWORK)
+        if request.scope.get("scheme") != "https":
+            # Vor Token und Rumpf: Wer über http kommt, soll nicht erst seine Angaben berichtigen und das Passwort
+            # dann noch einmal offen schicken.
+            details = {"reason": "https_required"}
+            return error_response(409, ServiceError.NETWORK_CONFLICT.value, HTTPS_REQUIRED, details)
+        body, unreadable = await read_body(request)
+
+        def run() -> NetworkInfo:
+            authorize(token_of(request, body), write=True)
+            if unreadable is not None:
+                raise unreadable
+            return network.setup(network_setup(body))
+
+        try:
+            info = await run_in_threadpool(run)
+        except NetworkError as exc:
+            return error_response(exc.status, exc.code, exc.message, exc.details)
+        return json_response(to_dict(info))
 
     async def printers(request: Request) -> Response:
         def build() -> dict[str, Any]:
@@ -532,6 +579,7 @@ def create_app(
         Route("/v1/jobs/{job_id}/image", job_image, methods=["GET"]),
         Route("/v1/jobs/{job_id}", job, methods=["GET", "POST", "PUT", "DELETE"]),
         Route("/v1/network", switch_network, methods=["POST"]),
+        Route("/v1/network/setup", set_up_network, methods=["POST"]),
     ]
     if standalone:
         routes.append(Route("/p", page, methods=["GET"]))

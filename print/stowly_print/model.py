@@ -201,7 +201,7 @@ class NetworkMode(StrEnum):
     """In welchem WLAN der Pi ist (seit 0.8.0)."""
 
     HOME = "home"  # im Heim-WLAN (NetworkManager)
-    OWN = "own"  # in seinem eigenen WLAN (hostapd; eingerichtet mit pi/access-point.sh)
+    OWN = "own"  # in seinem eigenen WLAN (hostapd; eingerichtet in Stowly oder mit pi/access-point.sh)
 
 
 class RadioPower(StrEnum):

@@ -1,4 +1,5 @@
-"""Das WLAN des Pi aus Sicht des Druckdienstes (stowly_print/network.py; seit 0.8.0, docs/plan-0.8.md, Teil 4).
+"""Das WLAN des Pi aus Sicht des Druckdienstes (stowly_print/network.py; seit 0.8.0, docs/plan-0.8.md, Teil 4;
+Einrichten seit 0.9.0, docs/plan-0.9.md, Teil 2).
 
 Der Helfer ``pi/network.sh`` ist hier nur sein Zustand: eine Datei unter ``tmp_path``, wie er sie schreibt.
 Aufträge landen ebenfalls dort. Uhren sind nachgebildet.
@@ -11,13 +12,25 @@ import logging
 import os
 import stat
 import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from wlan_support import PI
 
 from stowly_print import access_point, network
-from stowly_print.model import NetworkInfo, NetworkMode, NetworkRequest, RadioPower, ServiceError
+from stowly_print.model import (
+    NetworkInfo,
+    NetworkMode,
+    NetworkRequest,
+    NetworkSetup,
+    RadioPower,
+    ServiceError,
+)
+
+PASSWORD = "geheim-und-lang-genug"
+OWNER = os.getuid() if hasattr(os, "getuid") else 0
 
 
 class Clock:
@@ -45,7 +58,11 @@ class Pi:
             address_of=lambda name: self.addresses.get(name),
             clock=self.clock,
             wall_clock=self.wall,
+            sleep=self.sleep,
         )
+        # Was der Helfer tut, während der Dienst auf seine Antwort wartet, und was er dabei abholte.
+        self.helper: Callable[[], None] = lambda: None
+        self.taken: list[network.SetupOrder] = []
 
     @property
     def request(self) -> Path:
@@ -64,6 +81,21 @@ class Pi:
     def later(self, seconds: float) -> None:
         self.clock.now += seconds
         self.wall.now += seconds
+
+    def sleep(self, seconds: float) -> None:
+        self.later(seconds)
+        self.helper()
+
+    def helper_answers(self, result: str, **fields) -> None:
+        """Der Helfer holt den Auftrag zum Einrichten ab, schreibt den Zustand (``fields``) und antwortet."""
+
+        def answer() -> None:
+            order = access_point.take_request(self.request, owner_uid=OWNER)
+            self.taken.append(order)
+            self.write_state(**fields)
+            self.control.answer_file.write_bytes(f"{order.id} {result}\n".encode("ascii"))
+
+        self.helper = answer
 
 
 @pytest.fixture
@@ -110,6 +142,76 @@ def test_every_request_fits_and_is_read_back():
 def test_anything_else_is_not_a_request(data):
     with pytest.raises(ValueError):
         network.parse_request(data)
+
+
+def test_every_setup_order_fits_and_is_read_back():
+    for setup in (
+        NetworkSetup(ssid="~" * 32, password=" " * 63, channel=13, country="DE"),
+        NetworkSetup(ssid='Keller = Druck \\ ;,:"$(x)`y`#'),
+        NetworkSetup(password=PASSWORD),
+        NetworkSetup(channel=1),
+        NetworkSetup(country="AT"),
+        NetworkSetup(remove=True),
+    ):
+        order = network.SetupOrder("0a1b2c3d", setup)
+        data = network.setup_lines(order).encode("ascii")
+        assert len(data) <= network.MAX_SETUP_BYTES
+        assert network.parse_order(data) == order
+    order = network.SetupOrder("0a1b2c3d", NetworkSetup(password=PASSWORD, channel=11))
+    assert network.setup_lines(order) == f"setup=write\nid=0a1b2c3d\npassword={PASSWORD}\nchannel=11\n"
+    assert PASSWORD not in repr(order)
+    # Daneben bleibt der Auftrag zum Umschalten, wie er ist.
+    assert network.parse_order(b"mode=own power=low\n") == (NetworkMode.OWN, RadioPower.LOW)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"setup=write\nid=0a1b2c3d\n",
+        b"setup=write\nid=0a1b2c3d\nssid=\npassword=lang-genug-1\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\npassword=kurz\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\npassword=lang-genug-1\ncountry=de\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\npassword=lang-genug-1\nchannel=14\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\npassword=lang-genug-1\nchannel=06\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\npassword=lang-genug-1\nhidden=1\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\nssid=y\npassword=lang-genug-1\n",
+        b"setup=write\nid=0a1b2c3d\nssid=\xc3\xbc\npassword=lang-genug-1\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\tz\npassword=lang-genug-1\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\r\npassword=lang-genug-1\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\n\npassword=lang-genug-1\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\npassword=lang-genug-1",
+        b"setup=write\nid=$(reboot)\nssid=x\npassword=lang-genug-1\n",
+        b"setup=write\nssid=x\npassword=lang-genug-1\n",
+        b"setup=remove\nid=0a1b2c3d\npassword=lang-genug-1\n",
+        b"setup=weg\nid=0a1b2c3d\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\npassword=lang-genug-1" + b"a" * 200 + b"\n",
+    ],
+)
+def test_anything_else_is_not_a_setup_order(data):
+    with pytest.raises(ValueError) as raised:
+        network.parse_order(data)
+    # Der Grund steht im Journal.
+    assert not any(word in str(raised.value) for word in ("lang-genug", "kurz", "reboot"))
+
+
+BAD_VALUES = {
+    "ssid": ["", "x" * 33, "Küche", "a\nb", 5],
+    "password": ["1234567", "x" * 64, "schlüssel-1", "geheim\nzeile-2", 12345678],
+    "channel": [0, 14, "6", True, 6.0],
+    "country": ["de", "DEU", "D1", 49],
+}
+
+
+@pytest.mark.parametrize("field", BAD_VALUES)
+def test_a_bad_value_is_never_shown(field):
+    """Je Angabe gibt es genau einen Satz: Er kann keinen Wert verraten, auch kein falsches Zeichen daraus."""
+    sentences = set()
+    for value in BAD_VALUES[field]:
+        with pytest.raises(ValueError) as raised:
+            network.check_network_setup(NetworkSetup(**{field: value}))
+        sentences.add(str(raised.value))
+    (sentence,) = sentences
+    assert sentence.startswith(f"'{field}' muss ")
 
 
 # --- Zustand ---------------------------------------------------------------------------------------------------------
@@ -159,6 +261,7 @@ def test_before_the_helper_ran_it_is_the_home_network(pi):
         switching=False,
         persistent=True,
         error=None,
+        can_set_up=True,
     )
 
 
@@ -182,6 +285,7 @@ def test_info_shows_the_state_of_the_helper(pi):
         switching=False,
         persistent=False,
         error=network.ERRORS["home_failed"],
+        can_set_up=True,
     )
 
 
@@ -229,8 +333,7 @@ def test_a_switch_is_placed_for_the_helper(pi):
     if os.name == "posix":
         assert stat.S_IMODE(pi.request.stat().st_mode) == 0o644
     # Der Helfer liest denselben Wortschatz.
-    owner = os.getuid() if hasattr(os, "getuid") else 0
-    assert access_point.take_request(pi.request, owner_uid=owner) == (NetworkMode.OWN, None)
+    assert access_point.take_request(pi.request, owner_uid=OWNER) == (NetworkMode.OWN, None)
 
 
 def test_the_power_alone_is_a_request_also_at_home(pi):
@@ -270,7 +373,7 @@ def test_without_a_setup_there_is_no_own_network(pi):
     pi.write_state()
     error = conflict(pi, NetworkRequest(mode=NetworkMode.OWN))
     assert error.details == {"reason": "not_set_up"}
-    assert "access-point.sh" in error.message
+    assert "„WLAN des Pi …“" in error.message and "access-point.sh" in error.message
     assert not pi.request.exists()
 
 
@@ -415,10 +518,240 @@ def test_a_failed_switch_shows_its_reason_at_once(pi):
     assert not info.switching and info.error == network.ERRORS["own_conflict"]
 
 
+# --- setup() ---------------------------------------------------------------------------------------------------------
+
+
+FIRST = NetworkSetup(ssid="Stowly-Keller", password=PASSWORD)
+REMOVE = NetworkSetup(remove=True)
+
+
+def setup_error(pi: Pi, wanted: NetworkSetup) -> network.NetworkError:
+    with pytest.raises(network.NetworkError) as raised:
+        pi.control.setup(wanted)
+    assert PASSWORD not in raised.value.message
+    return raised.value
+
+
+def test_setting_up_answers_with_the_state_after_it(pi):
+    pi.write_state()
+    pi.helper_answers("ok", own_ssid="Stowly-Keller")
+    answered = pi.helper
+
+    def helper() -> None:
+        if os.name == "posix":
+            assert stat.S_IMODE(pi.request.stat().st_mode) == 0o600
+        answered()
+
+    pi.helper = helper
+    assert pi.control.setup(FIRST) == NetworkInfo(
+        mode=NetworkMode.HOME,
+        address=PI,
+        own_ssid="Stowly-Keller",
+        power=RadioPower.NORMAL,
+        switching=False,
+        persistent=True,
+        error=None,
+        can_set_up=True,
+    )
+    (order,) = pi.taken
+    assert order.setup == FIRST
+    assert list(pi.request_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "wanted",
+    [
+        NetworkSetup(ssid="Stowly-Drucker"),
+        NetworkSetup(password=PASSWORD),
+        NetworkSetup(channel=11),
+        NetworkSetup(country="AT"),
+    ],
+    ids=["name", "passwort", "kanal", "land"],
+)
+def test_once_set_up_every_value_can_change_alone(pi, wanted):
+    """Der Auftrag nennt nur, was sich ändert: Was bisher gilt, kennt allein der Helfer."""
+    pi.write_state(own_ssid="Stowly-Keller")
+    pi.helper_answers("ok", own_ssid="Stowly-Keller")
+    pi.control.setup(wanted)
+    assert [order.setup for order in pi.taken] == [wanted]
+
+
+@pytest.mark.parametrize(
+    "wanted",
+    [
+        NetworkSetup(ssid="Stowly-Keller"),
+        NetworkSetup(password=PASSWORD, channel=11),
+        NetworkSetup(channel=1),
+    ],
+    ids=["ohne-passwort", "ohne-namen", "nur-kanal"],
+)
+def test_the_first_setup_needs_name_and_password(pi, wanted):
+    pi.write_state()
+    error = setup_error(pi, wanted)
+    assert (error.status, error.code, error.details) == (400, ServiceError.INVALID_REQUEST.value, None)
+    assert "'ssid'" in error.message and "'password'" in error.message
+    assert not pi.request.exists()
+
+
+def test_removing_what_is_not_there_places_nothing(pi):
+    pi.write_state()
+    assert pi.control.setup(REMOVE) == pi.control.info()
+    assert not pi.request.exists()
+
+
+def test_removing_what_is_there(pi):
+    pi.write_state(own_ssid="Stowly-Keller")
+    pi.helper_answers("ok")
+    assert pi.control.setup(REMOVE).own_ssid is None
+    assert [order.setup for order in pi.taken] == [REMOVE]
+
+
+@pytest.mark.parametrize("wanted", [FIRST, REMOVE], ids=["einrichten", "entfernen"])
+def test_in_the_own_network_nothing_is_set_up(pi, wanted):
+    pi.write_state(mode=NetworkMode.OWN, own_ssid="Stowly-Keller")
+    error = setup_error(pi, wanted)
+    assert (error.status, error.details) == (409, {"reason": "own_active"})
+    # Ohne Namen ist es das aus 0.7.x, noch nicht übernommen. Ins Heim-WLAN geht es von dort nicht.
+    pi.write_state(mode=NetworkMode.OWN)
+    assert setup_error(pi, wanted).details == {"reason": "takeover_unfinished"}
+    assert not pi.request.exists()
+
+
+def test_during_a_switch_nothing_is_set_up(pi):
+    pi.write_state(own_ssid="Stowly-Keller", switching=True, since=pi.clock.now)
+    assert setup_error(pi, FIRST).details == {"reason": "switching"}
+    pi.write_state(own_ssid="Stowly-Keller")
+    pi.place(b"mode=own\n")
+    assert setup_error(pi, FIRST).details == {"reason": "switching"}
+    assert pi.request.read_bytes() == b"mode=own\n"
+
+
+@pytest.mark.parametrize(
+    ("result", "reason"),
+    [
+        ("own_active", "own_active"),
+        ("takeover_unfinished", "takeover_unfinished"),
+        ("setup_failed", "setup_failed"),
+        ("von_einem_neueren_helfer", "setup_failed"),
+    ],
+)
+def test_the_helper_says_why_it_did_not_save(pi, result, reason):
+    pi.write_state(own_ssid="Stowly-Keller")
+    pi.helper_answers(result, own_ssid="Stowly-Keller")
+    error = setup_error(pi, NetworkSetup(channel=11))
+    assert (error.status, error.code) == (409, ServiceError.NETWORK_CONFLICT.value)
+    assert (error.details, error.message) == ({"reason": reason}, network.SETUP_ERRORS[reason])
+
+
+def test_an_order_nobody_takes_is_withdrawn_with_its_password(pi, caplog):
+    pi.write_state()
+    begin = pi.clock.now
+    with caplog.at_level(logging.WARNING, logger="stowly_print.network"):
+        assert setup_error(pi, FIRST).details == {"reason": "unavailable"}
+    assert network.SETUP_WAIT_S <= pi.clock.now - begin <= network.SETUP_WAIT_S + 1
+    assert list(pi.request_dir.iterdir()) == []
+    assert not pi.control.info().switching
+    # Darauf verweist die Fehlersuche (pi/README.md).
+    (message,) = network_log(caplog)
+    assert "holt seine Aufträge nicht ab" in message and "ist verworfen" in message
+    assert PASSWORD not in message and "Stowly-Keller" not in message
+
+
+def test_an_order_that_cannot_be_withdrawn_is_logged_without_its_content(pi, monkeypatch, caplog):
+    pi.write_state()
+
+    def refused(path: Path, *args, **kwargs) -> None:
+        raise PermissionError(13, "Keine Berechtigung", str(path))
+
+    def helper() -> None:
+        monkeypatch.setattr(type(pi.request), "unlink", refused)
+
+    pi.helper = helper
+    with caplog.at_level(logging.WARNING, logger="stowly_print.network"):
+        assert setup_error(pi, FIRST).details == {"reason": "unavailable"}
+    (message,) = network_log(caplog)
+    assert "ließ sich nicht zurücknehmen" in message
+    assert PASSWORD not in message and "Stowly-Keller" not in message
+
+
+def test_a_taken_order_without_an_answer(pi):
+    """Der Helfer hat den Auftrag, antwortet aber nicht rechtzeitig. Vielleicht speichert er noch. Eine Antwort auf
+    einen anderen Auftrag zählt nicht, und einen anderen, der jetzt daliegt, rührt der Dienst nicht an."""
+    pi.write_state()
+
+    def helper() -> None:
+        if not pi.taken:
+            pi.taken.append(access_point.take_request(pi.request, owner_uid=OWNER))
+            pi.control.answer_file.write_bytes(b"ffffffff ok\n")
+            pi.place(b"power=low\n")
+
+    pi.helper = helper
+    error = setup_error(pi, FIRST)
+    assert (error.details, error.message) == ({"reason": "no_answer"}, network.NO_ANSWER)
+    assert pi.taken[0].id != "ffffffff"
+    assert pi.request.read_bytes() == b"power=low\n"
+
+
+def test_while_the_service_waits_health_goes_on(pi):
+    pi.write_state()
+    pi.helper_answers("ok", own_ssid="Stowly-Keller")
+    answered = pi.helper
+    seen: list[NetworkInfo] = []
+
+    def helper() -> None:
+        # In einem eigenen Thread: Hielte der Dienst die Sperre, hinge der Test sonst statt zu scheitern.
+        health = threading.Thread(target=lambda: seen.append(pi.control.info()), daemon=True)
+        health.start()
+        health.join(timeout=10)
+        answered()
+
+    pi.helper = helper
+    # Auch was in der Wartezeit gelesen und behalten wurde, verdeckt den neuen Namen nicht.
+    assert pi.control.setup(FIRST).own_ssid == "Stowly-Keller"
+    assert [info.own_ssid for info in seen] == [None]
+    assert pi.control.info().own_ssid == "Stowly-Keller"
+
+
+def test_neither_name_nor_password_reach_the_log(pi, caplog):
+    pi.write_state()
+    with caplog.at_level(logging.DEBUG):
+        setup_error(pi, FIRST)
+        pi.helper_answers("setup_failed")
+        setup_error(pi, FIRST)
+        pi.helper_answers("ok", own_ssid="Stowly-Keller")
+        pi.control.setup(FIRST)
+        pi.control.setup(REMOVE)
+    lines = network_log(caplog)
+    assert "WLAN: Auftrag für den Helfer abgelegt (eigenes WLAN einrichten)." in lines
+    assert "WLAN: Auftrag für den Helfer abgelegt (eigenes WLAN entfernen)." in lines
+    assert not any(word in line for line in lines for word in (PASSWORD, "Stowly-Keller"))
+
+
 # --- control() -------------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize(
+    ("data", "stays"),
+    [(b"setup=write\nid=0a1b2c3d\npassword=geheim-und-lang-genug\n", False), (b"mode=own\n", True)],
+    ids=["einrichten", "umschalten"],
+)
+def test_at_the_start_a_left_setup_order_goes_and_a_switch_stays(pi, monkeypatch, tmp_path, data, stays):
+    """Endete der Dienst, während ein Auftrag zum Einrichten wartete, läge das Passwort sonst bis zum Ausschalten da.
+    Den zum Umschalten holt der Helfer noch ab."""
+    unit = tmp_path / "stowly-network-request.path"
+    unit.write_text("[Path]\n", encoding="ascii")
+    monkeypatch.setattr(network, "HELPER_UNIT", unit)
+    monkeypatch.setattr(network, "HelperControl", lambda: pi.control)
+    monkeypatch.setattr(network, "_control", None)
+    monkeypatch.setattr(sys, "platform", "linux")
+    pi.place(data)
+    pi.control.partial_file.write_bytes(data)
+    assert network.control() is pi.control
+    assert [entry.name for entry in pi.request_dir.iterdir()] == ([network.REQUEST_NAME] if stays else [])
+
+
 def test_without_the_helper_there_is_no_control(monkeypatch, tmp_path):
+    monkeypatch.setattr(network.HelperControl, "discard_setup", lambda _self: None)  # räumte unter /run auf
     monkeypatch.setattr(network, "_control", None)
     monkeypatch.setattr(network, "HELPER_UNIT", tmp_path / "stowly-network-request.path")
     monkeypatch.setattr(sys, "platform", "linux")

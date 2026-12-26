@@ -1,11 +1,12 @@
 """Das eigene WLAN des Pi: Adresse, Netz, Dateien und Auftrag (stowly_print/access_point.py; seit 0.8.0,
-docs/plan-0.8.md, Teil 4, Wunsch 8).
+docs/plan-0.8.md, Teil 4, Wunsch 8; Einrichten auf Auftrag seit 0.9.0, docs/plan-0.9.md, Teil 2).
 
 Alles läuft auf Dateien unter ``tmp_path``; nichts fasst ``/etc`` oder ``/run`` an.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import io
 import json
 import os
@@ -17,11 +18,11 @@ from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 from pathlib import Path
 
 import pytest
-from wlan_support import HOSTAPD_07, OLD_AP, PI, address_unit_07, ip_json, make_certificate
+from wlan_support import HOSTAPD_07, OLD_AP, PI, address_unit_07, ip_json, make_certificate, undeletable
 
 from stowly_print import access_point as ap
 from stowly_print import network
-from stowly_print.model import NetworkMode, RadioPower
+from stowly_print.model import NetworkMode, NetworkSetup, RadioPower
 
 PASSWORD = "geheim-und-lang-genug"
 POSIX = os.name == "posix"
@@ -266,6 +267,35 @@ def test_the_setup_is_written_and_read_back(tmp_path):
     assert ap.read_setup(tmp_path / "fehlt.conf") is None
 
 
+def test_the_setup_file_names_both_ways_to_change_it():
+    comments = [line for line in ap.setup_text(setup()).splitlines() if line.startswith("#")]
+    assert any("„WLAN des Pi …“" in line and "access-point.sh" in line for line in comments)
+
+
+@pytest.mark.parametrize(
+    "wanted",
+    [{"ssid": "Stowly-Drucker"}, {"password": "neu-und-auch-lang"}, {"channel": 1}, {"country": "AT"}],
+    ids=["name", "passwort", "kanal", "land"],
+)
+def test_what_an_order_does_not_name_stays(wanted):
+    before = setup(
+        country="CH",
+        channel=11,
+        hidden=True,
+        interface="wlan1",
+        address=IPv4Interface("192.168.50.1/24"),
+    )
+    assert ap.merge_setup(before, NetworkSetup(**wanted)) == dataclasses.replace(before, **wanted)
+
+
+def test_the_first_setup_is_visible_on_channel_6_in_germany():
+    first = NetworkSetup(ssid="Stowly-Keller", password=PASSWORD)
+    assert ap.merge_setup(None, first) == ap.Setup("Stowly-Keller", PASSWORD, "DE", 6, False, "wlan0", None)
+    for missing in (NetworkSetup(ssid="Stowly-Keller"), NetworkSetup(password=PASSWORD, channel=11)):
+        with pytest.raises(ap.SetupError, match="fehlt der Name oder das Passwort"):
+            ap.merge_setup(None, missing)
+
+
 def test_the_password_never_shows_in_a_message():
     assert PASSWORD not in repr(setup())
     assert PASSWORD not in str(setup())
@@ -423,6 +453,24 @@ def test_a_valid_request_is_taken_and_deleted(tmp_path):
     assert not path.exists()
 
 
+def test_an_order_to_set_up_is_taken_and_deleted(tmp_path):
+    path = tmp_path / "network-request"
+    order = network.SetupOrder("0a1b2c3d", NetworkSetup(ssid="Stowly-Keller", password=PASSWORD, channel=11))
+    path.write_bytes(network.setup_lines(order).encode("ascii"))
+    assert ap.take_request(path, owner_uid=owner()) == order
+    assert not path.exists()
+
+
+def test_a_request_that_cannot_be_deleted_is_not_carried_out(tmp_path):
+    """Sonst käme er gleich noch einmal an die Reihe, und das ohne Ende (pi/network.sh)."""
+    path = tmp_path / "auftrag" / "network-request"
+    path.parent.mkdir()
+    path.write_bytes(b"mode=own\n")
+    with undeletable(path), pytest.raises(ap.RequestError, match="nicht löschen"):
+        ap.take_request(path, owner_uid=owner())
+    assert path.exists()
+
+
 def test_without_a_request_there_is_nothing(tmp_path):
     with pytest.raises(FileNotFoundError):
         ap.take_request(tmp_path / "network-request", owner_uid=owner())
@@ -438,6 +486,8 @@ def test_without_a_request_there_is_nothing(tmp_path):
         (b"mode=own mode=home\n", "doppelter Schlüssel"),
         (b"", "leer"),
         ("mode=öwn\n".encode(), "kein ASCII"),
+        (b"setup=write\nid=0a1b2c3d\nssid=" + b"x" * 300 + b"\n", "zu groß"),
+        (b"setup=write\nid=0a1b2c3d\npassword=kurz\n", "'password' muss 8 bis 63"),
     ],
 )
 def test_an_invalid_request_is_discarded(tmp_path, data, reason):
@@ -474,15 +524,16 @@ def symlink_or_skip(target: Path, link: Path) -> None:
         pytest.skip("Verweise darf dieser Benutzer hier nicht anlegen")
 
 
-def test_a_link_is_never_followed(tmp_path):
+@pytest.mark.parametrize("data", [b"mode=own\n", b"setup=remove\nid=0a1b2c3d\n"])
+def test_a_link_is_never_followed(tmp_path, data):
     target = tmp_path / "ziel"
-    target.write_bytes(b"mode=own\n")
+    target.write_bytes(data)
     link = tmp_path / "network-request"
     symlink_or_skip(target, link)
     with pytest.raises(ap.RequestError, match="Verweis"):
         ap.take_request(link, owner_uid=owner())
     assert not link.is_symlink() and not link.exists()
-    assert target.read_bytes() == b"mode=own\n"
+    assert target.read_bytes() == data
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="ohne FIFOs (Windows)")
@@ -632,7 +683,9 @@ def test_status_in_sentences():
         "umschalten geht erst danach"
     )
     home = ap.describe(network.HelperState(mode=NetworkMode.HOME), ap.Saved())
-    assert home[3] == "Eigenes WLAN: nicht eingerichtet (access-point.sh)"
+    assert home[3] == (
+        "Eigenes WLAN: nicht eingerichtet (in Stowly beim Drucker unter „WLAN des Pi …“ oder mit access-point.sh)"
+    )
 
 
 # --- Aufruf aus den Skripten -------------------------------------------------------------------------------------
@@ -734,6 +787,123 @@ def test_take_request_answers_with_exit_codes(monkeypatch, capsys, tmp_path):
     assert (code, out) == (1, "")
     assert "reboot" not in err  # nie der Inhalt, nur der Grund
     assert not path.exists()
+
+
+@pytest.fixture
+def take(monkeypatch, capsys, files):
+    """``take-request`` wie aus network.sh, mit einem Auftrag zum Einrichten."""
+    etc, run_dir = files
+    request = run_dir / "network-request"
+
+    def call(*, new: bool = True, **wanted) -> tuple[int, str, str]:
+        order = network.SetupOrder("0a1b2c3d", NetworkSetup(**wanted))
+        request.write_bytes(network.setup_lines(order).encode("ascii"))
+        places = ("--setup", str(etc / "access-point.conf"), "--new", str(run_dir / "access-point.new"))
+        result = run(
+            monkeypatch,
+            capsys,
+            "take-request",
+            str(request),
+            "--owner-uid",
+            str(owner()),
+            *(places if new else ()),
+        )
+        assert not request.exists()
+        assert not any(word in result[1] + result[2] for word in (PASSWORD, *map(str, wanted.values())))
+        return result
+
+    return call
+
+
+def test_an_order_to_set_up_is_merged_and_waits_for_store_setup(take, files):
+    etc, run_dir = files
+    (etc / "access-point.conf").write_text(
+        ap.setup_text(setup(interface="wlan1", hidden=True)), encoding="utf-8"
+    )
+    before = (etc / "access-point.conf").read_bytes()
+    assert take(ssid="Stowly-Drucker") == (0, "setup=write id=0a1b2c3d interface=wlan1\n", "")
+    new = run_dir / "access-point.new"
+    assert ap.read_setup(new) == setup(ssid="Stowly-Drucker", interface="wlan1", hidden=True)
+    if POSIX:
+        assert stat.S_IMODE(new.stat().st_mode) == 0o600
+    # Gespeichert ist damit noch nichts.
+    assert (etc / "access-point.conf").read_bytes() == before
+
+
+def test_an_order_to_remove_needs_no_new_setup(take, files):
+    assert take(remove=True) == (0, "setup=remove id=0a1b2c3d\n", "")
+    assert not (files[1] / "access-point.new").exists()
+
+
+@pytest.mark.parametrize("before", [None, "ssid=kaputt\n"], ids=["fehlt", "kaputt"])
+def test_an_order_that_needs_more_than_there_is_writes_nothing(take, files, before):
+    """Das bisherige Passwort kennt nur der Helfer. Fehlt es, fehlt danach auch ``--new``, und network.sh antwortet
+    setup_failed; dafür braucht es die Kennung trotzdem."""
+    etc, run_dir = files
+    (etc / "access-point.conf").unlink()
+    if before is not None:
+        (etc / "access-point.conf").write_text(before, encoding="utf-8")
+    code, out, err = take(ssid="Stowly-Drucker", channel=11)
+    assert (code, out) == (0, "setup=write id=0a1b2c3d interface=wlan0\n")
+    assert err.startswith("Das eigene WLAN bleibt, wie es ist: ")
+    assert not (run_dir / "access-point.new").exists()
+
+
+def test_network_sh_of_0_8_discards_an_order_to_set_up(take, files):
+    """install.sh endete mittendrin: Das Python ist neu, network.sh ruft es noch ohne --setup und --new auf."""
+    code, out, err = take(new=False, ssid="Stowly-Drucker", password="neu-und-auch-lang")
+    assert (code, out) == (1, "")
+    assert err == "Auftrag verworfen: network.sh kann das eigene WLAN noch nicht einrichten\n"
+    assert not (files[1] / "access-point.new").exists()
+
+
+def test_the_setup_is_stored_in_every_place(monkeypatch, capsys, tmp_path):
+    """Mit Schreibschutz die Karte und die Sicht. Dazu kommt das Heim-WLAN: Stünde dort noch das eigene, ginge der Pi
+    nach Strom aus und an ungefragt in das eben eingerichtete."""
+    new = tmp_path / "access-point.new"
+    new.write_text(ap.setup_text(setup(channel=11)), encoding="utf-8")
+    places = []
+    for name in ("karte", "sicht"):
+        (tmp_path / name).mkdir()
+        places.append((tmp_path / name / "network.conf", tmp_path / name / "access-point.conf"))
+    saved = ap.Saved(NetworkMode.OWN, RadioPower.LOW, address(PI))
+    places[0][0].write_text(ap.saved_text(saved), encoding="utf-8")
+    arguments = ["--new", str(new)]
+    for saved_file, setup_file in places:
+        arguments += ["--to", str(saved_file), str(setup_file)]
+    assert run(monkeypatch, capsys, "store-setup", "write", *arguments) == (0, "", "")
+    for _, setup_file in places:
+        assert ap.read_setup(setup_file) == setup(channel=11)
+        if POSIX:
+            assert stat.S_IMODE(setup_file.stat().st_mode) == 0o600
+    assert ap.read_saved(places[0][0]) == ap.Saved(NetworkMode.HOME, RadioPower.LOW, address(PI))
+    assert not places[1][0].exists()  # ohne die Datei gilt das Heim-WLAN ohnehin
+    # Entfernen braucht --new nicht zu finden; was schon fort ist, stört nicht.
+    new.unlink()
+    places[1][1].unlink()
+    assert run(monkeypatch, capsys, "store-setup", "remove", *arguments) == (0, "", "")
+    assert not places[0][1].exists()
+    code, _, err = run(monkeypatch, capsys, "store-setup", "write", *arguments)
+    assert code == 1 and "access-point.new" in err
+    assert not places[0][1].exists()
+
+
+@pytest.mark.parametrize("action", ["write", "remove"])
+def test_what_a_power_loss_left_goes_with_the_next_order(action, monkeypatch, capsys, tmp_path):
+    """Ging beim Speichern der Strom weg, liegt die Zwischendatei mit dem Passwort noch da. Ihr Name trägt die
+    Prozessnummer von damals, also trifft ihn kein späterer Lauf."""
+    new, path = tmp_path / "access-point.new", tmp_path / "access-point.conf"
+    new.write_text(ap.setup_text(setup()), encoding="utf-8")
+    left, other = tmp_path / ".access-point.conf.999.tmp", tmp_path / ".network.conf.999.tmp"
+    for file in (left, other):
+        file.write_text("Rest", encoding="utf-8")
+    arguments = ["--new", str(new), "--to", str(tmp_path / "network.conf"), str(path)]
+    assert run(monkeypatch, capsys, "store-setup", action, *arguments) == (0, "", "")
+    assert not left.exists() and other.exists()
+    assert path.exists() is (action == "write")
+    # Lässt sich ein Rest nicht löschen, ist trotzdem gespeichert.
+    left.mkdir()
+    assert run(monkeypatch, capsys, "store-setup", action, *arguments) == (0, "", "")
 
 
 def test_save_keeps_what_is_not_named(monkeypatch, capsys, tmp_path):

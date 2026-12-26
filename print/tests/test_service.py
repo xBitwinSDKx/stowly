@@ -989,6 +989,92 @@ def test_slow_printer_does_not_hold_up_the_status_of_the_others():
     service.close()
 
 
+class BusyWhileAsked(FakeDriver):
+    """Wie der Treiber für Brother: Solange eine Abfrage läuft, antwortet er einer zweiten „beschäftigt“."""
+
+    OFF = DriverStatus(reachable=False, ready=None, media_detected=None, errors=["offline"])
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.device = threading.Lock()
+        self.asked = threading.Event()
+        self.answer = threading.Event()
+
+    def status(self) -> DriverStatus:
+        if not self.device.acquire(blocking=False):
+            return DriverStatus(reachable=True, ready=False, media_detected=None, errors=["busy"])
+        try:
+            self.status_calls += 1
+            self.asked.set()
+            assert self.answer.wait(5)
+            return self.OFF
+        finally:
+            self.device.release()
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_who_asks_while_the_printer_is_being_asked_waits_for_the_answer(fresh):
+    driver = BusyWhileAsked()
+    service, recorder = make_service(driver, status_ttl_s=60)
+    heard: list[DriverStatus] = []
+
+    def ask(**options) -> threading.Thread:
+        thread = threading.Thread(target=lambda: heard.append(service.printers(**options)[0].status))
+        thread.start()
+        return thread
+
+    first = ask()
+    assert driver.asked.wait(5)
+    second = ask(fresh=fresh)
+    second.join(0.2)
+    assert second.is_alive()  # Er wartet, statt „beschäftigt“ zu hören.
+    driver.answer.set()
+    for thread in (first, second):
+        thread.join(5)
+        assert not thread.is_alive()
+    assert heard == [driver.OFF, driver.OFF]
+    # Eine Abfrage für beide, und der Beobachter erfährt sie einmal; mit ``fresh`` jeder seine eigene.
+    assert driver.status_calls == len(recorder.statuses) == (2 if fresh else 1)
+    service.close()
+
+
+def test_a_printer_being_asked_does_not_hold_up_the_answer_about_another():
+    slow, quick = BusyWhileAsked(), FakeDriver()
+    service, _recorder = make_service(slow, quick)
+    thread = threading.Thread(target=service.printers)
+    thread.start()
+    assert slow.asked.wait(5)
+    job = service.submit(new_id(), package_request(printer="drucker-2"))[0]
+    assert finished(service, job.id).state == JobState.PRINTED
+    wait_until(lambda: quick.status_calls >= 1)
+    assert thread.is_alive()
+    slow.answer.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    service.close()
+
+
+def test_an_older_answer_is_not_passed_on_after_a_newer_one():
+    """Ein ausgeschalteter Drucker lässt auf sich warten. Druckt der andere inzwischen sein letztes Etikett, gilt, was
+    er danach meldet, nicht die Antwort von vorher."""
+    quick, slow = FakeDriver(), BusyWhileAsked()
+    service, recorder = make_service(quick, slow)
+    thread = threading.Thread(target=service.printers)
+    thread.start()
+    assert slow.asked.wait(5)
+    wait_until(lambda: quick.status_calls == 1)
+    empty = DriverStatus(reachable=True, ready=False, media_detected=False, errors=["no_media"])
+    quick.status_value = empty
+    job = service.submit(new_id(), package_request())[0]
+    assert finished(service, job.id).state == JobState.PRINTED
+    wait_until(lambda: len(recorder.statuses) == 1)
+    slow.answer.set()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert recorder.statuses == [("drucker-1", empty), ("drucker-2", slow.OFF)]
+    service.close()
+
+
 # --- Vorschau und Bild -------------------------------------------------------------------
 
 

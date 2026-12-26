@@ -1,5 +1,6 @@
 """Der WLAN-Helfer und das Einrichten des eigenen WLANs als Skripte (pi/network.sh, pi/access-point.sh, die
-Units; seit 0.8.0, docs/plan-0.8.md, Teil 4).
+Units; seit 0.8.0, docs/plan-0.8.md, Teil 4; Einrichten auf Auftrag und Rettungsdatei seit 0.9.0,
+docs/plan-0.9.md, Teil 2).
 
 Die Skripte laufen hier wirklich unter bash, mit einem Wurzelverzeichnis unter ``tmp_path``
 (``STOWLY_PI_ROOT``) und nachgebildeten Befehlen vorn im PATH: ``systemctl``, ``nmcli``, ``nm-online``,
@@ -13,7 +14,10 @@ Dateirechte wie am Pi; die Tests dazu laufen nur unter POSIX.
 
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import json
+import logging
 import os
 import re
 import shlex
@@ -24,14 +28,18 @@ import sys
 from pathlib import Path
 
 import pytest
-from wlan_support import HOSTAPD_07, OLD_AP, PI, address_unit_07, make_certificate
+from print_support import make_service
+from starlette.testclient import TestClient
+from wlan_support import HOSTAPD_07, OLD_AP, PI, address_unit_07, make_certificate, undeletable
 
 from stowly_print import access_point, network
-from stowly_print.model import NetworkMode, RadioPower
+from stowly_print.http import TokenAuthorizer, create_app
+from stowly_print.model import NetworkMode, NetworkSetup, RadioPower
 
 PRINT_DIR = Path(__file__).resolve().parents[1]
 PI_DIR = PRINT_DIR.parent / "pi"
 PASSWORD = "geheim-und-lang-genug"
+NEW_PASSWORD = "neu-und-auch-lang"
 POSIX = os.name == "posix"
 
 
@@ -247,20 +255,20 @@ class Pi:
             unit = self.root / "etc" / "systemd" / "system" / name
             unit.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(PI_DIR / name, unit)
-        python = self.prefix / "venv" / "bin" / "python"
-        python.parent.mkdir(parents=True)
-        python.write_bytes(
+        self.python = self.prefix / "venv" / "bin" / "python"
+        self.python.parent.mkdir(parents=True)
+        self.python.write_bytes(
             (
                 "#!/usr/bin/env bash\n"
+                'echo "python ${*:4}" >>"$FAKE/calls"\n'  # ab dem Unterbefehl von stowly_print.access_point
                 f"export PYTHONPATH={shlex.quote(PRINT_DIR.as_posix())}\n"
                 f"{shlex.quote(Path(sys.executable).as_posix())} \"$@\" | tr -d '\\r'\n"
                 'exit "${PIPESTATUS[0]}"\n'
             ).encode()
         )
-        python.chmod(0o755)
+        self.python.chmod(0o755)
         for name, body in FAKES.items():
-            (self.bin / name).write_bytes(f"#!/usr/bin/env bash\n{body.lstrip()}".encode())
-            (self.bin / name).chmod(0o755)
+            self.command(name, body)
         self.etc = self.root / "etc" / "stowly-print"
         self.etc.mkdir(parents=True)
         self.run_dir = self.root / "run" / "stowly-network"
@@ -277,6 +285,11 @@ class Pi:
     def write(path: Path, text: str) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(text.encode())
+
+    def command(self, name: str, body: str) -> None:
+        """Legt einen nachgebildeten Befehl vorn in den PATH."""
+        (self.bin / name).write_bytes(f"#!/usr/bin/env bash\n{body.lstrip()}".encode())
+        (self.bin / name).chmod(0o755)
 
     # --- Lauf ----------------------------------------------------------------------------------------------------
 
@@ -706,6 +719,9 @@ def test_without_setup_the_own_network_is_refused(pi):
     assert_ok(pi.place(b"mode=own\n"))
     state = pi.state()
     assert (state.mode, state.error, state.own_ssid) == (NetworkMode.HOME, "not_set_up", None)
+    by_hand = pi.network("own")
+    assert by_hand.returncode == 1
+    assert "erst in Stowly beim Drucker unter „WLAN des Pi …“ oder mit access-point.sh." in by_hand.stderr
     assert not started(pi, "stowly-hostapd.service")
 
 
@@ -810,13 +826,22 @@ def test_a_request_for_the_current_mode_changes_nothing(pi):
 
 @pytest.mark.parametrize(
     "data",
-    [b"mode=own " + b"x" * 60, b"mode=own; reboot\n", b"mode=own\nmode=home\n", b"power=max\n", b"\xff\n"],
+    [
+        b"mode=own " + b"x" * 60,
+        b"mode=own; reboot\n",
+        b"mode=own\nmode=home\n",
+        b"power=max\n",
+        b"\xff\n",
+        b"setup=write\nid=0a1b2c3d\nssid=x\npassword=reboot\n",
+    ],
 )
 def test_an_invalid_request_is_discarded_and_noted(pi, data):
     pi.set_up()
+    before = (pi.etc / "access-point.conf").read_bytes()
     result = pi.place(data)
     assert_ok(result)
     assert not pi.request.exists()
+    assert (pi.etc / "access-point.conf").read_bytes() == before
     state = pi.state()
     assert (state.mode, state.error) == (NetworkMode.HOME, "invalid_request")
     assert not started(pi, "stowly-hostapd.service")
@@ -847,6 +872,45 @@ def test_a_link_as_request_is_never_followed(pi, tmp_path):
 def test_without_a_request_the_helper_does_nothing(pi):
     assert_ok(pi.network("request"))
     assert not (pi.run_dir / "state.json").exists()
+
+
+OLD_PYTHON = """#!/usr/bin/env bash
+case " $* " in *" --new "*) echo "error: unrecognized arguments: --setup --new" >&2; exit 2 ;; esac
+"""
+
+
+@pytest.mark.parametrize(
+    ("data", "why"),
+    [
+        (b"mode=own\n", "python-fehlt"),
+        (b"mode=own\n", "python-startet-nicht"),
+        (b"mode=own\n", "python-von-0.8.0"),
+        (b"setup=write\nid=0a1b2c3d\nchannel=1\n", "python-von-0.8.0"),
+        (b"mode=own\n", "nicht-zu-loeschen"),
+        (b"setup=write\nid=0a1b2c3d\nchannel=1\n", "nicht-zu-loeschen"),
+    ],
+    ids=lambda value: value if isinstance(value, str) else value.decode().partition("=")[0],
+)
+def test_an_order_that_stays_does_not_restart_the_helper_at_once(pi, data, why):
+    """Die Pfad-Unit startet den Helfer wieder, solange ein Auftrag daliegt, und zwar ohne Grenze
+    (StartLimitIntervalSec=0). Bleibt er liegen, etwa weil install.sh mittendrin endete und Skript und Python nicht
+    zueinander passen, wartet der Helfer deshalb. Ausgeführt wird der Auftrag nie: Das ginge auch im Kreis."""
+    pi.set_up()
+    before = (pi.etc / "access-point.conf").read_bytes()
+    pi.command("sleep", 'echo "sleep $*" >>"$FAKE/calls"\n')
+    if why == "python-fehlt":
+        pi.python.unlink()
+    elif why == "python-startet-nicht":
+        pi.write(pi.python, "#!/usr/bin/env bash\nexit 1\n")
+    elif why == "python-von-0.8.0":
+        pi.write(pi.python, OLD_PYTHON + pi.python.read_text(encoding="utf-8"))
+    pi.request.write_bytes(data)
+    with undeletable(pi.request) if why == "nicht-zu-loeschen" else contextlib.nullcontext():
+        result = pi.network("request")
+    assert "sleep 10" in pi.calls(), result.stdout + result.stderr
+    assert pi.request.exists()
+    assert not started(pi, "stowly-hostapd.service")
+    assert (pi.etc / "access-point.conf").read_bytes() == before
 
 
 # --- Reichweite ------------------------------------------------------------------------------------------------------
@@ -955,6 +1019,367 @@ def test_if_the_card_cannot_be_written_the_switch_holds_until_power_off(pi):
         == "WLAN: eigenes WLAN „Stowly-Keller“, gilt nur bis zum Ausschalten\n"
     )
     assert not pi.info().persistent
+
+
+# --- Einrichten auf Auftrag ----------------------------------------------------------------------------------------------
+
+
+def order(**wanted) -> bytes:
+    """Ein Auftrag zum Einrichten, wie ihn der Druckdienst ablegt."""
+    return network.setup_lines(network.SetupOrder("0a1b2c3d", NetworkSetup(**wanted))).encode("ascii")
+
+
+def answer(pi: Pi) -> str:
+    return (pi.run_dir / network.ANSWER_NAME).read_text(encoding="ascii")
+
+
+def steps(pi: Pi) -> list[str]:
+    """Die Starte von Python und was dazwischen an der Karte geschah (mit ``mv`` auch die Antwort)."""
+    known = re.compile(r"python [a-z-]+|mount -o remount,r[ow]|sync|mv")
+    return [found[0] for call in pi.calls() if (found := known.match(call))]
+
+
+def test_an_order_sets_up_the_own_network_and_the_next_one_switches(pi):
+    assert_ok(pi.network("boot"))
+    pi.forget_calls()
+    pi.command("mv", 'echo "mv $*" >>"$FAKE/calls"\nexec /bin/mv "$@"\n')
+    name = "Keller = Druck \\ ;,:'$(x)`y`#"  # nichts davon darf die Shell deuten
+    assert_ok(pi.place(order(ssid=name, password=NEW_PASSWORD)))
+    assert answer(pi) == "0a1b2c3d ok\n"
+    setup = pi.etc / "access-point.conf"
+    assert access_point.read_setup(setup) == access_point.Setup(ssid=name, password=NEW_PASSWORD)
+    if POSIX:
+        assert stat.S_IMODE(setup.stat().st_mode) == 0o600
+    assert not pi.request.exists() and not (pi.run_dir / "access-point.new").exists()
+    state = pi.state()
+    assert (state.mode, state.own_ssid, state.switching, state.error) == (NetworkMode.HOME, name, False, None)
+    # Jeder Start von Python kostet auf einem Pi Zero W merklich Zeit, und der Druckdienst wartet höchstens 30 s. Sobald
+    # die Antwort da ist, liest er den Zustand: Der muss den neuen Namen dann schon nennen.
+    assert steps(pi) == ["python take-request", "python store-setup", "sync", "python state", "mv"]
+    assert not any(call.startswith(("systemctl st", "nmcli", "ip address")) for call in pi.calls())
+    assert_ok(pi.place(b"mode=own\n"))
+    assert pi.state().mode is NetworkMode.OWN
+    assert f"wpa_passphrase={NEW_PASSWORD}\n" in (pi.run_dir / "hostapd.conf").read_text(encoding="utf-8")
+
+
+def test_a_change_keeps_what_the_order_does_not_name(pi):
+    """Vor allem das Passwort: Sonst müssten für einen anderen Kanal alle Handys neu verbunden werden."""
+    pi.set_up(channel=11, country="AT", hidden=True)
+    pi.save("home", "low")
+    before = access_point.read_setup(pi.etc / "access-point.conf")
+    assert_ok(pi.place(order(channel=1)))
+    assert answer(pi) == "0a1b2c3d ok\n"
+    assert access_point.read_setup(pi.etc / "access-point.conf") == dataclasses.replace(before, channel=1)
+    assert (pi.saved().mode, pi.saved().power) == (NetworkMode.HOME, RadioPower.LOW)
+
+
+def test_without_the_password_so_far_a_change_is_not_saved(pi):
+    """Das bisherige kennt nur der Helfer. Ist es fort, etwa von Hand gelöscht, fehlt ihm etwas."""
+    result = pi.place(order(ssid="Stowly-Keller", channel=11))
+    assert_ok(result)
+    assert answer(pi) == "0a1b2c3d setup_failed\n"
+    assert not (pi.etc / "access-point.conf").exists()
+    assert "Das eigene WLAN bleibt, wie es ist: " in result.stderr
+    assert steps(pi) == ["python take-request"]  # die Karte bleibt unberührt
+
+
+def test_an_order_to_remove_takes_the_setup_away(pi):
+    pi.set_up()
+    assert_ok(pi.network("boot"))
+    assert pi.state().own_ssid == "Stowly-Keller"
+    assert_ok(pi.place(order(remove=True)))
+    assert answer(pi) == "0a1b2c3d ok\n"
+    assert not (pi.etc / "access-point.conf").exists()
+    assert pi.state().own_ssid is None
+
+
+def test_in_the_own_network_an_order_changes_nothing(pi):
+    """Der Druckdienst lehnt es schon ab. Kam gerade ein Wechsel von Hand dazwischen, tut es der Helfer."""
+    pi.set_up()
+    assert_ok(pi.place(b"mode=own\n"))
+    before = (pi.etc / "access-point.conf").read_bytes()
+    for wanted in ({"channel": 1}, {"remove": True}):
+        assert_ok(pi.place(order(**wanted)))
+        assert answer(pi) == "0a1b2c3d own_active\n"
+    assert (pi.etc / "access-point.conf").read_bytes() == before
+    assert not (pi.run_dir / "access-point.new").exists()
+    assert pi.state().mode is NetworkMode.OWN and pi.saved().mode is NetworkMode.OWN
+    assert pi.active("stowly-hostapd.service")
+
+
+def test_with_write_protection_the_setup_is_written_past_it_in_one_go(pi):
+    lower = pi.overlay()
+    assert_ok(pi.network("boot"))
+    # Gespeichert ist noch das eigene WLAN, es kam beim Start nur nicht hoch. Nach Strom aus und an soll der Pi nicht
+    # ungefragt in das neue gehen.
+    for path in (lower, pi.etc / "network.conf"):
+        pi.save("own", "low", path=path)
+    for wanted in ({"ssid": "Stowly-Drucker", "password": NEW_PASSWORD}, {"remove": True}):
+        pi.forget_calls()
+        assert_ok(pi.place(order(**wanted)))
+        assert answer(pi) == "0a1b2c3d ok\n"
+        assert steps(pi) == [
+            "python take-request",
+            "mount -o remount,rw",
+            "python store-setup",
+            "sync",
+            "mount -o remount,ro",
+            "python state",
+        ]
+        card = (pi.root / "media" / "root-ro").as_posix()
+        assert all(call.endswith(card) for call in pi.calls() if call.startswith("mount"))
+        for path in (lower, pi.etc / "network.conf"):
+            assert (pi.saved(path).mode, pi.saved(path).power) == (NetworkMode.HOME, RadioPower.LOW)
+            setup = path.with_name("access-point.conf")
+            if "remove" in wanted:
+                assert not setup.exists()
+            else:
+                assert access_point.read_setup(setup) == access_point.Setup(**wanted)
+                assert not POSIX or stat.S_IMODE(setup.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("protected", [False, True], ids=["ohne-schreibschutz", "mit-schreibschutz"])
+@pytest.mark.parametrize("wanted", [{"ssid": "Stowly-Keller", "password": NEW_PASSWORD}, {"remove": True}])
+def test_an_order_takes_the_password_of_0_7_away_too(pi, wanted, protected):
+    """access-point.sh --remove aus 0.7.x ließ hostapd.conf liegen. „Der Pi vergisst Name und Passwort“ gälte sonst
+    nur für access-point.conf."""
+    places = [pi.root / "etc/hostapd/hostapd.conf"]
+    if protected:
+        pi.overlay()
+        places.append(pi.root / "media/root-ro/etc/hostapd/hostapd.conf")
+    for path in places:
+        pi.write(path, HOSTAPD_07)
+    pi.set_up()
+    assert_ok(pi.network("boot"))
+    assert_ok(pi.place(order(**wanted)))
+    assert answer(pi) == "0a1b2c3d ok\n"
+    assert not any(path.exists() for path in places)
+    assert pi.state().mode is NetworkMode.HOME
+
+
+def test_a_hostapd_conf_of_someone_else_stays(pi):
+    path = pi.root / "etc/hostapd/hostapd.conf"
+    pi.write(path, "interface=wlan1\nssid=Gast\n")
+    pi.set_up()
+    assert_ok(pi.place(order(remove=True)))
+    assert answer(pi) == "0a1b2c3d ok\n"
+    assert path.exists()
+
+
+@pytest.mark.parametrize("why", ["mount", "schreiben"])
+def test_if_the_card_cannot_be_written_the_setup_stays(pi, why):
+    card = pi.overlay().with_name("access-point.conf")
+    pi.set_up()
+    before = (pi.etc / "access-point.conf").read_bytes()
+    if why == "mount":
+        pi.fail("mount-fails")
+    else:
+        card.mkdir()
+    assert_ok(pi.place(order(channel=1)))
+    assert answer(pi) == "0a1b2c3d setup_failed\n"
+    assert (pi.etc / "access-point.conf").read_bytes() == before
+    assert not card.is_file()
+    assert not (pi.run_dir / "access-point.new").exists()
+    if why == "schreiben":
+        assert steps(pi)[-1] == "mount -o remount,ro"
+
+
+def test_beside_an_own_network_of_0_7_nothing_is_set_up(pi):
+    """Die Übernahme endete mittendrin, und das alte eigene WLAN läuft gerade nicht. Beim nächsten Start käme es
+    wieder, mit den alten Angaben."""
+    interrupted_takeover(pi, saved=True)
+    assert_ok(pi.network("boot"))
+    before = (pi.etc / "access-point.conf").read_bytes()
+    for wanted in ({"channel": 1}, {"remove": True}):
+        assert_ok(pi.place(order(**wanted)))
+        assert answer(pi) == "0a1b2c3d takeover_unfinished\n"
+    assert (pi.etc / "access-point.conf").read_bytes() == before
+    # Nach der Übernahme stört nicht mehr, was von ihr noch daliegt.
+    assert_ok(pi.access_point("--migrate", "--yes"))
+    pi.write(pi.root / "etc/dnsmasq.d/stowly-ap.conf", "# Stowly-Access-Point\n")
+    assert_ok(pi.place(order(channel=1)))
+    assert answer(pi) == "0a1b2c3d ok\n"
+    assert access_point.read_setup(pi.etc / "access-point.conf").channel == 1
+
+
+def test_from_the_app_to_the_own_network_the_password_stays_in_its_files(pi, tmp_path, caplog):
+    """Der ganze Weg: App, Druckdienst, Auftrag, Helfer, hostapd. Gesucht wird das Passwort danach in allem, was dabei
+    entstand: Antworten, Log, Ausgaben und jede Datei. ``xtrace`` schreibt dazu jede Zuweisung und jedes Argument der
+    Skripte mit."""
+    pi.overlay()
+    assert_ok(pi.network("boot"))
+    texts: list[str] = []
+
+    def helper(_seconds: float = 0) -> None:
+        """Die Pfad-Unit: Der Auftrag liegt da, also läuft der Helfer."""
+        result = pi.network("request", SHELLOPTS="xtrace")
+        assert_ok(result)
+        assert " take-request " in result.stderr
+        texts.extend((result.stdout, result.stderr))
+
+    def files() -> set[str]:
+        """Wo das Passwort steht, ab tmp_path."""
+        return {
+            path.relative_to(tmp_path).as_posix()
+            for path in tmp_path.rglob("*")
+            if path.is_file() and NEW_PASSWORD.encode() in path.read_bytes()
+        }
+
+    control = network.HelperControl(
+        request_dir=pi.request.parent,
+        state_file=pi.run_dir / "state.json",
+        address_of=lambda _: PI,
+        sleep=helper,
+    )
+    service, _ = make_service(start=False)
+    token = "pi-geheim-0123456789"
+    app = create_app(service, authorize=TokenAuthorizer(token), standalone=True, network=control)
+    with caplog.at_level(logging.DEBUG), TestClient(app, base_url=f"https://{PI}:8443") as client:
+
+        def post(path: str, **wanted) -> dict:
+            response = client.post(path, json={"token": token, **wanted})
+            assert response.is_success, response.text
+            texts.append(response.text)
+            return response.json()
+
+        info = post("/v1/network/setup", ssid="Stowly-Drucker", password=NEW_PASSWORD)
+        assert (info["mode"], info["own_ssid"], info["switching"]) == ("home", "Stowly-Drucker", False)
+        stored = {f"root/{place}etc/stowly-print/access-point.conf" for place in ("", "media/root-ro/")}
+        assert files() == stored
+        post("/v1/network", mode="own")
+        helper()
+        texts.append(client.get("/v1/health").text)
+        assert files() == stored | {"root/run/stowly-network/hostapd.conf"}
+        post("/v1/network", mode="home")
+        helper()
+        assert post("/v1/network/setup", remove=True)["own_ssid"] is None
+        assert files() == set()
+    assert not any(NEW_PASSWORD in text for text in (*texts, caplog.text))
+
+
+# --- Rettungsdatei auf der Boot-Partition --------------------------------------------------------------------------------
+
+
+def rescue(pi: Pi, name: str = "stowly-heim-wlan") -> Path:
+    """Legt die leere Datei an, wie man es am PC tut."""
+    path = pi.root / "boot" / "firmware" / name
+    pi.write(path, "")
+    return path
+
+
+def read_only_boot(pi: Pi) -> None:
+    """Mit Schreibschutz ist auch die Boot-Partition nur lesbar: Löschen geht erst nach remount,rw."""
+    boot = '"$STOWLY_PI_ROOT/boot/firmware"'
+    pi.command(
+        "mount",
+        FAKES["mount"]
+        + f"""case "$2 $3" in
+  "remount,rw "{boot}) touch "$FAKE/boot-rw" ;;
+  "remount,ro "{boot}) /bin/rm -f "$FAKE/boot-rw" ;;
+esac
+""",
+    )
+    pi.command(
+        "rm",
+        f"""
+for path in "$@"; do
+  case "$path" in {boot}/*) [ -e "$FAKE/boot-rw" ] || exit 1 ;; esac
+done
+exec /bin/rm "$@"
+""",
+    )
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "stowly-heim-wlan",
+        "stowly-heim-wlan.txt",
+        "STOWLY-HEIM-WLAN",
+        "Stowly-Heim-WLAN.txt",
+        "stowly-heim-wlan.txt.txt",  # als „stowly-heim-wlan.txt“ eingetippt, Windows blendet die Endung aus
+    ],
+)
+def test_the_rescue_file_brings_the_pi_home_for_good(pi, name):
+    pi.set_up()
+    pi.save("own", "low")
+    path = rescue(pi, name)
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "Auf der Boot-Partition liegt stowly-heim-wlan, also Heim-WLAN." in result.stdout
+    state = pi.state()
+    # Eingerichtet bleibt das eigene WLAN: Im Heim-WLAN bekommt es in Stowly ein neues Passwort.
+    assert (state.mode, state.own_ssid, state.error) == (NetworkMode.HOME, "Stowly-Keller", None)
+    assert not started(pi, "stowly-hostapd.service")
+    assert (pi.saved().mode, pi.saved().power) == (NetworkMode.HOME, RadioPower.LOW)
+    assert not path.exists()
+
+
+def test_with_write_protection_the_rescue_file_goes_too(pi):
+    pi.set_up()
+    lower = pi.overlay()
+    for place in (lower, pi.etc / "network.conf"):
+        pi.save("own", path=place)
+    read_only_boot(pi)
+    path = rescue(pi)
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.HOME and pi.saved(lower).mode is NetworkMode.HOME
+    assert not path.exists()
+    boot = path.parent.as_posix()
+    mounts = [call for call in pi.calls() if call.startswith("mount")]
+    assert mounts[-2:] == [f"mount -o remount,rw {boot}", f"mount -o remount,ro {boot}"]
+
+
+def test_if_home_cannot_be_saved_the_rescue_file_stays(pi):
+    """Sonst ginge der Pi beim nächsten Start wieder in das eigene WLAN, dessen Passwort niemand mehr weiß."""
+    pi.set_up()
+    lower = pi.overlay()
+    for place in (lower, pi.etc / "network.conf"):
+        pi.save("own", path=place)
+    pi.fail("mount-fails")
+    path = rescue(pi)
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.HOME and pi.saved(lower).mode is NetworkMode.OWN
+    assert path.exists()
+
+
+def test_a_rescue_file_that_cannot_be_deleted_counts_at_every_start(pi):
+    pi.set_up()
+    pi.save("own")
+    read_only_boot(pi)
+    pi.fail("mount-fails")
+    path = rescue(pi)
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "ließ sich nicht löschen und gilt beim nächsten Start wieder" in result.stdout
+    assert path.exists()
+    assert pi.state().mode is NetworkMode.HOME and pi.saved().mode is NetworkMode.HOME
+    # Dazwischen geht das eigene WLAN trotzdem, und gespeichert wird es auch.
+    assert_ok(pi.place(b"mode=own\n"))
+    assert pi.state().mode is NetworkMode.OWN and pi.saved().mode is NetworkMode.OWN
+    pi.reboot()
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.HOME
+
+
+def test_only_a_file_with_that_name_brings_the_pi_home(pi):
+    pi.set_up()
+    pi.save("own")
+    other = rescue(pi, "stowly-heim-wlan.bak")
+    (other.parent / "stowly-heim-wlan").mkdir()
+    assert_ok(pi.network("boot"))
+    assert pi.state().mode is NetworkMode.OWN and pi.saved().mode is NetworkMode.OWN
+    assert other.exists()
+
+
+def test_beside_an_own_network_of_0_7_the_rescue_file_waits(pi):
+    """Das alte eigene WLAN startet systemd gleich nach dem Helfer; davon hält es die Datei nicht ab."""
+    interrupted_takeover(pi, saved=True)
+    path = rescue(pi)
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "eigenes WLAN aus 0.7.x (Übernahme unterbrochen)" in result.stdout
+    assert path.exists() and pi.saved().mode is NetworkMode.OWN
 
 
 # --- Von Hand ------------------------------------------------------------------------------------------------------------

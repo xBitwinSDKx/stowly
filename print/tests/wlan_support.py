@@ -7,9 +7,12 @@ die eins brauchen. Alle Adressen sind die Beispieladressen der Doku.
 
 from __future__ import annotations
 
+import contextlib
 import ipaddress
 import json
-from collections.abc import Iterable
+import os
+import stat
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -48,6 +51,21 @@ def make_certificate(path: Path, ips: Iterable[str], dns: Iterable[str] = ("stow
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM))
     return path
+
+
+@contextlib.contextmanager
+def undeletable(path: Path) -> Iterator[None]:
+    """Solange lässt sich ``path`` lesen, aber nicht löschen: Unter POSIX liegt das am Ordner, unter Windows an der
+    Datei selbst."""
+    if os.name == "posix" and os.geteuid() == 0:
+        pytest.skip("root löscht auch aus einem schreibgeschützten Ordner")
+    locked, mode = (path.parent, 0o500) if os.name == "posix" else (path, stat.S_IREAD)
+    before = stat.S_IMODE(locked.stat().st_mode)
+    locked.chmod(mode)
+    try:
+        yield
+    finally:
+        locked.chmod(before)
 
 
 def ip_json(**interfaces: str | None) -> str:

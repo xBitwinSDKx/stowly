@@ -86,7 +86,7 @@ def build_app(config: ServiceConfig, service, certificate: CertificateInfo | Non
     """Die HTTP-Schnittstelle des eigenständigen Dienstes: mit CORS, Seite ``/p`` und Zustand des Rechners.
 
     Seit 0.8.0 dazu das Zertifikat für HTTPS (``certificate``, beim Start gelesen) und, wo es das gibt, das
-    Umschalten des WLANs (``network.control``).
+    Umschalten und Einrichten des WLANs (``network.control``).
     """
     from stowly_print import network
     from stowly_print.health import read_host_health
@@ -178,6 +178,10 @@ def serve(config: ServiceConfig, state: Path = pairing.STATE) -> int:
                     log_config=None,
                     access_log=False,
                     server_header=False,
+                    # Vor dem Druckdienst steht kein Proxy. Von Haus aus glaubt uvicorn X-Forwarded-Proto nur
+                    # Anfragen von diesem Rechner selbst; auch für die soll aus http kein https werden, denn
+                    # danach fragt POST /v1/network/setup.
+                    proxy_headers=False,
                     lifespan="off",
                     timeout_graceful_shutdown=5,
                     # Fest wie in den Tests: Debian zieht zu uvicorn auch uvloop (und womöglich

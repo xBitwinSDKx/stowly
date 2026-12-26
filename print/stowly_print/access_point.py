@@ -14,20 +14,23 @@ eth0) eine Adresse im selben Netz, bricht der Wechsel ab. Ein eigenes WLAN aus 0
 hängt: Koppelt der Pi über sie, steht ihre Adresse vorn im Zertifikat.
 
 **Dateien.** Dauerhaft sind nur zwei, beide unter ``/etc/stowly-print``: das Eingerichtete
-(``access-point.conf``: Name, Passwort, Kanal, Land; nur für root lesbar; schreibt ``access-point.sh``) und
-Modus samt Reichweite (``network.conf``; schreibt ``network.sh``). Fehlt diese oder ist sie kaputt, gilt das
-Heim-WLAN. Alles andere entsteht beim Wechsel unter ``/run/stowly-network``.
+(``access-point.conf``: Name, Passwort, Kanal, Land; nur für root lesbar; schreibt ``network.sh`` auf einen
+Auftrag aus Stowly, seit 0.9.0, oder ``access-point.sh``) und Modus samt Reichweite (``network.conf``; schreibt
+``network.sh``). Fehlt diese oder ist sie kaputt, gilt das Heim-WLAN. Alles andere entsteht beim Wechsel unter
+``/run/stowly-network``.
 
 **Aufruf.** Nur Standardbibliothek. ``pi/network.sh`` und ``pi/access-point.sh`` rufen es mit dem Python
 des venv auf, immer mit ``-P``::
 
     ip -j -4 addr | python -P -m stowly_print.access_point plan --config TOML --setup DATEI [--out ORDNER]
     ip -j -4 addr | python -P -m stowly_print.access_point migrate --config TOML --hostapd DATEI --out DATEI
-    python -P -m stowly_print.access_point take-request DATEI --owner-uid UID
+    python -P -m stowly_print.access_point take-request DATEI --owner-uid UID [--setup DATEI --new DATEI]
+    python -P -m stowly_print.access_point store-setup write|remove --new DATEI --to NETWORK_CONF ACCESS_POINT_CONF
     python -P -m stowly_print.access_point state DATEI --mode own --switching 0 …
 
-Das Passwort geht nur über die Standardeingabe hinein (``write-setup``) und nur in die Datei für hostapd
-hinaus; in keiner Ausgabe, keinem Zustand und keinem Log steht es.
+Das Passwort kommt nur über die Standardeingabe (``write-setup``) oder in einem Auftrag zum Einrichten
+(``take-request``) herein und geht nur in Dateien hinaus, die root allein lesen darf: ``access-point.conf``, ihre
+Vorstufe ``--new`` und die für hostapd. In keinem Argument, keiner Ausgabe, keinem Zustand und keinem Log steht es.
 """
 
 from __future__ import annotations
@@ -51,16 +54,20 @@ from ipaddress import IPv4Address, IPv4Interface, IPv4Network
 from pathlib import Path
 from typing import Any
 
-from stowly_print.model import NetworkMode, RadioPower
+from stowly_print.model import NetworkMode, NetworkSetup, RadioPower
 from stowly_print.network import (
+    CHANNELS,
+    COUNTRY,
     ERRORS,
     INTERFACE,
     INTERFACE_NAME,
-    MAX_REQUEST_BYTES,
+    MAX_SETUP_BYTES,
+    SETUP_FIELDS,
     TXPOWER,
     HelperState,
+    SetupOrder,
     error_sentence,
-    parse_request,
+    parse_order,
     parse_state,
     printable_ascii,
     state_dict,
@@ -94,7 +101,7 @@ EXIT_NOT_SET_UP = 3
 EXIT_CONFLICT = 4
 EXIT_MISSING = 2
 
-COUNTRY = re.compile(r"[A-Z]{2}")
+HOW_TO_SET_UP = "in Stowly beim Drucker unter „WLAN des Pi …“ oder mit access-point.sh"
 
 
 class SetupError(ValueError):
@@ -374,7 +381,7 @@ def certificate_addresses(
 
 @dataclass(frozen=True)
 class Setup:
-    """Das eigene WLAN, wie es ``access-point.sh`` einrichtet (``access-point.conf``)."""
+    """Das eigene WLAN, wie es eingerichtet ist (``access-point.conf``)."""
 
     ssid: str
     password: str
@@ -399,7 +406,7 @@ def check_setup(setup: Setup) -> Setup:
         raise SetupError("Das Passwort muss 8 bis 63 druckbare ASCII-Zeichen haben.")
     if not COUNTRY.fullmatch(setup.country):
         raise SetupError("Das Land muss aus zwei Großbuchstaben bestehen, etwa DE.")
-    if isinstance(setup.channel, bool) or not isinstance(setup.channel, int) or not 1 <= setup.channel <= 13:
+    if isinstance(setup.channel, bool) or not isinstance(setup.channel, int) or setup.channel not in CHANNELS:
         raise SetupError("Der Kanal muss 1 bis 13 sein.")
     if not INTERFACE_NAME.fullmatch(setup.interface):
         raise SetupError("Die Schnittstelle hat keinen gültigen Namen.")
@@ -415,8 +422,8 @@ def setup_text(setup: Setup) -> str:
     check_setup(setup)
     return "\n".join(
         [
-            "# Stowly: eigenes WLAN des Druckers, eingerichtet mit pi/access-point.sh (seit 0.8.0).",
-            "# Enthält das WLAN-Passwort, nur für root lesbar. Ändern: access-point.sh noch einmal aufrufen.",
+            "# Stowly: eigenes WLAN des Druckers. Enthält das WLAN-Passwort, nur für root lesbar.",
+            f"# Ändern: {HOW_TO_SET_UP}.",
             f"ssid={setup.ssid}",
             f"password={setup.password}",
             f"country={setup.country}",
@@ -442,10 +449,7 @@ def parse_setup(text: str) -> Setup:
     missing = [key for key in SETUP_KEYS if key not in values and key != "address"]
     if missing:
         raise SetupError(f"In der Datei des eigenen WLANs fehlt {missing[0]}.")
-    if values["channel"] not in {str(number) for number in range(1, 14)} or values["hidden"] not in (
-        "0",
-        "1",
-    ):
+    if values["channel"] not in {str(number) for number in CHANNELS} or values["hidden"] not in ("0", "1"):
         raise SetupError("Kanal oder hidden in der Datei des eigenen WLANs taugen nicht.")
     address = values.get("address", "")
     try:
@@ -471,6 +475,19 @@ def read_setup(path: Path) -> Setup | None:
         return parse_setup(Path(path).read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, SetupError):
         return None
+
+
+def merge_setup(before: Setup | None, wanted: NetworkSetup) -> Setup:
+    """Die neue Einrichtung nach einem Auftrag aus Stowly. Was er nicht nennt, bleibt; so auch ``hidden``, die
+    Schnittstelle und die feste Adresse, die nur ``access-point.sh`` kennt. Wirft ``SetupError``."""
+    named = {key: value for key in SETUP_FIELDS if (value := getattr(wanted, key)) is not None}
+    if before is not None:
+        return check_setup(replace(before, **named))
+    if wanted.ssid is None or wanted.password is None:
+        raise SetupError(
+            "Eine brauchbare Einrichtung gibt es noch nicht; dafür fehlt der Name oder das Passwort."
+        )
+    return check_setup(Setup(**named))
 
 
 def setup_from_07(hostapd: str, address_unit: str | None) -> Setup:
@@ -596,14 +613,14 @@ def read_saved(path: Path) -> Saved:
 # --- Auftrag ----------------------------------------------------------------------------------------------
 
 
-def _remove(path: Path) -> None:
-    """Entfernt, was unter dem Namen des Auftrags liegt. Bliebe etwas, startete die Pfad-Unit den Helfer
-    gleich wieder, ohne Ende. Ein Verzeichnis nur mit dem Löschen, das Verweisen nie folgt."""
+def _remove(path: Path) -> bool:
+    """Entfernt, was unter dem Namen des Auftrags liegt. Bliebe etwas (dann ``False``), startete die Pfad-Unit den
+    Helfer gleich wieder, ohne Ende. Ein Verzeichnis nur mit dem Löschen, das Verweisen nie folgt."""
     try:
         os.unlink(path)
-        return
+        return True
     except FileNotFoundError:
-        return
+        return True
     except OSError:
         pass  # ein Verzeichnis (IsADirectoryError, unter macOS PermissionError)
     if shutil.rmtree.avoids_symlink_attacks:
@@ -611,15 +628,16 @@ def _remove(path: Path) -> None:
     else:
         with contextlib.suppress(OSError):
             os.rmdir(path)
+    return not os.path.lexists(path)
 
 
-def take_request(path: Path, *, owner_uid: int) -> tuple[NetworkMode | None, RadioPower | None]:
-    """Holt den Auftrag ab und löscht ihn sofort, gültig oder nicht.
+def take_request(path: Path, *, owner_uid: int) -> tuple[NetworkMode | None, RadioPower | None] | SetupOrder:
+    """Holt den Auftrag ab, zum Umschalten oder zum Einrichten, und löscht ihn sofort, gültig oder nicht.
 
     Er liegt in einem Verzeichnis, das dem Dienst gehört; was immer dort liegt, kann also von ihm stammen.
     Deshalb: öffnen, ohne einem Verweis zu folgen (``O_NOFOLLOW``) und ohne an einer FIFO zu hängen
     (``O_NONBLOCK``), dann auf der offenen Datei prüfen: gewöhnliche Datei, ein Name, Eigentümer der Dienst,
-    höchstens 64 Byte. Wirft ``FileNotFoundError``, wenn keiner da ist, und ``RequestError``."""
+    höchstens 256 Byte. Wirft ``FileNotFoundError``, wenn keiner da ist, und ``RequestError``."""
     path = Path(path)
     flags = (
         os.O_RDONLY
@@ -640,25 +658,28 @@ def take_request(path: Path, *, owner_uid: int) -> tuple[NetworkMode | None, Rad
     data = b""
     try:
         info = os.fstat(descriptor)
-        if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_REQUEST_BYTES:
-            while len(data) <= MAX_REQUEST_BYTES:
-                chunk = os.read(descriptor, MAX_REQUEST_BYTES + 1 - len(data))
+        if stat.S_ISREG(info.st_mode) and info.st_size <= MAX_SETUP_BYTES:
+            while len(data) <= MAX_SETUP_BYTES:
+                chunk = os.read(descriptor, MAX_SETUP_BYTES + 1 - len(data))
                 if not chunk:
                     break
                 data += chunk
     finally:
         os.close(descriptor)
-        _remove(path)
+        removed = _remove(path)
+    if not removed:
+        # Ausgeführt käme er sofort wieder an die Reihe, und noch einmal, ohne Ende.
+        raise RequestError("ließ sich nicht löschen")
     if not stat.S_ISREG(info.st_mode):
         raise RequestError("keine gewöhnliche Datei")
     if info.st_uid != owner_uid:
         raise RequestError("fremder Eigentümer")
     if info.st_nlink != 1:
         raise RequestError("mehr als ein Name")
-    if info.st_size > MAX_REQUEST_BYTES or len(data) > MAX_REQUEST_BYTES:
+    if info.st_size > MAX_SETUP_BYTES or len(data) > MAX_SETUP_BYTES:
         raise RequestError("zu groß")
     try:
-        return parse_request(data)
+        return parse_order(data)
     except ValueError as exc:
         raise RequestError(str(exc)) from None
 
@@ -784,7 +805,7 @@ def describe(state: HelperState | None, saved: Saved, *, short: bool = False) ->
             "läuft, aber nicht mit access-point.sh eingerichtet (etwa aus 0.7.x); umschalten geht erst danach"
         )
     else:
-        own = "nicht eingerichtet (access-point.sh)"
+        own = f"nicht eingerichtet ({HOW_TO_SET_UP})"
     lines = [
         first,
         f"Adresse an {state.interface}: {state.address or 'keine'}",
@@ -817,7 +838,7 @@ def _cmd_plan(args: argparse.Namespace) -> int:
     if args.setup is not None:
         setup = read_setup(args.setup)
         if setup is None:
-            return _fail("Das eigene WLAN ist nicht eingerichtet (access-point.sh).", EXIT_NOT_SET_UP)
+            return _fail(f"Das eigene WLAN ist nicht eingerichtet ({HOW_TO_SET_UP}).", EXIT_NOT_SET_UP)
     interface = args.interface or (setup.interface if setup else INTERFACE)
     if not INTERFACE_NAME.fullmatch(interface):
         return _fail("Die Schnittstelle hat keinen gültigen Namen.")
@@ -863,13 +884,36 @@ def _cmd_check_address(args: argparse.Namespace) -> int:
 
 def _cmd_take_request(args: argparse.Namespace) -> int:
     try:
-        mode, power = take_request(args.file, owner_uid=args.owner_uid)
+        order = take_request(args.file, owner_uid=args.owner_uid)
+        if isinstance(order, SetupOrder) and (args.setup is None or args.new is None):
+            # network.sh ist noch das aus 0.8.0 (install.sh endete mittendrin) und kann damit nichts anfangen.
+            raise RequestError("network.sh kann das eigene WLAN noch nicht einrichten")
     except FileNotFoundError:
         return EXIT_MISSING
     except RequestError as exc:
         print(f"Auftrag verworfen: {exc}", file=sys.stderr)
         return 1
+    if isinstance(order, SetupOrder):
+        return _take_setup(order, args.setup, args.new)
+    mode, power = order
     print(" ".join(f"{key}={value.value}" for key, value in (("mode", mode), ("power", power)) if value))
+    return 0
+
+
+def _take_setup(order: SetupOrder, before: Path, new: Path) -> int:
+    """Schreibt die neue Einrichtung nach ``new``, bis ``store-setup`` sie speichert, und nennt network.sh nur, was es
+    braucht. Fehlt ``new`` danach, antwortet es ``setup_failed``."""
+    if order.setup.remove:
+        print(f"setup=remove id={order.id}")
+        return 0
+    interface = INTERFACE
+    try:
+        setup = merge_setup(read_setup(before), order.setup)
+        write_atomic(new, setup_text(setup), 0o600)
+        interface = setup.interface
+    except (SetupError, OSError) as exc:
+        print(f"Das eigene WLAN bleibt, wie es ist: {exc}", file=sys.stderr)
+    print(f"setup=write id={order.id} interface={interface}")
     return 0
 
 
@@ -920,6 +964,25 @@ def _cmd_write_setup(args: argparse.Namespace) -> int:
     except ValueError as exc:
         return _fail(str(exc))
     write_atomic(args.file, setup_text(setup), 0o600)
+    return 0
+
+
+def _cmd_store_setup(args: argparse.Namespace) -> int:
+    text = args.new.read_text(encoding="utf-8") if args.action == "write" else None
+    for saved_file, setup_file in args.to:
+        # Der Modus zuerst: Stünde dort noch das eigene WLAN, ginge der Pi nach Strom aus und an ungefragt in das
+        # eben eingerichtete.
+        saved = read_saved(saved_file)
+        if saved.mode is not NetworkMode.HOME:
+            write_atomic(saved_file, saved_text(replace(saved, mode=NetworkMode.HOME)), 0o644)
+        if text is None:
+            setup_file.unlink(missing_ok=True)
+        else:
+            write_atomic(setup_file, text, 0o600)
+        # Reste eines Laufs, dem der Strom ausging: Auch in ihnen steht ein Passwort.
+        with contextlib.suppress(OSError):
+            for left in setup_file.parent.glob(f".{setup_file.name}.*.tmp"):
+                left.unlink()
     return 0
 
 
@@ -1011,6 +1074,8 @@ def parser() -> argparse.ArgumentParser:
     take = commands.add_parser("take-request", help="holt einen Auftrag ab, prüft und löscht ihn")
     take.add_argument("file", type=Path)
     take.add_argument("--owner-uid", type=int, required=True)
+    take.add_argument("--setup", type=Path, help="access-point.conf, für einen Auftrag zum Einrichten")
+    take.add_argument("--new", type=Path, help="dorthin die neue Einrichtung, bis store-setup sie speichert")
     take.set_defaults(run=_cmd_take_request)
 
     saved = commands.add_parser("saved", help="liest network.conf: Modus, Reichweite, Adresse")
@@ -1041,6 +1106,22 @@ def parser() -> argparse.ArgumentParser:
     write.add_argument("--interface", default=INTERFACE)
     write.add_argument("--address")
     write.set_defaults(run=_cmd_write_setup)
+
+    store = commands.add_parser(
+        "store-setup", help="speichert die Einrichtung von take-request oder entfernt die bisherige"
+    )
+    store.add_argument("action", choices=["write", "remove"])
+    store.add_argument("--new", type=Path, required=True)
+    store.add_argument(
+        "--to",
+        type=Path,
+        nargs=2,
+        action="append",
+        required=True,
+        metavar=("NETWORK_CONF", "ACCESS_POINT_CONF"),
+        help="mehrmals: mit Schreibschutz erst die Karte, dann die Sicht",
+    )
+    store.set_defaults(run=_cmd_store_setup)
 
     state = commands.add_parser("state", help="schreibt den Zustand für den Druckdienst")
     state.add_argument("file", type=Path)

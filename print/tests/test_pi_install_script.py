@@ -282,7 +282,7 @@ def test_in_the_own_network_of_0_7_the_hint_names_the_way_of_0_7(pi):
     assert "FEHLER: Koppeln abgebrochen (Meldung oben)." in result.stderr
     assert OWN_NETWORK_HINT in result.stdout
     assert "/pi/access-point.sh --remove, neu starten" in result.stdout
-    assert "danach access-point.sh mit denselben Angaben" in result.stdout
+    assert "danach das eigene WLAN mit denselben Angaben neu einrichten, in der App oder" in result.stdout
     assert "network.sh home" not in result.stdout and "WLAN des Pi" not in result.stdout
     assert pi.installed_nothing()
 

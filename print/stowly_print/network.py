@@ -1,9 +1,9 @@
 """Das WLAN des Pi aus Stowly umschalten: Heim-WLAN oder eigenes WLAN, dazu die Reichweite (seit 0.8.0;
-docs/plan-0.8.md, Teil 4).
+docs/plan-0.8.md, Teil 4). Seit 0.9.0 auch das eigene WLAN einrichten (docs/plan-0.9.md, Teil 2).
 
-Der Druckdienst läuft ohne Rechte (``pi/stowly-print.service``). Umschalten kann nur der Helfer
-``pi/network.sh``, der als root läuft. Beide verständigen sich über zwei Dateien unter ``/run``, die mit dem
-Neustart verfallen:
+Der Druckdienst läuft ohne Rechte (``pi/stowly-print.service``). Umschalten und einrichten kann nur der Helfer
+``pi/network.sh``, der als root läuft. Beide verständigen sich über Dateien unter ``/run``, die mit dem Neustart
+verfallen:
 
 * Den **Auftrag** legt der Dienst als eine Zeile in sein eigenes Laufzeit-Verzeichnis, etwa
   ``mode=own power=low`` in ``/run/stowly-print/network-request``. Die Pfad-Unit
@@ -11,12 +11,18 @@ Neustart verfallen:
   folgen, prüft Eigentümer, Größe und Wortschatz, löscht ihn sofort und führt ihn aus. Holt er ihn eine
   Minute lang nicht ab (die Pfad-Unit läuft nicht), verwirft ihn der Dienst beim nächsten Versuch; ausgeführt
   wird er dann nie mehr.
+* Ein **Auftrag zum Einrichten** nimmt denselben Weg, mit einer Zeile je Angabe. Er enthält das Passwort des
+  eigenen WLANs. Deshalb können ihn nur der Dienst und root lesen, und holt der Helfer ihn nicht ab, nimmt der
+  Dienst ihn nach 30 Sekunden zurück.
 * Den **Zustand** schreibt nur der Helfer, als JSON in ein Verzeichnis von root
   (``/run/stowly-network/state.json``). ``info()`` liest ihn ohne Rechte, kurz zwischengespeichert.
+* Die **Antwort** auf einen Auftrag zum Einrichten legt der Helfer daneben (``setup-answer``): nur die Kennung des
+  Auftrags und das Ergebnis.
 
-``http.py`` nutzt nur ``control()``: für ``POST /v1/network`` und das Feld ``network`` in ``/v1/health``.
-Den Wortschatz des Auftrags, das Format des Zustands und die festen Sätze für ``error`` teilt dieses Modul mit
-dem Helfer (``stowly_print.access_point``); in ``error`` steht deshalb nie etwas anderes als einer dieser Sätze.
+``http.py`` nutzt nur ``control()``: für ``POST /v1/network``, ``POST /v1/network/setup`` und das Feld ``network``
+in ``/v1/health``. Den Wortschatz der Aufträge, das Format des Zustands und die festen Sätze für ``error`` teilt
+dieses Modul mit dem Helfer (``stowly_print.access_point``); in ``error`` steht deshalb nie etwas anderes als einer
+dieser Sätze.
 """
 
 from __future__ import annotations
@@ -29,6 +35,7 @@ import logging
 import math
 import os
 import re
+import secrets
 import socket
 import struct
 import sys
@@ -39,7 +46,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
 
-from stowly_print.model import NetworkInfo, NetworkMode, NetworkRequest, RadioPower, ServiceError
+from stowly_print.model import (
+    NetworkInfo,
+    NetworkMode,
+    NetworkRequest,
+    NetworkSetup,
+    RadioPower,
+    ServiceError,
+)
 
 log = logging.getLogger("stowly_print.network")
 
@@ -52,6 +66,7 @@ REQUEST_NAME = "network-request"
 # Das Verzeichnis des Helfers gehört root: Zustand, Laufzeit-Konfiguration von hostapd und dnsmasq.
 STATE_DIR = Path("/run/stowly-network")
 STATE_NAME = "state.json"
+ANSWER_NAME = "setup-answer"
 # Ohne diese Pfad-Unit holt niemand einen Auftrag ab: Dann gibt es kein Umschalten.
 HELPER_UNIT = Path("/etc/systemd/system/stowly-network-request.path")
 INTERFACE = "wlan0"
@@ -64,6 +79,15 @@ REQUEST_WORDS: dict[str, frozenset[str]] = {
     "mode": frozenset(mode.value for mode in NetworkMode),
     "power": frozenset(power.value for power in RadioPower),
 }
+# So beginnt ein Auftrag zum Einrichten; dann kommen seine Kennung (id) und je Angabe eine Zeile. Der längste hat
+# 157 Byte (Name mit 32, Passwort mit 63 Zeichen).
+SETUP_START = b"setup="
+SETUP_FIELDS = ("ssid", "password", "channel", "country")
+MAX_SETUP_BYTES = 256
+CHANNELS = range(1, 14)
+COUNTRY = re.compile(r"[A-Z]{2}")
+ORDER_ID = re.compile(r"[0-9a-f]{8}")
+ANSWER = re.compile(r"([0-9a-f]{8}) ([a-z_]{1,40})\n?")
 
 # --- Zustand ---------------------------------------------------------------------------------------
 
@@ -102,17 +126,39 @@ CACHE_S = 2.0
 # unterwegs gestorben; dann gilt das nicht mehr, damit die App wieder umschalten kann.
 STALE_SWITCH_S = 600.0
 # Holt der Helfer einen Auftrag so lange nicht ab, läuft er nicht (Pfad-Unit aus). Dann verwirft ihn der nächste
-# Versuch (request, _discard): 409 unavailable, und kein späterer Start der Pfad-Unit führt ihn noch aus.
+# Versuch (_free, _discard): 409 unavailable, und kein späterer Start der Pfad-Unit führt ihn noch aus.
 STALE_REQUEST_S = 60.0
 # Zwischen dem Abholen eines Auftrags und dem ersten Zustand „Wechsel läuft" vergehen auf einem Pi Zero ein paar
 # Sekunden. So lange gilt ein eben abgelegter Wechsel als laufend, damit die App nicht „fertig" sieht.
 PLACED_GRACE_S = 30.0
+# So lange wartet der Dienst, bis der Helfer einen Auftrag zum Einrichten beantwortet (setup).
+SETUP_WAIT_S = 30.0
+SETUP_POLL_S = 0.25
 MAX_STATE_BYTES = 4096
 
-NOT_SET_UP = "Das eigene WLAN des Pi ist nicht eingerichtet. Eingerichtet wird es am Pi mit access-point.sh."
+NOT_SET_UP = (
+    "Das eigene WLAN des Pi ist nicht eingerichtet. Einrichten: auf der Karte des Druckers mit „WLAN des Pi …“ "
+    "oder am Pi mit access-point.sh."
+)
 SWITCHING = "Der Pi wechselt gerade das WLAN. Bitte warten, bis er fertig ist."
 # Ein Grund, kein „kann nicht umschalten": Das sagt die App schon davor.
 UNAVAILABLE = "Der WLAN-Helfer nimmt gerade keine Aufträge an. Ein Neustart des Pi hilft meist."
+FIRST_SETUP = "Beim ersten Einrichten sind 'ssid' und 'password' Pflicht."
+# Warum ein Auftrag zum Einrichten scheiterte: der Grund für details.reason, wie ihn auch der Helfer antwortet.
+SETUP_ERRORS: dict[str, str] = {
+    "own_active": (
+        "Der Pi ist gerade in seinem eigenen WLAN. Einrichten, ändern und entfernen geht nur im Heim-WLAN."
+    ),
+    "takeover_unfinished": (
+        "Am Pi liegen noch Reste des eigenen WLANs aus 0.7.x. Dort erst install.sh laufen lassen; hilft das nicht, "
+        "access-point.sh."
+    ),
+    "setup_failed": "Der Pi konnte die Angaben nicht speichern. Es gilt, was vorher galt.",
+}
+NO_ANSWER = (
+    "Der Pi hat nicht rechtzeitig geantwortet. Vielleicht hat er trotzdem gespeichert; im Zweifel noch einmal "
+    "versuchen."
+)
 
 
 def printable_ascii(text: str, low: int, high: int) -> bool:
@@ -156,6 +202,80 @@ def parse_request(data: bytes) -> tuple[NetworkMode | None, RadioPower | None]:
     mode = NetworkMode(found["mode"]) if "mode" in found else None
     power = RadioPower(found["power"]) if "power" in found else None
     return mode, power
+
+
+def check_network_setup(setup: NetworkSetup) -> NetworkSetup:
+    """Prüft die Angaben zum eigenen WLAN; ``None`` heißt „bleibt“. Wirft ``ValueError`` mit einem Satz, der nie
+    einen Wert nennt: Er geht an die App und ins Journal, und einer der Werte ist das Passwort."""
+    if setup.remove:
+        return setup
+    if setup == NetworkSetup():
+        raise ValueError("Der Auftrag nennt weder 'ssid', 'password', 'channel' noch 'country'.")
+    ssid, password, channel, country = setup.ssid, setup.password, setup.channel, setup.country
+    if ssid is not None and not (isinstance(ssid, str) and printable_ascii(ssid, 1, 32)):
+        raise ValueError("'ssid' muss 1 bis 32 druckbare ASCII-Zeichen haben.")
+    if password is not None and not (isinstance(password, str) and printable_ascii(password, 8, 63)):
+        raise ValueError("'password' muss 8 bis 63 druckbare ASCII-Zeichen haben.")
+    if channel is not None and (
+        isinstance(channel, bool) or not isinstance(channel, int) or channel not in CHANNELS
+    ):
+        raise ValueError("'channel' muss eine ganze Zahl von 1 bis 13 sein.")
+    if country is not None and not (isinstance(country, str) and COUNTRY.fullmatch(country)):
+        raise ValueError("'country' muss aus zwei Großbuchstaben bestehen, etwa DE.")
+    return setup
+
+
+@dataclass(frozen=True)
+class SetupOrder:
+    """Ein Auftrag zum Einrichten. An ``id`` erkennt der Dienst die Antwort des Helfers."""
+
+    id: str
+    setup: NetworkSetup
+
+
+def setup_lines(order: SetupOrder) -> str:
+    """Der Auftrag zum Einrichten, eine Zeile je Angabe: ``setup=write``, ``id=0a1b2c3d``, ``channel=11`` …"""
+    setup = check_network_setup(order.setup)
+    words = {"setup": "remove" if setup.remove else "write", "id": order.id}
+    if not setup.remove:
+        words |= {key: getattr(setup, key) for key in SETUP_FIELDS}
+    return "".join(f"{key}={value}\n" for key, value in words.items() if value is not None)
+
+
+def parse_setup_order(data: bytes) -> SetupOrder:
+    """Liest einen Auftrag zum Einrichten so streng wie ``parse_request``: nur ASCII, ganze Zeilen und bekannte
+    Schlüssel, jeder höchstens einmal. Auch hier nennt der Grund nie einen Wert."""
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        raise ValueError("kein ASCII") from None
+    if not text.endswith("\n"):
+        raise ValueError("unvollständig")
+    found: dict[str, str] = {}
+    for line in text[:-1].split("\n"):
+        key, equals, value = line.partition("=")
+        if not equals or key not in ("setup", "id", *SETUP_FIELDS):
+            raise ValueError("unbekanntes Wort")
+        if key in found:
+            raise ValueError("doppelter Schlüssel")
+        found[key] = value
+    kind, order_id = found.pop("setup", ""), found.pop("id", "")
+    if kind not in ("write", "remove") or not ORDER_ID.fullmatch(order_id):
+        raise ValueError("unbekanntes Wort")
+    if kind == "remove":
+        if found:
+            raise ValueError("unbekanntes Wort")
+        return SetupOrder(order_id, NetworkSetup(remove=True))
+    channel = found.pop("channel", None)
+    if channel is not None and channel not in {str(number) for number in CHANNELS}:
+        raise ValueError("unbekannter Kanal")
+    setup = NetworkSetup(**found, channel=None if channel is None else int(channel))
+    return SetupOrder(order_id, check_network_setup(setup))
+
+
+def parse_order(data: bytes) -> tuple[NetworkMode | None, RadioPower | None] | SetupOrder:
+    """Ein Auftrag, wie ihn der Helfer findet: zum Umschalten (``parse_request``) oder zum Einrichten."""
+    return parse_setup_order(data) if data.startswith(SETUP_START) else parse_request(data)
 
 
 @dataclass(frozen=True)
@@ -255,15 +375,15 @@ def interface_address(name: str) -> str | None:
 
 
 class NetworkError(Exception):
-    """Der Wechsel geht gerade nicht. ``http.py`` antwortet mit ``status`` und dem Fehlerkörper aus ``code``,
-    ``message`` (ein deutscher Satz für die App) und ``details`` (``{"reason": …}``: ``not_set_up``,
-    ``switching`` oder ``unavailable``)."""
+    """Umschalten oder Einrichten geht gerade nicht. ``http.py`` antwortet mit ``status`` und dem Fehlerkörper aus
+    ``code``, ``message`` (ein deutscher Satz für die App) und ``details`` (``{"reason": …}``; die Gründe stehen
+    bei ``ServiceError.NETWORK_CONFLICT`` und ``NetworkSetup``)."""
 
     def __init__(
         self,
         message: str,
         *,
-        reason: str,
+        reason: str | None,
         status: int = 409,
         code: str = ServiceError.NETWORK_CONFLICT.value,
         details: dict[str, Any] | None = None,
@@ -272,7 +392,7 @@ class NetworkError(Exception):
         self.message = message
         self.status = status
         self.code = code
-        self.details = {"reason": reason, **(details or {})}
+        self.details = details if reason is None else {"reason": reason, **(details or {})}
 
 
 @dataclass(frozen=True)
@@ -295,6 +415,11 @@ class NetworkControl(Protocol):
         nur im eigenen WLAN, wird aber auch im Heim-WLAN für später gespeichert). Wirft ``NetworkError``."""
         ...
 
+    def setup(self, wanted: NetworkSetup) -> NetworkInfo:
+        """Richtet das eigene WLAN ein, ändert oder entfernt es (``wanted`` geprüft mit ``check_network_setup``) und
+        liefert den Zustand danach, erst wenn gespeichert ist. Wirft ``NetworkError``."""
+        ...
+
 
 class HelperControl:
     """Die Steuerung über den Helfer ``pi/network.sh``. Die Orte lassen sich für Tests ersetzen."""
@@ -307,12 +432,16 @@ class HelperControl:
         address_of: Callable[[str], str | None] = interface_address,
         clock: Callable[[], float] = time.monotonic,
         wall_clock: Callable[[], float] = time.time,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.request_file = Path(request_dir) / REQUEST_NAME
+        self.partial_file = self.request_file.with_name(f".{REQUEST_NAME}.tmp")
         self.state_file = Path(state_file)
+        self.answer_file = self.state_file.with_name(ANSWER_NAME)
         self._address_of = address_of
         self._clock = clock
         self._wall_clock = wall_clock
+        self._sleep = sleep
         self._lock = threading.Lock()
         self._cached: NetworkInfo | None = None
         self._cached_at = 0.0
@@ -379,6 +508,7 @@ class HelperControl:
             switching=switching,
             persistent=state.persistent,
             error=error_sentence(state.error),
+            can_set_up=True,
         )
 
     def info(self) -> NetworkInfo:
@@ -391,15 +521,15 @@ class HelperControl:
 
     # --- Auftrag -----------------------------------------------------------------------------------
 
-    def _place(self, line: str) -> None:
+    def _place(self, line: str, mode: int = 0o644) -> None:
         """Legt den Auftrag ab, als Ganzes: erst unter einem anderen Namen, dann umbenannt. So sieht die
         Pfad-Unit nie eine halbe Zeile."""
-        partial = self.request_file.with_name(f".{REQUEST_NAME}.tmp")
+        partial = self.partial_file
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         try:
             with contextlib.suppress(FileNotFoundError):
                 partial.unlink()
-            descriptor = os.open(partial, flags, 0o644)
+            descriptor = os.open(partial, flags, mode)
             with os.fdopen(descriptor, "w", encoding="ascii", newline="\n") as handle:
                 handle.write(line)
             os.replace(partial, self.request_file)
@@ -443,16 +573,21 @@ class HelperControl:
         )
         return True
 
+    def _free(self) -> NetworkInfo:
+        """Der Zustand, sofern der Helfer einen neuen Auftrag nehmen kann. Nur unter der Sperre aufrufen."""
+        self._cached = None
+        current = self._read()
+        pending = self._pending()
+        if pending is not None and pending[2] >= STALE_REQUEST_S and self._discard(pending):
+            raise NetworkError(UNAVAILABLE, reason="unavailable")
+        # Ein Auftrag wartet, auch einer, den der Helfer eben doch abgeholt hat, oder ein Wechsel läuft.
+        if current.switching or pending is not None:
+            raise NetworkError(SWITCHING, reason="switching")
+        return current
+
     def request(self, wanted: NetworkRequest) -> NetworkAnswer:
         with self._lock:
-            self._cached = None
-            current = self._read()
-            pending = self._pending()
-            if pending is not None and pending[2] >= STALE_REQUEST_S and self._discard(pending):
-                raise NetworkError(UNAVAILABLE, reason="unavailable")
-            # Ein Auftrag wartet, auch einer, den der Helfer eben doch abgeholt hat, oder ein Wechsel läuft.
-            if current.switching or pending is not None:
-                raise NetworkError(SWITCHING, reason="switching")
+            current = self._free()
             mode = wanted.mode if wanted.mode is not None and wanted.mode != current.mode else None
             power = wanted.power if wanted.power is not None and wanted.power != current.power else None
             if mode is NetworkMode.OWN and current.own_ssid is None:
@@ -471,6 +606,93 @@ class HelperControl:
             log.info("WLAN: Auftrag für den Helfer abgelegt (%s).", request_line(mode, power).strip())
             return NetworkAnswer(info=after, placed=True)
 
+    # --- einrichten --------------------------------------------------------------------------------
+
+    def setup(self, wanted: NetworkSetup) -> NetworkInfo:
+        with self._lock:
+            missing = not wanted.remove and None in (wanted.ssid, wanted.password)
+            if missing and self._read().own_ssid is None:
+                code = ServiceError.INVALID_REQUEST.value
+                raise NetworkError(FIRST_SETUP, reason=None, status=400, code=code)
+            current = self._free()
+            if current.mode is NetworkMode.OWN:
+                # Eines, das ohne Einrichtung läuft, stammt aus 0.7.x: Von dort geht es nicht ins Heim-WLAN.
+                reason = "takeover_unfinished" if current.own_ssid is None else "own_active"
+                raise NetworkError(SETUP_ERRORS[reason], reason=reason)
+            if wanted.remove and current.own_ssid is None:
+                return current
+            order = SetupOrder(secrets.token_hex(4), wanted)
+            line = setup_lines(order)
+            self._place(line, 0o600)
+            what = "entfernen" if wanted.remove else "einrichten"
+            log.info("WLAN: Auftrag für den Helfer abgelegt (eigenes WLAN %s).", what)
+        # Gewartet wird ohne die Sperre: Sonst hinge so lange auch /v1/health.
+        until = self._clock() + SETUP_WAIT_S
+        while (result := self._answer(order.id)) is None and self._clock() < until:
+            self._sleep(SETUP_POLL_S)
+        with self._lock:
+            self._cached = None
+            if result is None:
+                if self._withdraw(line):
+                    raise NetworkError(UNAVAILABLE, reason="unavailable")
+                raise NetworkError(NO_ANSWER, reason="no_answer")
+            if result != "ok":
+                reason = result if result in SETUP_ERRORS else "setup_failed"
+                raise NetworkError(SETUP_ERRORS[reason], reason=reason)
+            return self._read()
+
+    def _answer(self, order_id: str) -> str | None:
+        """Was der Helfer auf diesen Auftrag geantwortet hat; ``None``, solange nichts da ist."""
+        try:
+            with self.answer_file.open("rb") as handle:
+                found = ANSWER.fullmatch(handle.read(64).decode("ascii", "replace"))
+        except OSError:
+            return None
+        return found[2] if found is not None and found[1] == order_id else None
+
+    def _withdraw(self, line: str) -> bool:
+        """Nimmt den eigenen Auftrag zurück, weil der Helfer ihn nicht abholt: Das Passwort soll nicht liegen
+        bleiben. Einen anderen, der inzwischen dort liegt, rührt es nicht an. False: Er war schon abgeholt."""
+        try:
+            if self.request_file.read_bytes() != line.encode("ascii"):
+                return False
+            self.request_file.unlink()
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            log.warning(
+                "Der Auftrag, das eigene WLAN einzurichten, ließ sich nicht zurücknehmen (%s): %s",
+                self.request_file,
+                exc,
+            )
+            return True
+        log.warning(
+            "Der WLAN-Helfer holt seine Aufträge nicht ab; der Auftrag (eigenes WLAN) lag %.0f s und ist verworfen "
+            "(%s).",
+            SETUP_WAIT_S,
+            self.request_file,
+        )
+        return True
+
+    def discard_setup(self) -> None:
+        """Beim Start des Dienstes: Endete der vorige Lauf, während ein Auftrag zum Einrichten wartete, läge der samt
+        Passwort bis zum Ausschalten da. Einer zum Umschalten bleibt: Den holt der Helfer noch ab."""
+        with contextlib.suppress(OSError):
+            self.partial_file.unlink()
+        try:
+            with self.request_file.open("rb") as handle:
+                left = handle.read(len(SETUP_START)) == SETUP_START
+            if left:
+                self.request_file.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            log.warning(
+                "Ein alter Auftrag für den WLAN-Helfer (%s) ließ sich nicht verwerfen: %s",
+                self.request_file,
+                exc,
+            )
+
 
 _control: HelperControl | None = None
 _control_lock = threading.Lock()
@@ -481,11 +703,12 @@ def control() -> NetworkControl | None:
     Druckdienst im Server). Dann ist ``network`` in ``/v1/health`` null, und ``POST /v1/network`` antwortet 404.
 
     Ist der Helfer da, das eigene WLAN aber nicht eingerichtet, gibt es trotzdem eine Steuerung; ``own_ssid``
-    ist dann ``None``, und die App bietet kein Umschalten an."""
+    ist dann ``None``, und die App bietet statt des Umschaltens das Einrichten an."""
     global _control
     if sys.platform != "linux" or not HELPER_UNIT.is_file():
         return None
     with _control_lock:
         if _control is None:
             _control = HelperControl()
+            _control.discard_setup()
         return _control

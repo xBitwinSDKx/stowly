@@ -12,7 +12,8 @@
   genau dafür (``for_paper``), sonst auf dem Papier seiner Konfiguration. Gerendert wird in
   Leserichtung; an den Treiber geht das Bild in Druckrichtung (``render.for_print``).
 * Zustand eines Druckers: Das Gerät wird je Drucker höchstens einmal in ``status_ttl_s`` gefragt
-  (``probe``). Den Vergleich der eingelegten Rolle mit einem Papier (``GET /v1/health?media=``)
+  (``probe``), und nie zweimal zugleich: Wer während einer Abfrage fragt, wartet auf ihre Antwort.
+  Den Vergleich der eingelegten Rolle mit einem Papier (``GET /v1/health?media=``)
   rechnet der Dienst aus derselben Abfrage. Der Beobachter erfährt nur den Zustand, verglichen
   mit dem Papier der Konfiguration: Wer mit einem anderen Papier fragt, ändert nicht, was der
   Server als Zustand des Druckers festhält.
@@ -310,6 +311,8 @@ class PrintService:
         # Zuletzt abgefragter Zustand je Drucker.
         self._statuses: dict[str, _Status] = {}
         self._status_lock = threading.Lock()
+        # Je Drucker: Wer ihn gerade abfragt, hält sie (``_ask``).
+        self._asking: dict[str, threading.Lock] = {}
         self._pool: ThreadPoolExecutor | None = None
         self._sequence = 0
         self._started = False
@@ -529,39 +532,57 @@ class PrintService:
     def _status_of(self, entries: Sequence[PrinterEntry], *, fresh: bool) -> dict[str, Reading]:
         """Die Abfrage je Drucker: höchstens eine je ``status_ttl_s``, außer ``fresh``. Was frisch
         abgefragt ist, erfährt der Beobachter, verglichen mit dem Papier der Konfiguration."""
-        now = self._clock()
         result: dict[str, Reading] = {}
         stale: list[PrinterEntry] = []
-        with self._status_lock:
-            for entry in entries:
-                cached = self._statuses.get(entry.name)
-                usable = (
-                    cached is not None
-                    and cached.driver is entry.driver
-                    and not fresh
-                    and now - cached.at < self._status_ttl_s
-                )
-                if usable and cached is not None:
-                    result[entry.name] = cached.reading
-                else:
-                    stale.append(entry)
+        for entry in entries:
+            known = None if fresh else self._known_status(entry)
+            if known is None:
+                stale.append(entry)
+            else:
+                result[entry.name] = known
         if len(stale) == 1:
-            fetched = [_probe(stale[0].driver)]
+            fetched = [self._ask(stale[0], fresh=fresh)]
         elif stale:
             # Nebeneinander fragen: Ein ausgeschalteter Netzwerkdrucker hält die anderen nicht auf.
             with self._status_lock:
                 if self._pool is None:
                     self._pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="stowly-print-status")
                 pool = self._pool
-            fetched = list(pool.map(lambda entry: _probe(entry.driver), stale))
+            fetched = list(pool.map(lambda entry: self._ask(entry, fresh=fresh), stale))
         else:
             fetched = []
-        for entry, reading in zip(stale, fetched, strict=True):
+        for entry, (reading, asked) in zip(stale, fetched, strict=True):
+            result[entry.name] = reading
+            # Hat ein Druck den Zustand inzwischen neu abgefragt, ist diese Antwort überholt: Sie lag schon da, während
+            # ein anderer Drucker noch auf sich warten ließ.
+            with self._status_lock:
+                latest = self._statuses[entry.name].reading is reading
+            if asked and latest:
+                self._tell_status(entry.name, reading.status)
+        return result
+
+    def _known_status(self, entry: PrinterEntry) -> Reading | None:
+        """Die letzte Abfrage dieses Druckers, solange sie nicht älter ist als ``status_ttl_s``."""
+        with self._status_lock:
+            cached = self._statuses.get(entry.name)
+        if cached is None or cached.driver is not entry.driver:
+            return None
+        return cached.reading if self._clock() - cached.at < self._status_ttl_s else None
+
+    def _ask(self, entry: PrinterEntry, *, fresh: bool) -> tuple[Reading, bool]:
+        """Fragt den Drucker ab, einer nach dem anderen: Zwei Abfragen zugleich hielte der Treiber für einen Druck
+        und antwortete der zweiten „beschäftigt“, auch bei einem ausgeschalteten Drucker. Wer gewartet hat, nimmt
+        die eben gewonnene Antwort (dann ``False``), außer mit ``fresh``."""
+        with self._status_lock:
+            asking = self._asking.setdefault(entry.name, threading.Lock())
+        with asking:
+            known = None if fresh else self._known_status(entry)
+            if known is not None:
+                return known, False
+            reading = _probe(entry.driver)
             with self._status_lock:
                 self._statuses[entry.name] = _Status(reading=reading, at=self._clock(), driver=entry.driver)
-            result[entry.name] = reading
-            self._tell_status(entry.name, reading.status)
-        return result
+        return reading, True
 
     def _tell_status(self, name: str, status: DriverStatus) -> None:
         if self._status_observer is None:

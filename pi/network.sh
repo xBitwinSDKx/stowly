@@ -1,27 +1,31 @@
 #!/usr/bin/env bash
 # Der WLAN-Helfer des Stowly-Druckers (seit 0.8.0): Er schaltet das WLAN des Pi zwischen dem Heim-WLAN
 # (NetworkManager) und dem eigenen WLAN (hostapd, dnsmasq) um und ist der einzige Ort, der das tut.
-# Anleitung: pi/README.md, Abschnitt „Access Point". In der Zielumgebung ungetestet.
+# Anleitung: pi/README.md, Abschnitt „Access Point". Das eigene WLAN läuft auf einem Pi Zero W; das Einrichten aus
+# der App ist noch nicht am Gerät geprüft.
 #
 #   sudo bash /opt/stowly-print/pi/network.sh status
 #   sudo bash /opt/stowly-print/pi/network.sh home            # ins Heim-WLAN (der Rettungsweg per SSH)
-#   sudo bash /opt/stowly-print/pi/network.sh own             # ins eigene WLAN (einrichten: access-point.sh)
+#   sudo bash /opt/stowly-print/pi/network.sh own             # ins eigene WLAN
 #   sudo bash /opt/stowly-print/pi/network.sh power gering    # Reichweite: normal, mittel oder gering
 #
 # Er läuft als root, ohne sudo-Regel und ohne polkit; die Härtung des Druckdienstes bleibt:
-# - beim Start (stowly-network.service): stellt den gespeicherten Modus ein;
+# - beim Start (stowly-network.service): stellt den gespeicherten Modus ein. Liegt auf der Boot-Partition eine
+#   Datei stowly-heim-wlan (seit 0.9.0, der Rettungsweg ohne SSH), gilt ab da das Heim-WLAN;
 # - auf Auftrag des Druckdienstes (stowly-network-request.path, dann stowly-network-request.service): Der
-#   Dienst legt eine Zeile nach /run/stowly-print/network-request. Der Helfer prüft sie streng, löscht sie
-#   sofort und wartet 3 s, damit die Antwort noch an die App geht;
+#   Dienst legt ihn nach /run/stowly-print/network-request. Der Helfer prüft ihn streng und löscht ihn sofort.
+#   Vor einem Wechsel wartet er 3 s, damit die Antwort noch an die App geht. Seit 0.9.0 richtet er so auch das
+#   eigene WLAN ein, nur im Heim-WLAN. Das Passwort reicht dabei stowly_print.access_point von Datei zu Datei;
+#   hier steht es nie in einer Variablen, einem Argument oder auf der Ausgabe;
 # - nach jedem Start von hostapd (stowly-hostapd.service): setzt die Reichweite neu (txpower);
 # - von Hand: Ein Wechsel läuft dann als eigene Unit, damit er weiterläuft, wenn die SSH-Verbindung dabei
 #   abreißt. Und das tut sie, wenn sie über das WLAN läuft, das gerade geht.
 #
 # Selbstprüfung: Das eigene WLAN muss binnen 60 s laufen, das Heim-WLAN binnen 2 min verbunden sein. Sonst
 # schaltet der Helfer zurück und vermerkt den Grund, als festen Satz. Dauerhaft schreibt er nur
-# /etc/stowly-print/network.conf (Modus und Reichweite), mit Schreibschutz kurz an ihm vorbei auf die Karte.
-# Alles andere entsteht unter /run und verfällt mit dem Neustart; fehlt network.conf oder ist sie kaputt,
-# gilt das Heim-WLAN.
+# /etc/stowly-print/network.conf (Modus und Reichweite) und auf Auftrag access-point.conf (das eigene WLAN), mit
+# Schreibschutz kurz an ihm vorbei auf die Karte. Alles andere entsteht unter /run und verfällt mit dem
+# Neustart; fehlt network.conf oder ist sie kaputt, gilt das Heim-WLAN.
 #
 # Ohne set -e: Jeder Fehler hat hier einen Rückweg, und ein vorzeitiges Ende ließe das WLAN halb umgeschaltet.
 set -uo pipefail
@@ -31,25 +35,32 @@ ROOT="${STOWLY_PI_ROOT:-}"
 PREFIX="$ROOT/opt/stowly-print"
 PY="$PREFIX/venv/bin/python"
 CONFIG="$ROOT/etc/stowly-print/stowly-print.toml"
-SETUP="$ROOT/etc/stowly-print/access-point.conf"
+SETUP_PATH=/etc/stowly-print/access-point.conf
+SETUP="$ROOT$SETUP_PATH"
 SAVED_PATH=/etc/stowly-print/network.conf
 SAVED="$ROOT$SAVED_PATH"
 # overlayroot legt die Karte selbst unter /media/root-ro, nur lesbar (pi/overlay.sh).
 LOWER_PATH=/media/root-ro
 LOWER="$ROOT$LOWER_PATH"
+BOOT="$ROOT/boot/firmware"
 RUN="$ROOT/run/stowly-network"
 STATE="$RUN/state.json"
 POWER_FILE="$RUN/power"
 LOCK="$RUN/lock"
 REQUEST="$ROOT/run/stowly-print/network-request"
+# Zu einem Auftrag zum Einrichten: das neue access-point.conf, bis es gespeichert ist (nur für root lesbar), und die
+# Antwort an den Druckdienst.
+NEW_SETUP="$RUN/access-point.new"
+ANSWER="$RUN/setup-answer"
 NM_CONF="$ROOT/run/NetworkManager/conf.d/99-stowly-network.conf"
 MOUNTS="$ROOT/proc/mounts"
 FORWARD="$ROOT/proc/sys/net/ipv4/ip_forward"
 SYS_NET="$ROOT/sys/class/net"
 # Von access-point.sh bis 0.7.x: Solange es sie gibt, startet das alte eigene WLAN beim Start von selbst.
 OLD_DNSMASQ_CONF="$ROOT/etc/dnsmasq.d/stowly-ap.conf"
-# Ebenso; ohne sie startet hostapd aus Debian nicht.
-OLD_HOSTAPD_CONF="$ROOT/etc/hostapd/hostapd.conf"
+# Ebenso; ohne sie startet hostapd aus Debian nicht. Darin steht das Passwort.
+OLD_HOSTAPD_PATH=/etc/hostapd/hostapd.conf
+OLD_HOSTAPD_CONF="$ROOT$OLD_HOSTAPD_PATH"
 # Ebenso: Sie hält NetworkManager von wlan0 fern, und zwar strikt ([keyfile] unmanaged-devices): „managed yes"
 # hebt das nicht auf, und eine Laufzeit-Konfiguration unter /run auch nicht, denn NetworkManager liest
 # /run/NetworkManager/conf.d vor /etc/NetworkManager/conf.d (NetworkManager.conf(5)). Solange sie liegt, nimmt er
@@ -88,7 +99,7 @@ Aufruf: sudo bash network.sh status|home|own|power STUFE
 
   status        Modus, Adresse, Reichweite und letzter Fehler
   home          ins Heim-WLAN (NetworkManager verbindet sich wieder)
-  own           ins eigene WLAN (vorher einmal einrichten: access-point.sh)
+  own           ins eigene WLAN (vorher einmal einrichten: in Stowly oder mit access-point.sh)
   power STUFE   Reichweite im eigenen WLAN: normal, mittel oder gering
 
 Ein Wechsel läuft im Hintergrund weiter, auch wenn die SSH-Verbindung dabei abreißt. Verlauf:
@@ -137,6 +148,27 @@ card_file() {
   if root_is_overlay; then echo "$LOWER$SAVED_PATH"; else echo "$SAVED"; fi
 }
 
+# Führt BEFEHL aus, solange ORT dafür beschreibbar ist: remount,rw, Befehl, sync, remount,ro.
+writable() { # ORT BEFEHL ARGUMENT …
+  local place=$1 rc
+  shift
+  mount -o remount,rw "$place" || return 1
+  "$@"
+  rc=$?
+  sync
+  mount -o remount,ro "$place" || say "Hinweis: ${place#"$ROOT"} bleibt bis zum Neustart beschreibbar."
+  return "$rc"
+}
+
+# Führt BEFEHL aus, der auf die Karte schreibt, mit Schreibschutz kurz an ihm vorbei. 0 = steht auf der Karte.
+on_card() { # BEFEHL ARGUMENT …
+  if root_is_overlay; then
+    lower_mounted && writable "$LOWER" "$@"
+  else
+    "$@" && sync
+  fi
+}
+
 saved_field() { # 1 = Modus, 2 = Reichweite, 3 = Adresse; aus DATEI (Vorgabe: die Sicht jetzt)
   local line
   line=$(ap saved "${2:-$SAVED}" 2>/dev/null) || line="home normal -"
@@ -177,27 +209,46 @@ write_state() { # MODUS WECHSEL [FEHLER]
     --setup "$SETUP" --saved "$(card_file)" "${old[@]}" || say "Hinweis: Der Zustand ließ sich nicht schreiben."
 }
 
-# Schreibt Modus, Reichweite und Adresse nach network.conf; was nicht genannt ist, bleibt. Mit Schreibschutz
-# kurz an ihm vorbei auf die Karte: remount,rw, atomar schreiben, sync, remount,ro. 0 = gilt dauerhaft.
+# Schreibt Modus, Reichweite und Adresse nach network.conf; was nicht genannt ist, bleibt. 0 = gilt dauerhaft.
 persist() { # MODUS REICHWEITE [ADRESSE]
   local args=(--mode "$1" --power "$2") ok=0
   [ -n "${3:-}" ] && args+=(--address "$3")
+  on_card ap save "$(card_file)" "${args[@]}" && ok=1
   if root_is_overlay; then
-    if lower_mounted && mount -o remount,rw "$LOWER"; then
-      ap save "$LOWER$SAVED_PATH" "${args[@]}" && ok=1
-      sync
-      mount -o remount,ro "$LOWER" || say "Hinweis: $LOWER_PATH bleibt bis zum Neustart beschreibbar."
-    fi
     # Die Sicht bis zum Ausschalten, für status und die Reichweite nach einem Neustart von hostapd.
     ap save "$SAVED" "${args[@]}" || true
-  else
-    ap save "$SAVED" "${args[@]}" && sync && ok=1
   fi
   if [ "$ok" -ne 1 ]; then
     say "Hinweis: Die Karte ließ sich nicht beschreiben; der Wechsel gilt nur bis zum Ausschalten."
     return 1
   fi
   return 0
+}
+
+# Das eigene WLAN einrichten, ändern oder entfernen, auf Auftrag aus Stowly und nur im Heim-WLAN. Auf die Antwort
+# (KENNUNG ERGEBNIS) wartet der Druckdienst.
+change_setup() { # write|remove KENNUNG
+  local result=setup_failed to=()
+  # Mit Schreibschutz erst die Karte, dann die Sicht bis zum Ausschalten.
+  root_is_overlay && to=(--to "$LOWER$SAVED_PATH" "$LOWER$SETUP_PATH")
+  to+=(--to "$SAVED" "$SETUP")
+  if [ "$(current_mode)" = own ]; then
+    result=own_active
+  elif [ -f "$OLD_NM_CONF" ] || old_own_enabled; then
+    result=takeover_unfinished
+  elif [ "$1" = remove ] || [ -f "$NEW_SETUP" ]; then
+    on_card ap store-setup "$1" --new "$NEW_SETUP" "${to[@]}" && result=ok
+  fi
+  rm -f "$NEW_SETUP"
+  # Bis 0.7.x stand das Passwort in hostapd.conf, und access-point.sh --remove ließ sie dort liegen. Eine fremde bleibt.
+  if [ "$result" = ok ] && grep -qs "geschrieben von pi/access-point.sh" "$OLD_HOSTAPD_CONF"; then
+    root_is_overlay && on_card rm -f "$LOWER$OLD_HOSTAPD_PATH"
+    rm -f "$OLD_HOSTAPD_CONF"
+  fi
+  # Vor der Antwort: Danach liest der Druckdienst den Zustand mit dem neuen Namen.
+  [ "$result" != ok ] || write_state home 0
+  say "Eigenes WLAN $([ "$1" = remove ] && echo entfernen || echo einrichten): $result"
+  printf '%s %s\n' "$2" "$result" >"$ANSWER.tmp" && mv -f "$ANSWER.tmp" "$ANSWER"
 }
 
 wait_until() { # SEKUNDEN BEFEHL …
@@ -431,7 +482,8 @@ refused() { # MODUS
   REFUSAL=""
   if [ "$1" = own ] && [ "$SET_UP" -ne 1 ]; then
     REFUSED=not_set_up
-    REFUSAL="Das eigene WLAN ist nicht eingerichtet: erst access-point.sh."
+    REFUSAL="Das eigene WLAN ist nicht eingerichtet: erst in Stowly beim Drucker unter „WLAN des Pi …“ oder mit"
+    REFUSAL+=" access-point.sh."
   elif [ "$1" = home ] && [ "$SET_UP" -ne 1 ] \
     && { [ -f "$OLD_NM_CONF" ] || { old_own_enabled && systemctl is-active --quiet hostapd.service; }; }; then
     # Seit 0.8.0: Das eigene WLAN aus 0.7.x läuft, seine Übernahme scheiterte. Verbände das Heim-WLAN nicht,
@@ -467,6 +519,27 @@ switch_to() { # MODUS
 
 # ---------------------------------------------------------------- Befehle
 
+# Die Rettungsdatei auf der Boot-Partition, die jeder PC lesen und beschreiben kann. Windows hängt gern .txt an, auch
+# an einen Namen, der schon so endet, und zeigt es nicht an. Groß- und Kleinschreibung ist gleich.
+RESCUE=()
+find_rescue() {
+  local file name
+  for file in "$BOOT"/*; do
+    name=${file##*/}
+    case "${name,,}" in
+      stowly-heim-wlan | stowly-heim-wlan.txt | stowly-heim-wlan.txt.txt) [ -f "$file" ] && RESCUE+=("$file") ;;
+    esac
+  done
+  [ "${#RESCUE[@]}" -gt 0 ]
+}
+
+drop_rescue() {
+  rm -f "${RESCUE[@]}" 2>/dev/null && sync && return 0
+  # Mit Schreibschutz ist auch die Boot-Partition nur lesbar.
+  writable "$BOOT" rm -f "${RESCUE[@]}" \
+    || say "Hinweis: Die Datei ließ sich nicht löschen und gilt beim nächsten Start wieder. Bitte am PC löschen."
+}
+
 cmd_boot() {
   local mode power
   lock || fail "Ein anderer Lauf hält die Sperre."
@@ -488,6 +561,12 @@ cmd_boot() {
     fi
     return 0
   fi
+  if find_rescue; then
+    say "Beim Start: Auf der Boot-Partition liegt stowly-heim-wlan, also Heim-WLAN."
+    mode=home
+    # Ließ sich das nicht speichern, bleibt sie liegen: Sonst ginge der Pi beim nächsten Start wieder ins eigene WLAN.
+    persist home "$power" && drop_rescue
+  fi
   if [ "$mode" != own ] || [ "$SET_UP" -ne 1 ]; then
     # Heim-WLAN: NetworkManager hat die Schnittstelle schon; hostapd und dnsmasq starten nie von selbst.
     write_state home 0
@@ -508,30 +587,51 @@ cmd_boot() {
   return 0
 }
 
+# Liegt der Auftrag noch da, startet die Pfad-Unit den Helfer nach diesem Lauf sofort wieder, und das ohne Ende
+# (StartLimitIntervalSec=0). Dann wenigstens langsam.
+pause_if_left() {
+  if [ -e "$REQUEST" ] || [ -L "$REQUEST" ]; then sleep 10; fi
+}
+
 cmd_request() {
-  local owner job rc word now mode="" power=""
+  local owner job rc word now mode="" power="" setup="" id=""
   owner=$(id -u "$SERVICE_USER" 2>/dev/null) || owner=""
   [[ "$owner" =~ ^[0-9]+$ ]] || owner=-1
-  job=$(ap take-request "$REQUEST" --owner-uid "$owner")
+  install -d -m 755 "$RUN"
+  rm -f "$NEW_SETUP" # Ein Rest von einem abgebrochenen Lauf gehört nie zu diesem Auftrag.
+  job=$(ap take-request "$REQUEST" --owner-uid "$owner" --setup "$SETUP" --new "$NEW_SETUP")
   rc=$?
+  # Er ließ sich nicht löschen, oder dieses Skript und das Python stammen aus verschiedenen Ständen (install.sh
+  # endete mittendrin), und Python versteht den Aufruf nicht: auch das ist rc 2.
+  [ "$rc" -eq 0 ] || pause_if_left
   if [ "$rc" -eq 2 ]; then
     return 0 # keiner da: Die Pfad-Unit kam für einen schon erledigten
   fi
   # Länger als LOCK_WAIT dauert kein Wechsel, auch mit Rückfall nicht. Den Zustand schreibt dann der andere.
-  lock || fail "Ein anderer Wechsel hält die Sperre seit ${LOCK_WAIT%.*} s; der Auftrag ist verworfen."
+  lock || {
+    rm -f "$NEW_SETUP"
+    fail "Ein anderer Wechsel hält die Sperre seit ${LOCK_WAIT%.*} s; der Auftrag ist verworfen."
+  }
   if [ "$rc" -ne 0 ]; then
+    load_setup
     write_state "$(current_mode)" 0 invalid_request
-    # Ließ er sich nicht löschen, startet die Pfad-Unit den Helfer gleich wieder: dann wenigstens langsam.
-    if [ -e "$REQUEST" ] || [ -L "$REQUEST" ]; then sleep 10; fi
     return 0
   fi
   for word in $job; do
     case "$word" in
       mode=own | mode=home) mode=${word#mode=} ;;
       power=normal | power=medium | power=low) power=${word#power=} ;;
+      setup=write | setup=remove) setup=${word#setup=} ;;
+      id=*) id=${word#id=} ;;
+      interface=*) IFACE=${word#interface=} ;;
     esac
   done
   say "Auftrag des Druckdienstes: ${job}"
+  if [ -n "$setup" ]; then
+    change_setup "$setup" "$id"
+    return 0
+  fi
+  load_setup
   now=$(current_mode)
   if [ -n "$mode" ] && [ "$mode" != "$now" ]; then
     [ -n "$power" ] && store_power "$power"
@@ -648,8 +748,13 @@ case "$COMMAND" in
     ;;
 esac
 [ "$(id -u)" -eq 0 ] || fail "Bitte mit sudo starten: sudo bash $SELF $COMMAND"
-[ -x "$PY" ] || fail "Das Python des Druckdienstes fehlt ($PY): erst install.sh."
-load_setup
+if [ ! -x "$PY" ]; then
+  [ "$COMMAND" != request ] || pause_if_left
+  fail "Das Python des Druckdienstes fehlt ($PY): erst install.sh."
+fi
+# Zum Einrichten bringt der Auftrag die Schnittstelle mit (cmd_request): Jeder Start von Python kostet auf einem Pi
+# Zero W merklich Zeit, und die App wartet.
+[ "$COMMAND" = request ] || load_setup
 case "$COMMAND" in
   boot) cmd_boot ;;
   request) cmd_request ;;
