@@ -149,13 +149,17 @@
   opacity: 0;
 }
 
-/* Alles im Rahmen wertet die Erkennung aus. Die Größe setzt die Ansicht (FRAME_SIZE); die hier gilt in Browsern ohne cqmin. */
+/*
+ * Alles im Rahmen wertet die Erkennung aus. Die Größe setzt die Ansicht (FRAME_SIZE). Die hier gilt in Browsern ohne
+ * cqmin und ergibt dasselbe, 80 % der kürzeren Seite: Die Fläche ist so breit wie der Bildschirm.
+ */
 .frame {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: min(70vw, 60vh);
-  height: min(70vw, 60vh);
+  width: auto;
+  height: min(80%, 80vw);
+  aspect-ratio: 1;
   transform: translate(-50%, -50%);
   border-radius: var(--radius-lg);
   pointer-events: none;

@@ -145,6 +145,69 @@ describe("App", () => {
   });
 });
 
+describe("Rückrufe im Rahmen (seit 0.9.0)", () => {
+  /** Blendet den ersten offenen Hinweis aus. */
+  async function dismissFirst(core: MockCore): Promise<void> {
+    const hit = core.data.recalls.get()?.hits.find((candidate) => candidate.dismissed_ids.length === 0);
+    await act(() => core.recalls.dismiss(hit?.key ?? "", hit?.package_ids ?? [], true));
+  }
+
+  it("zählen in der Pille mit, jede Packung einmal; sie heißt dann „Warnungen“ und liest vor, was gezählt ist", async () => {
+    const core = renderApp({ scenarios: ["recalls"] });
+    const pill = () => screen.getByRole("link", { name: /Warnungen:? ?\d/ });
+    const dot = () => within(screen.getByRole("navigation", { name: "Weitere Bereiche" })).getByRole("link", { name: "Warnungen" }).querySelector(".dot");
+    await screen.findByRole("heading", { name: "Bestand" });
+    // 8 mit Warnung und 7 mit Hinweis; die abgelaufenen Haferflocken sind beides.
+    expect(pill()).toHaveAccessibleName("Warnungen: 14 Packungen, davon 7 mit Hinweis auf einen Rückruf");
+    expect(pill()).toHaveTextContent(/^Warnungen14$/);
+    expect(pill()).toHaveAttribute("href", ROUTES.warnings);
+    expect(screen.getByText("14")).toHaveClass("danger");
+    expect(dot()).toHaveClass("dotDanger");
+
+    // Ohne den „Rückruf“ bleibt es bei Bernstein; abgelaufen sind die Haferflocken trotzdem.
+    await dismissFirst(core);
+    expect(pill()).toHaveAccessibleName("Warnungen: 14 Packungen, davon 6 mit Hinweis auf einen Rückruf");
+    expect(screen.getByText("14")).toHaveClass("warn");
+    expect(dot()).not.toHaveClass("dotDanger");
+
+    await dismissFirst(core);
+    await dismissFirst(core);
+    expect(pill()).toHaveTextContent(/^MHD-Warnungen8$/);
+    expect(pill()).not.toHaveAttribute("aria-label");
+    expect(screen.getByText("8", { selector: ".badge" })).toHaveClass("warn");
+  });
+
+  it("zählen im Menü am Handy ebenso", async () => {
+    setTestViewport(375);
+    const core = renderApp({ scenarios: ["recalls"] });
+    await screen.findByRole("heading", { name: "Bestand" });
+    await userEvent.click(screen.getByRole("button", { name: "Menü" }));
+    const entry = () => within(screen.getByRole("dialog", { name: "Menü" })).getByRole("link", { name: /^Warnungen/ });
+    expect(entry()).toHaveAccessibleName(/14 Packungen, davon 7 mit Hinweis auf einen Rückruf$/);
+    expect(within(entry()).getByText("14")).toHaveClass("danger");
+    expect(within(entry()).getByText("14")).toHaveAttribute("aria-hidden", "true");
+
+    await act(() => core.settings.update({ recalls_enabled: false }));
+    expect(entry()).toHaveTextContent(/^Warnungen8$/);
+    expect(within(entry()).getByText("8")).toHaveClass("warn");
+    expect(within(entry()).getByText("8")).not.toHaveAttribute("aria-hidden");
+  });
+
+  it("zählen eine Packung ohne Warnung auch dann, wenn sonst nichts abläuft", async () => {
+    const core = renderApp({ scenarios: ["recalls"] });
+    await screen.findByRole("heading", { name: "Bestand" });
+    const recalls = core.data.recalls.get();
+    const apple = recalls?.hits.find((hit) => hit.basis === "barcode" && hit.level === "check");
+    if (!recalls || !apple) {
+      throw new Error("Hinweis zum Apfelmus fehlt");
+    }
+    act(() => core.control.setRecalls({ ...recalls, hits: [apple] }));
+    const others = (core.data.packages.get() ?? []).map((pkg) => pkg.id).filter((id) => !apple.package_ids.includes(id));
+    await act(() => core.stock.remove(others, "consumed"));
+    expect(screen.getByRole("link", { name: "Warnungen: 2 Packungen, davon 2 mit Hinweis auf einen Rückruf" })).toBeInTheDocument();
+  });
+});
+
 describe("Funktionen (seit 0.8.0)", () => {
   it("blendet in Seitenleiste, kleinen Symbolen und Geräte-Menü aus, was aus ist", async () => {
     renderApp({ scenarios: ["features-off"] });

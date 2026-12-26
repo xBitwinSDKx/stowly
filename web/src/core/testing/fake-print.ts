@@ -47,6 +47,9 @@
  *   Geräts verschwindet, gehört zum Netz: Dafür setzt der Test seine Adressen auf nicht erreichbar.
  *   Ein Dienst vor 0.8.0 (`version`) und der Dienst am Server melden beides nicht und kennen
  *   `/v1/network` nicht (404).
+ * - Seit 0.9.0 richtet `POST /v1/network/setup` das eigene WLAN ein, ändert oder entfernt es, nur über
+ *   https (`FakeRequestData.https`). Vor 0.9.0 fehlt `can_set_up`, und der Pfad ist 404. Auf den Helfer
+ *   des echten Pi wartet hier niemand: Was bei ihm schiefgehen kann, stellt der Test ein (`setupFailure`).
  *
  * Ohne DOM und ohne Node: läuft in den Tests (jsdom) und im Entwicklungsserver.
  */
@@ -61,27 +64,40 @@ import type {
   ServiceJob,
   ServiceJobState,
   ServiceNetwork,
+  ServiceNetworkSetup,
   ServicePaper,
   ServicePrinter,
 } from "@/contract/api.gen";
+import type { PiNetworkConflict } from "@/contract/core";
 import { isUuid, newUuid } from "@/contract/ids";
 
 import { fakePaper, framePng, imageSize, isRotated } from "./fake-labels";
 import type { FakeRequestData, FakeResponseData } from "./fake-server";
 
-/** Seit 0.8.0 ist die Nachbildung ein Druckdienst 0.8.0: Format 1 bis 3, Zertifikat, WLAN. */
-export const FAKE_PRINT_VERSION = "0.8.0";
+/** Die Nachbildung ist ein Druckdienst 0.9.0: Format 1 bis 3, Zertifikat, WLAN umschalten und einrichten. */
+export const FAKE_PRINT_VERSION = "0.9.0";
 export const FAKE_PRINT_TOKEN = "pi-token-0123456789";
 /** Die Formate der Vorlage, die die Nachbildung rendert, wie ein Druckdienst ab 0.8.0. */
 export const FAKE_TEMPLATE_SCHEMAS: readonly number[] = [1, 2, 3];
 /** Der Name des eigenen WLANs der Nachbildung am Pi. */
 export const FAKE_OWN_SSID = "Stowly-Keller";
 /** Das WLAN der Nachbildung am Pi: im Heim-WLAN, das eigene ist eingerichtet. */
-export const FAKE_NETWORK: ServiceNetwork = { mode: "home", address: "192.168.1.20", own_ssid: FAKE_OWN_SSID, power: "normal", switching: false, persistent: true, error: null };
+export const FAKE_NETWORK: ServiceNetwork = {
+  mode: "home",
+  address: "192.168.1.20",
+  own_ssid: FAKE_OWN_SSID,
+  power: "normal",
+  switching: false,
+  persistent: true,
+  error: null,
+  can_set_up: true,
+};
 /** Das Zertifikat der Nachbildung am Pi: eines von Stowly, wie nach dem Koppeln. */
 export const FAKE_CERTIFICATE: ServiceCertificate = { origin: "stowly", issuer: "Stowly CA", not_after: "2029-03-13T12:00:00Z" };
 /** Ein Pi mit Druckdienst 0.7.1: Format 1 und 2, weder Zertifikat noch WLAN, kein `/v1/network`. */
 export const FAKE_PI_0_7: Readonly<FakePrintOptions> = { version: "0.7.1" };
+/** Seit 0.9.0: ein Pi mit Druckdienst 0.8.0. Er schaltet sein WLAN um, richtet aber keines ein. */
+export const FAKE_PI_0_8: Readonly<FakePrintOptions> = { version: "0.8.0" };
 
 /** Wie lange der Wechsel des WLANs mit `realWait` dauert. */
 const SWITCH_MS = 3_000;
@@ -149,8 +165,9 @@ export interface FakePrintOptions {
    */
   templateSchemas?: readonly number[] | null;
   /**
-   * Seit 0.8.0: die Version des Druckdienstes. Vorgabe "0.8.0", mit `templateSchemas: null` "0.4.0".
-   * Vor 0.8.0 meldet er weder Zertifikat noch WLAN und kennt `/v1/network` nicht (`FAKE_PI_0_7`).
+   * Seit 0.8.0: die Version des Druckdienstes. Vorgabe `FAKE_PRINT_VERSION`, mit `templateSchemas: null` "0.4.0".
+   * Vor 0.8.0 meldet er weder Zertifikat noch WLAN und kennt `/v1/network` nicht (`FAKE_PI_0_7`), vor 0.9.0
+   * richtet er kein WLAN ein (`FAKE_PI_0_8`).
    */
   version?: string;
   /** Seit 0.8.0: das Zertifikat am Pi; null: HTTPS ist aus. Vorgabe `FAKE_CERTIFICATE`. */
@@ -216,8 +233,38 @@ function failure(status: number, code: string, details: Record<string, unknown> 
 }
 
 /** Seit 0.8.0: 409 `network_conflict` mit dem Grund und dem Satz des Pi. */
-function networkConflict(reason: "not_set_up" | "switching" | "unavailable", message: string): FakeResponseData {
+function networkConflict(reason: PiNetworkConflict, message: string): FakeResponseData {
   return json(409, { error: { code: "network_conflict", message, details: { reason } } });
+}
+
+const SWITCHING = "Der Pi wechselt gerade das WLAN.";
+/** Die Sätze des Pi, wenn der Helfer das eigene WLAN nicht einrichtet (`setupFailure`). */
+const SETUP_CONFLICTS = {
+  takeover_unfinished: "Am Pi liegen noch Reste des eigenen WLANs aus 0.7.x.",
+  setup_failed: "Der Pi konnte die Angaben nicht speichern.",
+  no_answer: "Der Pi hat nicht rechtzeitig geantwortet.",
+} as const;
+
+/** Ein Auftrag an `/v1/network/setup`, geprüft wie am Pi (`check_network_setup`); null = `invalid_request`. */
+function parseNetworkSetup(body: unknown): ServiceNetworkSetup | null {
+  if (!isRecord(body)) {
+    return null;
+  }
+  const { ssid = null, password = null, channel = null, country = null, remove = null } = body;
+  if (remove !== null && typeof remove !== "boolean") {
+    return null;
+  }
+  if (remove) {
+    return { remove };
+  }
+  const matches = (value: unknown, pattern: RegExp) => value === null || (typeof value === "string" && pattern.test(value));
+  const valid =
+    (ssid !== null || password !== null || channel !== null || country !== null) &&
+    matches(ssid, /^[\x20-\x7e]{1,32}$/) &&
+    matches(password, /^[\x20-\x7e]{8,63}$/) &&
+    matches(country, /^[A-Z]{2}$/) &&
+    (channel === null || (typeof channel === "number" && Number.isInteger(channel) && channel >= 1 && channel <= 13));
+  return valid ? ({ ssid, password, channel, country } as ServiceNetworkSetup) : null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -364,6 +411,13 @@ export class FakePrintService {
   readonly networkOrders: { mode: ServiceNetwork["mode"] | null; power: ServiceNetwork["power"] | null }[] = [];
   /** Das WLAN, in das der laufende Wechsel führt. */
   private switchTo: ServiceNetwork["mode"] | null = null;
+  /**
+   * Seit 0.9.0: Woran der Helfer beim Einrichten scheitert; null = an nichts. "no_answer": Er speichert, antwortet
+   * aber nicht rechtzeitig. "unavailable" steht mit seinem Satz in `networkUnavailable`.
+   */
+  setupFailure: keyof typeof SETUP_CONFLICTS | null = null;
+  /** Seit 0.9.0: was der Pi zum eigenen WLAN gespeichert hat; der Name steht in `network.own_ssid`. */
+  ownWifi = { password: "Kellerregal-2026", channel: 6, country: "DE" };
 
   private readonly now: () => Date;
   private readonly backend: FakePrintBackend | null;
@@ -751,7 +805,7 @@ export class FakePrintService {
     // Helfer, der nicht kann.
     const network = this.network;
     if (network.switching) {
-      return networkConflict("switching", "Der Pi wechselt gerade das WLAN.");
+      return networkConflict("switching", SWITCHING);
     }
     const switches = mode !== null && mode !== network.mode;
     const powers = power !== null && power !== network.power;
@@ -759,7 +813,7 @@ export class FakePrintService {
       return networkConflict("not_set_up", "Das eigene WLAN ist nicht eingerichtet.");
     }
     if (!switches && !powers) {
-      return json(200, { ...network });
+      return json(200, this.describeNetwork(network));
     }
     if (this.networkUnavailable !== null) {
       return networkConflict("unavailable", this.networkUnavailable);
@@ -773,7 +827,67 @@ export class FakePrintService {
         setTimeout(() => this.finishSwitch(), SWITCH_MS);
       }
     }
-    return json(202, { ...this.network });
+    return json(202, this.describeNetwork(this.network));
+  }
+
+  /** Das WLAN, wie es dieser Dienst nennt: `can_set_up` kennt er erst ab 0.9.0. */
+  private describeNetwork(network: ServiceNetwork): ServiceNetwork {
+    const { can_set_up: canSetUp, ...known } = network;
+    return olderThan(this.version, 0, 9) ? known : { ...known, can_set_up: canSetUp };
+  }
+
+  /**
+   * Seit 0.9.0: `POST /v1/network/setup` in der Reihenfolge des echten Pi. Ohne Helfer und vor 0.9.0 404, über http
+   * 409, beides noch vor Token und Rumpf; dann das Token (401), die Angaben (400), was dagegen spricht (409), und am
+   * Ende 200 mit dem neuen Stand. Was im Auftrag fehlt, bleibt.
+   */
+  private setUpNetwork(request: FakeRequestData): FakeResponseData {
+    const network = this.network;
+    if (this.backend || olderThan(this.version, 0, 9) || !network) {
+      return failure(404, "not_found");
+    }
+    if (request.https !== true) {
+      return networkConflict("https_required", "Das eigene WLAN lässt sich nur über https einrichten.");
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(request.body);
+    } catch {
+      body = undefined;
+    }
+    if (!this.mayWrite(request, body)) {
+      return failure(401, "unauthorized");
+    }
+    const order = parseNetworkSetup(body);
+    const first = network.own_ssid === null;
+    if (!order || (first && !order.remove && (!order.ssid || !order.password))) {
+      return failure(400, "invalid_request");
+    }
+    if (network.switching) {
+      return networkConflict("switching", SWITCHING);
+    }
+    if (network.mode === "own") {
+      // Ein eigenes WLAN, das ohne Einrichtung läuft, stammt aus 0.7.
+      return first ? networkConflict("takeover_unfinished", SETUP_CONFLICTS.takeover_unfinished) : networkConflict("own_active", "Der Pi ist gerade in seinem eigenen WLAN.");
+    }
+    if (order.remove && first) {
+      return json(200, this.describeNetwork(network));
+    }
+    if (this.networkUnavailable !== null) {
+      return networkConflict("unavailable", this.networkUnavailable);
+    }
+    if (this.setupFailure === "takeover_unfinished" || this.setupFailure === "setup_failed") {
+      return networkConflict(this.setupFailure, SETUP_CONFLICTS[this.setupFailure]);
+    }
+    if (!order.remove) {
+      const kept = first ? { password: "", channel: 6, country: "DE" } : this.ownWifi;
+      this.ownWifi = { password: order.password ?? kept.password, channel: order.channel ?? kept.channel, country: order.country ?? kept.country };
+    }
+    this.network = { ...network, own_ssid: order.remove ? null : (order.ssid ?? network.own_ssid), error: null };
+    if (this.setupFailure === "no_answer") {
+      return networkConflict("no_answer", SETUP_CONFLICTS.no_answer);
+    }
+    return json(200, this.describeNetwork(this.network));
   }
 
   /** Beantwortet einen Aufruf. `request.path` ist der Pfad unterhalb der Basis, z. B. "/v1/health". */
@@ -784,6 +898,9 @@ export class FakePrintService {
     // Am Server braucht jeder Aufruf das Geräte-Token, auch die lesenden (5.8).
     if (this.backend && !this.backend.authorized(request.headers)) {
       return failure(401, "unauthorized");
+    }
+    if (method === "POST" && path === "/v1/network/setup") {
+      return this.setUpNetwork(request);
     }
     let body: unknown;
     if (request.body !== "") {
@@ -823,7 +940,7 @@ export class FakePrintService {
       if (!this.backend && !olderThan(this.version, 0, 8)) {
         // Seit 0.8.0, nur am Pi. Ein älterer Druckdienst kennt die Felder nicht.
         health.certificate = this.certificate === null ? null : { ...this.certificate };
-        health.network = this.network === null ? null : { ...this.network };
+        health.network = this.network === null ? null : this.describeNetwork(this.network);
       }
       return json(200, health);
     }

@@ -6,7 +6,20 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { addDays, CoreError, formatDate, formatDateShort, isPackageId, todayLocal, type Core, type Live, type Package } from "@/contract";
+import {
+  addDays,
+  CoreError,
+  formatDate,
+  formatDateShort,
+  isPackageId,
+  PUSH_PATHS,
+  todayLocal,
+  type Core,
+  type Live,
+  type Package,
+  type RecallHit,
+  type RecallState,
+} from "@/contract";
 import { App } from "@/app/App";
 import { featuresOf } from "@/app/features";
 import { renderApp } from "@/app/render.test-setup";
@@ -1442,6 +1455,42 @@ describe("Bestand am Handy", () => {
     }
   });
 
+  it("fragt, welche Packung geht, wenn bei offenem Menü eine zweite dazukommt; eine, die der Filter ausblendet, zählt nicht", async () => {
+    setTestViewport(375);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      await ready();
+      const [only] = packagesOf(core, "Olivenöl");
+      const oil = { kind: "existing", product_id: productId(core, "Olivenöl") } as const;
+      const elsewhere = value(core.data.zones).find((zone) => zone.id !== only?.zone_id)?.id ?? "";
+      const here = value(core.data.zones).find((zone) => zone.id === only?.zone_id)?.name ?? "";
+
+      // In einer anderen Zone: Die Zeile zeigt weiter nur die eine.
+      const filter = () => within(screen.getByRole("group", { name: "Nach Zone filtern" })).getByRole("button", { name: new RegExp(here) });
+      await user.click(filter());
+      let menu = await openMenu(user, "Olivenöl");
+      await act(() => core.stock.store({ product: oil, zone_id: elsewhere, best_before: null, count: 1 }));
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(within(menu).getByRole("button", { name: "Löschen" }));
+      await waitFor(() => expect(packagesOf(core, "Olivenöl").map((pkg) => pkg.zone_id)).toEqual([elsewhere]));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      // Ohne Filter: Die neue steht mit zur Wahl, und keine geht ungefragt.
+      await user.click(filter());
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      menu = await openMenu(user, "Olivenöl");
+      await act(() => core.stock.store({ product: oil, zone_id: elsewhere, best_before: null, count: 1 }));
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(within(menu).getByRole("button", { name: "Löschen" }));
+      expect(screen.getByRole("dialog", { name: "Packungen löschen" })).toHaveTextContent("Alle 2 Packungen");
+      expect(packagesOf(core, "Olivenöl")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("löscht nichts, wenn der zweite Tipp eines Doppeltipps auf „⋯“ im Menü „Löschen“ trifft", async () => {
     setTestViewport(375);
     const core = renderApp();
@@ -2251,5 +2300,155 @@ describe("Bestand ohne Einkaufsliste (seit 0.8.0)", () => {
     await userEvent.click(within(dialog).getByRole("button", { name: "Einlagern" }));
     await screen.findByRole("dialog", { name: "Eingelagert" });
     expect(store.mock.calls[0]?.[0].product).toMatchObject({ kind: "new", name: "Kichererbsen", min_stock: null });
+  });
+});
+
+describe("Rückrufe im Bestand", () => {
+  /** Die Beispiel-Hinweise: „Rückruf“ für eine Packung Haferflocken, „Rückruf prüfen“ für Thunfisch und Apfelmus. */
+  function recallsOf(core: Core): RecallState {
+    const recalls = value(core.data.recalls);
+    if (recalls === null) {
+      throw new Error("Die Attrappe prüft keine Rückrufe");
+    }
+    return recalls;
+  }
+
+  function show(core: MockCore, change: (hits: RecallHit[]) => RecallHit[]): void {
+    const recalls = recallsOf(core);
+    act(() => core.control.setRecalls({ ...recalls, hits: change(recalls.hits) }));
+  }
+
+  /** Der Hinweis über dem Bestand: Überschrift, Text und Verweis. */
+  function notice(): HTMLElement | null {
+    return screen.queryByRole("link", { name: "Ansehen" })?.closest<HTMLElement>(".notice") ?? null;
+  }
+
+  /** Das Kennzeichen in einer Zeile oder Charge; null ohne. */
+  function mark(element: HTMLElement | undefined): string | null {
+    return element ? (within(element).queryByText(/^Rückruf( prüfen)?$/)?.textContent ?? null) : null;
+  }
+
+  it("stehen über den Kennzahlen mit der höchsten Stufe und führen zu den Karten", async () => {
+    renderApp({ scenarios: ["recalls"] });
+    await ready();
+    const box = notice();
+    expect(box).toHaveClass("danger");
+    expect(box).toHaveTextContent("Rückruf3 Produkte passen zu Meldungen auf lebensmittelwarnung.de.Ansehen");
+    expect(box?.compareDocumentPosition(screen.getByText("Packungen gesamt"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    const link = screen.getByRole("link", { name: "Ansehen" });
+    expect(link).toHaveAttribute("href", PUSH_PATHS.recalls);
+
+    await userEvent.click(link);
+    expect(await screen.findByRole("region", { name: "Rückrufe" })).toBeInTheDocument();
+  });
+
+  it("nennen ein einzelnes Produkt beim Namen, auch wenn mehrere Meldungen passen", async () => {
+    const core = renderApp({ scenarios: ["recalls"] });
+    await ready();
+    show(core, ([oats, tuna]) => (oats && tuna ? [tuna] : []));
+    expect(notice()).toHaveClass("warn");
+    expect(notice()).toHaveTextContent("Rückruf prüfen„Thunfisch in Öl“ passt zu einer Meldung auf lebensmittelwarnung.de.");
+
+    show(core, ([tuna]) => (tuna ? [tuna, { ...tuna, key: "1111111111111111" }] : []));
+    expect(notice()).toHaveTextContent("Rückruf prüfen„Thunfisch in Öl“ passt zu 2 Meldungen auf lebensmittelwarnung.de.");
+    // Dieselbe Meldung in zwei Stufen bleibt eine.
+    show(core, ([tuna]) => (tuna ? [{ ...tuna, level: "recall" }, tuna] : []));
+    expect(notice()).toHaveTextContent("Rückruf„Thunfisch in Öl“ passt zu einer Meldung auf lebensmittelwarnung.de.");
+  });
+
+  it("bleiben am Handy auch während einer Suche stehen", async () => {
+    setTestViewport(375);
+    renderApp({ scenarios: ["recalls"] });
+    await ready();
+    expect(notice()).toBeInTheDocument();
+    await userEvent.type(screen.getByRole("searchbox", { name: "Bestand durchsuchen" }), "reis");
+    await waitFor(() => expect(screen.queryByText("Packungen gesamt")).not.toBeInTheDocument());
+    expect(notice()).toHaveTextContent("3 Produkte passen zu Meldungen");
+  });
+
+  it("kennzeichnen Zeile und Charge, aber nicht die Charge mit einem anderen MHD", async () => {
+    const core = renderApp({ scenarios: ["recalls"] });
+    await ready();
+    const names = listedProducts().filter((name) => mark(within(rowOf(name)).getAllByRole("cell")[0]) !== null);
+    expect(names.map((name) => [name, mark(rowOf(name))])).toEqual([
+      ["Apfelmus", "Rückruf prüfen"],
+      ["Haferflocken", "Rückruf"],
+      ["Thunfisch in Öl", "Rückruf prüfen"],
+    ]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Details: Haferflocken" }));
+    const batches = () => within(screen.getByRole("region", { name: "Bestand im Detail: Haferflocken" })).getAllByRole("row").slice(1);
+    expect(batches().map(mark)).toEqual(["Rückruf", null]);
+    // Was zurückgerufen ist, soll niemand „als Nächstes verbrauchen“.
+    expect(screen.queryByText("als Nächstes")).not.toBeInTheDocument();
+    const [oats] = recallsOf(core).hits;
+    await act(() => core.recalls.dismiss(oats?.key ?? "", oats?.package_ids ?? [], true));
+    expect(batches().map(mark)).toEqual([null, null]);
+    expect(batches()[0]).toHaveTextContent("als Nächstes verbrauchen");
+  });
+
+  it("stehen am Handy als erste Marke ganz unter dem Namen, dazu an der Charge", async () => {
+    setTestViewport(375);
+    const core = renderApp({ scenarios: ["recalls"] });
+    await ready();
+    const oats = productId(core, "Haferflocken");
+    await act(() => core.products.update(oats, { min_stock: 5 }));
+    const line = screen.getByRole("heading", { name: "Haferflocken" }).closest("li") ?? undefined;
+    const marks = line ? within(line).getByText("Rückruf").parentElement : null;
+    expect(marks).toHaveTextContent(/^Rückruf.*fehlt 3$/);
+    // Diese Klasse bricht um, statt zu kürzen.
+    expect(marks).toHaveClass("recalled");
+    expect(screen.getByRole("heading", { name: "Butter" }).nextElementSibling).not.toHaveClass("recalled");
+
+    await userEvent.click(screen.getByRole("button", { name: "Details: Haferflocken" }));
+    const panel = screen.getByRole("region", { name: "Bestand im Detail: Haferflocken" });
+    expect(within(panel).getAllByText(/^Rückruf/)).toHaveLength(1);
+  });
+
+  it("gehen sofort, wenn der Hinweis ausgeblendet ist, und kommen mit dem nächsten wieder", async () => {
+    const core = renderApp({ scenarios: ["recalls"] });
+    await ready();
+    const [oats] = recallsOf(core).hits;
+    await act(() => core.recalls.dismiss(oats?.key ?? "", oats?.package_ids ?? [], true));
+    expect(mark(rowOf("Haferflocken"))).toBeNull();
+    expect(notice()).toHaveClass("warn");
+    expect(notice()).toHaveTextContent("2 Produkte passen zu Meldungen");
+    await act(() => core.recalls.dismiss(oats?.key ?? "", oats?.package_ids ?? [], false));
+    expect(mark(rowOf("Haferflocken"))).toBe("Rückruf");
+  });
+
+  it("ändern weder Kennzahl noch Filter „Läuft bald ab“", async () => {
+    renderApp({ scenarios: ["recalls"] });
+    await ready();
+    expect(screen.getByText("Läuft bald ab", { selector: "div" }).nextElementSibling).toHaveTextContent("8 (1 abgelaufen)");
+    await userEvent.click(within(screen.getByRole("group", { name: "Nach Zone filtern" })).getByRole("button", { name: /Läuft bald ab/ }));
+    expect(listedProducts()).not.toContain("Thunfisch in Öl");
+    expect(listedProducts()).not.toContain("Apfelmus");
+    expect(listedProducts()).toContain("Haferflocken");
+  });
+
+  it("fehlen ganz, wenn der Server nicht prüft, die App noch lädt oder der Schalter aus ist", async () => {
+    const nothing = () => {
+      expect(notice()).toBeNull();
+      expect(screen.queryByText(/Rückruf/)).not.toBeInTheDocument();
+      expect(listedProducts().length).toBeGreaterThan(0);
+    };
+    renderApp({ scenarios: ["recalls-none"] });
+    await ready();
+    nothing();
+    cleanup();
+
+    const loading: Live<never> = { get: () => undefined, subscribe: () => () => undefined };
+    const core = createMockCore({ latency: 0 });
+    render(<App core={{ ...core, data: { ...core.data, recalls: loading } }} scanPage={MockScanPage} />);
+    await ready();
+    nothing();
+    cleanup();
+
+    const off = renderApp({ scenarios: ["recalls"] });
+    await ready();
+    expect(notice()).not.toBeNull();
+    await act(() => off.settings.update({ recalls_enabled: false }));
+    nothing();
   });
 });

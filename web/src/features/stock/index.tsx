@@ -41,6 +41,7 @@ import {
   type SortKey,
   type StockFilter,
 } from "./model";
+import { RecallNotice } from "./recalls";
 import { StockLines, StockTable } from "./StockList";
 import styles from "./StockPage.module.css";
 import { useStock } from "./useStock";
@@ -56,6 +57,8 @@ const NO_ROWS: ReadonlyMap<string, boolean> = new Map();
  * Seit Stufe 2: Produkte unter dem Mindestbestand tragen „fehlt n", auch ohne Packung im
  * Bestand (dann mit Menge 0), und lassen sich herausfiltern. Eine Kennzahl führt zur Einkaufsliste;
  * seit 0.8.0 nur, solange sie eingeschaltet ist (`useFeatures`).
+ *
+ * Seit 0.9.0 steht ein offener Hinweis auf einen Rückruf über allem, auch am Handy während einer Suche.
  */
 export function StockPage() {
   usePageTitle("Bestand");
@@ -187,6 +190,7 @@ export function StockPage() {
 
   return (
     <PageBody>
+      <RecallNotice stock={stock} />
       {showOverview ? (
         <div className={cx(styles.stats, wide && styles.statsWide)}>
           <StatCard label="Packungen gesamt" value={entries.length} icon={<PackageIcon size={22} />} />

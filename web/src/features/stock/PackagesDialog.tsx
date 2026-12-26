@@ -38,22 +38,19 @@ export function PackagesDialog({ stock, packageIds, onClose }: PackagesDialogPro
     [stock.entries, packageIds],
   );
 
-  // Ausgangswerte: der gemeinsame Wert aller Packungen, sonst „verschieden".
-  const [initial] = useState(() => {
-    const dates = new Set(entries.map((entry) => entry.pkg.best_before));
-    const zones = new Set(entries.map((entry) => entry.pkg.zone_id));
-    const date = dates.size === 1 ? (entries[0]?.pkg.best_before ?? null) : undefined;
-    return {
-      /** undefined = verschiedene MHD */
-      date,
-      zone: zones.size === 1 ? (entries[0]?.pkg.zone_id ?? MIXED) : MIXED,
-    };
-  });
+  // Der gemeinsame Wert aller Packungen, sonst „verschieden". Bei jedem Zeichnen neu: Ändert ein anderes Gerät
+  // dieselben Packungen, solange der Dialog offen ist, nennt er ihren jetzigen Stand und vergleicht damit.
+  const dates = new Set(entries.map((entry) => entry.pkg.best_before));
+  const zones = new Set(entries.map((entry) => entry.pkg.zone_id));
+  /** undefined = verschiedene MHD */
+  const date = dates.size === 1 ? (entries[0]?.pkg.best_before ?? null) : undefined;
+  const zone = zones.size === 1 ? (entries[0]?.pkg.zone_id ?? MIXED) : MIXED;
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(packageIds));
   const [text, setText] = useState("");
   const [removeDate, setRemoveDate] = useState(false);
-  const [zoneId, setZoneId] = useState(initial.zone);
+  /** Die hier gewählte Zone; null = nicht angefasst. */
+  const [zoneId, setZoneId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [tried, setTried] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,10 +72,10 @@ export function PackagesDialog({ stock, packageIds, onClose }: PackagesDialogPro
     const changes: PackageChanges = {};
     if (removeDate) {
       changes.best_before = null;
-    } else if (input.kind === "date" && input.date !== initial.date) {
+    } else if (input.kind === "date" && input.date !== date) {
       changes.best_before = input.date;
     }
-    if (zoneId !== MIXED && zoneId !== initial.zone) {
+    if (zoneId !== null && zoneId !== MIXED && zoneId !== zone) {
       changes.zone_id = zoneId;
     }
     if (Object.keys(changes).length === 0) {
@@ -199,14 +196,14 @@ export function PackagesDialog({ stock, packageIds, onClose }: PackagesDialogPro
               emptyHint={
                 removeDate
                   ? "Das MHD wird entfernt."
-                  : initial.date === undefined
+                  : date === undefined
                     ? "Bisher verschiedene MHD. Leer lassen = bleiben so."
-                    : initial.date === null
+                    : date === null
                       ? "Bisher kein MHD. Leer lassen = bleibt so."
-                      : `Bisher ${formatDate(initial.date)}. Leer lassen = bleibt so.`
+                      : `Bisher ${formatDate(date)}. Leer lassen = bleibt so.`
               }
             />
-            {initial.date === null ? null : (
+            {date === null && !removeDate ? null : (
               <Checkbox checked={removeDate} onChange={setRemoveDate}>
                 MHD entfernen
               </Checkbox>
@@ -216,14 +213,15 @@ export function PackagesDialog({ stock, packageIds, onClose }: PackagesDialogPro
           {stock.multiZone ? (
             <Select
               label="Zone"
-              value={zoneId}
-              onChange={setZoneId}
+              value={zoneId ?? zone}
+              // Auf den jetzigen Wert zurückgestellt heißt: nicht angefasst.
+              onChange={(value) => setZoneId(value === zone ? null : value)}
               options={[
-                // Der Ausgangswert steht immer zur Wahl, auch wenn er keine (bekannte) Zone ist.
-                ...(stock.zones.some((zone) => zone.id === initial.zone)
+                // Der jetzige Wert steht immer zur Wahl, auch wenn er keine (bekannte) Zone ist.
+                ...(stock.zones.some((known) => known.id === zone)
                   ? []
-                  : [{ value: initial.zone, label: initial.zone === MIXED ? "Verschiedene Zonen (nicht ändern)" : "Unbekannte Zone (nicht ändern)" }]),
-                ...stock.zones.map((zone) => ({ value: zone.id, label: zone.name })),
+                  : [{ value: zone, label: zone === MIXED ? "Verschiedene Zonen (nicht ändern)" : "Unbekannte Zone (nicht ändern)" }]),
+                ...stock.zones.map((known) => ({ value: known.id, label: known.name })),
               ]}
             />
           ) : null}

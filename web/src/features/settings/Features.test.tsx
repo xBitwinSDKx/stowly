@@ -1,16 +1,18 @@
 /**
- * Einstellungen → „Funktionen“ auf der Attrappe (seit 0.8.0; docs/plan-0.8.md, Teil 5): vier Schalter für
+ * Einstellungen → „Funktionen“ auf der Attrappe (seit 0.8.0; docs/plan-0.8.md, Teil 5): die Schalter für
  * den ganzen Haushalt, sofort auch ohne Server; was mit ihnen verschwindet; ein Server vor 0.8.0 lehnt
- * sie ab; die KI-Vorschläge und Bring! sagen, wenn sie ruhen.
+ * sie ab; „Rückrufe prüfen“ steht nur da, wenn der Server das kann; die KI-Vorschläge und Bring! sagen,
+ * wenn sie ruhen.
  */
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CoreError, formatTimestamp, ROUTES, type HaStatus, type Live } from "@/contract";
+import { App } from "@/app/App";
+import { CoreError, formatTimestamp, ROUTES, type Core, type HaStatus, type Live } from "@/contract";
 import { renderApp } from "@/app/render.test-setup";
 import { AI_SWITCHED_OFF, aiOffText } from "@/features/cook/texts";
-import type { MockScenario } from "@/mock";
+import { createMockCore, MockScanPage, type MockScenario } from "@/mock";
 
 import { describeAi } from ".";
 import { FEATURE_HINTS, SWITCHES_REFUSED } from "./FeaturesSection";
@@ -37,6 +39,13 @@ function toggle(region: HTMLElement, name: string): HTMLElement {
   return within(region).getByRole("switch", { name });
 }
 
+/** Die Namen der Schalter von oben nach unten. */
+function switches(region: HTMLElement): (string | null | undefined)[] {
+  return within(region)
+    .getAllByRole("switch")
+    .map((element) => document.getElementById(element.getAttribute("aria-labelledby") ?? "")?.textContent);
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -49,10 +58,14 @@ describe("Funktionen", () => {
     expect(titles.slice(titles.indexOf("Haushalt"), titles.indexOf("Haushalt") + 4)).toEqual(["Haushalt", "Funktionen", "Geräte", "Zugänge für andere Programme"]);
     expect(region).toHaveAttribute("id", "funktionen");
     expect(within(region).getByText("Gilt für alle Geräte des Haushalts: auf diesem sofort, auf den anderen beim nächsten Abgleich. Gelöscht wird dabei nichts.")).toBeInTheDocument();
-    expect(within(region).getAllByRole("switch").map((element) => element.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "true"]);
+    expect(switches(region)).toEqual(["Was koche ich?", "Vorschläge von Claude", "Einkaufsliste", "Rückrufe prüfen", "Statistik"]);
+    expect(within(region).getAllByRole("switch").map((element) => element.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "true", "true"]);
     expect(toggle(region, "Was koche ich?")).toHaveAccessibleDescription(FEATURE_HINTS.cook);
     expect(toggle(region, "Vorschläge von Claude")).toHaveAccessibleDescription(FEATURE_HINTS.ai);
     expect(toggle(region, "Einkaufsliste")).toHaveAccessibleDescription(FEATURE_HINTS.shopping);
+    expect(toggle(region, "Rückrufe prüfen")).toHaveAccessibleDescription(
+      "Einmal am Tag lädt Stowly die öffentliche Liste von lebensmittelwarnung.de und vergleicht sie auf dem eigenen Server mit Name, Marke, Barcode und MHD im Bestand. Vom Bestand geht dabei nichts nach außen. Aus fehlen die Hinweise.",
+    );
     expect(toggle(region, "Statistik")).toHaveAccessibleDescription(FEATURE_HINTS.stats);
   });
 
@@ -98,6 +111,31 @@ describe("Funktionen", () => {
     expect(await screen.findByRole("region", { name: "KI-Vorschläge" })).toBeInTheDocument();
   });
 
+  it("nimmt mit „Rückrufe prüfen“ die Hinweise weg und bringt sie zurück; der Schalter selbst bleibt", async () => {
+    const core = open(["recalls"]);
+    const region = await features();
+    const pill = () => screen.getByRole("link", { name: /Warnungen:? ?\d/ });
+    expect(pill()).toHaveAccessibleName(/mit Hinweis auf einen Rückruf/);
+    await userEvent.click(toggle(region, "Rückrufe prüfen"));
+    expect(value(core.data.settings).recalls_enabled).toBe(false);
+    expect(toggle(region, "Rückrufe prüfen")).toHaveAttribute("aria-checked", "false");
+    expect(pill()).toHaveAccessibleName(/^MHD-Warnungen/);
+
+    await userEvent.click(toggle(region, "Rückrufe prüfen"));
+    expect(toggle(region, "Rückrufe prüfen")).toHaveAttribute("aria-checked", "true");
+    expect(pill()).toHaveAccessibleName(/mit Hinweis auf einen Rückruf/);
+  });
+
+  it("zeigt „Rückrufe prüfen“ erst, wenn feststeht, dass der Server das kann", async () => {
+    const core = createMockCore({ latency: 0 });
+    const loading: Live<never> = { get: () => undefined, subscribe: () => () => undefined };
+    const slow: Core = { ...core, data: { ...core.data, recalls: loading } };
+    window.history.replaceState(null, "", ROUTES.settings);
+    render(<App core={slow} scanPage={MockScanPage} />);
+    const region = await features();
+    expect(switches(region)).toEqual(["Was koche ich?", "Vorschläge von Claude", "Einkaufsliste", "Statistik"]);
+  });
+
   it("schaltet auch ohne Verbindung", async () => {
     const core = open(["offline"]);
     const region = await features();
@@ -126,7 +164,8 @@ describe("Server vor 0.8.0", () => {
   it("lehnt die Schalter ab: Der Schalter springt zurück, der Sync-Status und der Abschnitt sagen, warum", async () => {
     const core = open(["server-before-080"]);
     const region = await features();
-    // Er kennt die Schalter nicht: Alles gilt als an.
+    // Er kennt die Schalter nicht: Alles gilt als an. Rückrufe prüft er nicht, dieser Schalter fehlt.
+    expect(switches(region)).toEqual(["Was koche ich?", "Vorschläge von Claude", "Einkaufsliste", "Statistik"]);
     expect(within(region).getAllByRole("switch").map((element) => element.getAttribute("aria-checked"))).toEqual(["true", "true", "true", "true"]);
 
     act(() => core.control.setOnline(false));
@@ -139,13 +178,15 @@ describe("Server vor 0.8.0", () => {
     expect(value(core.data.settings)).not.toHaveProperty("shopping_enabled");
     const notice = await within(region).findByRole("status");
     expect(notice).toHaveTextContent("Nicht übernommen");
-    expect(notice).toHaveTextContent(SWITCHES_REFUSED);
+    expect(notice).toHaveTextContent(
+      "Der Server ist älter als die App und kennt den Schalter noch nicht; es gilt wieder, was vorher galt. Erst den Server aktualisieren, dann noch einmal versuchen.",
+    );
     expect(value(core.sync.problems)[0]?.message).toBe("Der Befehl entspricht nicht dem Vertrag: settings.update.changes.shopping_enabled (extra_forbidden).");
 
-    // Der Sync-Status nennt die abgelehnte Änderung und sagt, dass der Server älter als 0.8.0 ist.
+    // Der Sync-Status nennt die abgelehnte Änderung und sagt, dass der Server älter ist als die App.
     await userEvent.click(within(screen.getByRole("navigation", { name: "Weitere Bereiche" })).getByRole("link", { name: /Sync-Status/ }));
     expect(
-      await screen.findByText("Das Umlegen der Schalter unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt sie nicht."),
+      await screen.findByText("Das Umlegen eines Schalters unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als die App und kennt ihn noch nicht."),
     ).toBeInTheDocument();
     await userEvent.click(within(screen.getByRole("navigation", { name: "Hauptnavigation" })).getByRole("link", { name: "Einstellungen" }));
 

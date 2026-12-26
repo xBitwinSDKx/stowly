@@ -10,7 +10,10 @@ import styles from "./dialogs.module.css";
 import type { ProductGroup } from "./model";
 
 export interface ProductMenuProps {
+  /** Die Zeile beim Öffnen: So bleibt das Menü stehen, auch wenn sie dahinter verschwindet. */
   group: ProductGroup;
+  /** Die Zeile, wie sie jetzt ist (mit den Filtern der Liste). */
+  current: () => ProductGroup;
   /** Sind die Details der Zeile gerade aufgeklappt? */
   detailsOpen: boolean;
   onDetails: () => void;
@@ -22,7 +25,7 @@ export interface ProductMenuProps {
  * Das Menü „⋯“ einer Zeile der Bestandsliste am Handy: von unten eingeschoben wie das Hauptmenü, jeder
  * Eintrag mit dem Daumen erreichbar. „Löschen“ steht zuletzt; ob es fragt, entscheidet `useStockDialogs`.
  */
-export function ProductMenu({ group, detailsOpen, onDetails, onOpen, onClose }: ProductMenuProps) {
+export function ProductMenu({ group, current, detailsOpen, onDetails, onOpen, onClose }: ProductMenuProps) {
   const core = useCore();
   const toast = useToast();
   const features = useFeatures();
@@ -74,7 +77,7 @@ export function ProductMenu({ group, detailsOpen, onDetails, onOpen, onClose }: 
                 onOpen({
                   kind: "remove",
                   verb: "delete",
-                  package_ids: group.entries.map((entry) => entry.pkg.id),
+                  package_ids: current().entries.map((entry) => entry.pkg.id),
                   selection: "none",
                 })
               }

@@ -34,6 +34,7 @@ import type {
   CmdProductMerge,
   CmdProductRemoveBarcode,
   CmdProductUpdate,
+  CmdRecallDismiss,
   CmdSettingsUpdate,
   CmdShoppingItemCreate,
   CmdShoppingItemDelete,
@@ -53,6 +54,7 @@ import type {
 import { willLookUp } from "@/contract/barcode";
 import { FEATURE_SWITCHES } from "@/contract/input";
 import { progressAfterOutcome } from "@/contract/labels";
+import { dismissRecall } from "@/contract/recalls";
 
 import type { Draft } from "../tables";
 
@@ -673,6 +675,14 @@ function shoppingItemDelete(ws: Draft, cmd: CmdShoppingItemDelete, ctx: ApplyCon
   return APPLIED;
 }
 
+// ---------------------------------------------------------------------------------- Rückrufe
+
+/** Eine Meldung oder Packung, die es nicht mehr gibt, ist kein Fehler: Bis zum Abgleich kann die Liste gewechselt haben. */
+function recallDismiss(ws: Draft, cmd: CmdRecallDismiss): ApplyOutcome {
+  ws.recalls = dismissRecall(ws.recalls, cmd.key, cmd.package_ids, cmd.dismissed ?? true);
+  return APPLIED;
+}
+
 /** Wendet einen Befehl auf den Entwurf an und sagt, was der Server dazu melden würde. */
 export function applyCommand(ws: Draft, command: Command, ctx: ApplyContext): ApplyOutcome {
   switch (command.type) {
@@ -720,6 +730,8 @@ export function applyCommand(ws: Draft, command: Command, ctx: ApplyContext): Ap
       return shoppingItemUpdate(ws, command, ctx);
     case "shopping_item.delete":
       return shoppingItemDelete(ws, command, ctx);
+    case "recall.dismiss":
+      return recallDismiss(ws, command);
     default:
       // Eine Befehlsart, die diese Version nicht kennt (neuerer Befehl in einer alten Outbox).
       return rejected("invalid");

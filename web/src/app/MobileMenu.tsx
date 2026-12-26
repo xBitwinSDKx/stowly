@@ -1,6 +1,8 @@
 import { PUSH_PATHS, ROUTES } from "@/contract";
 import type { PrinterReach } from "@/features/printers/reach";
 import type { OpenLabels } from "@/features/printers/usePrinting";
+import type { AttentionCount } from "@/features/stock/model";
+import { attentionText, attentionTone } from "@/features/stock/recalls";
 import type { SyncSummary } from "@/features/sync/status";
 import { List, ListLink } from "@/ui";
 import { Badge, Button, Dialog } from "@/ui/base";
@@ -17,8 +19,8 @@ export interface MobileMenuProps {
   /** Die weiteren Bereiche; seit 0.8.0 ohne das, was unter „Funktionen“ aus ist (`secondaryDestinations`). */
   secondary: readonly Destination[];
   deviceName: string;
-  /** Zahl der Packungen mit MHD-Warnung. */
-  warnings: number;
+  /** Packungen mit MHD-Warnung, seit 0.9.0 auch mit offenem Hinweis auf einen Rückruf. */
+  attention: AttentionCount;
   /** Offene Einträge der Einkaufsliste. */
   shopping: number;
   /** Offene Etiketten. */
@@ -35,16 +37,19 @@ export interface MobileMenuProps {
  * Das Menü am Handy: schiebt sich von unten ein, damit jeder Eintrag mit dem Daumen
  * erreichbar ist. Enthält alles, was am Desktop Seitenleiste und Geräte-Menü zeigen.
  */
-export function MobileMenu({ open, onClose, primary, secondary, deviceName, warnings, shopping, labels, reach, sync, update, onLogout }: MobileMenuProps) {
+export function MobileMenu({ open, onClose, primary, secondary, deviceName, attention, shopping, labels, reach, sync, update, onLogout }: MobileMenuProps) {
   function value(item: Destination) {
     if (item.to === ROUTES.shopping) {
       return shopping > 0 ? <Badge tone="accent">{shopping} offen</Badge> : undefined;
     }
     if (item.to === ROUTES.warnings) {
-      return warnings > 0 ? (
-        <Badge tone="warn" solid>
-          {warnings}
-        </Badge>
+      return attention.total > 0 ? (
+        <>
+          <Badge tone={attentionTone(attention)} solid aria-hidden={attention.recall !== null || undefined}>
+            {attention.total}
+          </Badge>
+          {attention.recall !== null ? <span className="sr-only">{attentionText(attention)}</span> : null}
+        </>
       ) : undefined;
     }
     if (item.to === ROUTES.printers) {

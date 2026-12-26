@@ -33,6 +33,7 @@ export {
   FAKE_KEY_KEPT,
   FAKE_HA_CHECK,
   FAKE_PASSWORD,
+  FAKE_RECALLS,
   FAKE_SCHEMA_VERSION,
   FakeServer,
   HA_OFF,
@@ -253,6 +254,7 @@ export interface FakeCall {
   mode: string | undefined;
   credentials: string | undefined;
   cache: string | undefined;
+  redirect: string | undefined;
   targetAddressSpace: string | undefined;
   /**
    * Hätte der Browser vor dieser Anfrage eine Vorabanfrage (`OPTIONS`) geschickt? Bei einem
@@ -417,6 +419,7 @@ export function createFakeNetwork(server: FakeServer): FakeNetwork {
         mode: extras.mode,
         credentials: extras.credentials,
         cache: extras.cache,
+        redirect: extras.redirect,
         targetAddressSpace: extras.targetAddressSpace,
         preflight: base !== null && needsPreflight(method, headers),
       };
@@ -452,7 +455,7 @@ export function createFakeNetwork(server: FakeServer): FakeNetwork {
           throw failed();
         }
         network.calls.push(call);
-        const data = await abortable(link.service.handle({ method, path, query, headers, body: text }), init?.signal);
+        const data = await abortable(link.service.handle({ method, path, query, headers, body: text, https: base.startsWith("https://") }), init?.signal);
         await network.beforeResponse?.(call);
         if (network.dropWhen?.(call) || init?.signal?.aborted) {
           throw failed();

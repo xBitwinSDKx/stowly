@@ -33,7 +33,7 @@ import {
 import { rememberedPapers, type HouseholdPaper } from "./paper";
 import styles from "./PrintersPage.module.css";
 import { ownBeforePairing, reportedCertificate } from "./reported";
-import { lastKnownOutdatedText, outdatedService, probeVerdict, seenAdvice, switchesNetwork, type PrinterAdvice } from "./verdict";
+import { isOvertaken, lastKnownOutdatedText, outdatedService, probeVerdict, seenAdvice, switchesNetwork, type PrinterAdvice } from "./verdict";
 
 const LEVEL_TONES: Record<HealthLevel, BadgeTone> = { never: "neutral", ok: "success", attention: "warn", trouble: "danger" };
 
@@ -73,9 +73,9 @@ export interface ProblemNoticeProps {
  * Zertifikats hat Stowly nicht) und eine Probe im Browser. Den TLS-Fehler nennt der Browser nur
  * dort, wo der Anwender ihn sieht: in einem eigenen Tab. Bei einem eigenen Zertifikat bleibt der
  * Download nur, wenn der Pi es vor dem letzten Koppeln gemeldet hat (`beforePairing`): Dabei kann
- * `cert --stowly` es ersetzt haben.
+ * `cert --stowly` es ersetzt haben. Seit 0.9.0 auch im Dialog „WLAN des Pi“, wo https fehlt.
  */
-function CertificateHelp({ printer, certificate, beforePairing }: { printer: Printer; certificate: ServiceCertificate | null | undefined; beforePairing: boolean }) {
+export function CertificateHelp({ printer, certificate, beforePairing }: { printer: Printer; certificate: ServiceCertificate | null | undefined; beforePairing: boolean }) {
   const [{ platform }] = useState(() => detectPlatform(typeof navigator === "undefined" ? undefined : navigator));
   const https = printer.direct?.urls.find((url) => url.trim().toLowerCase().startsWith("https://"));
   const check = https ? `${https.trim().replace(/\/+$/, "")}/v1/health` : null;
@@ -283,7 +283,7 @@ export interface PrinterCardProps {
   onHandoff: (printer: Printer) => void;
   /** Neu koppeln (nur ein Pi): spielt einen neuen Druckdienst ein. */
   onRepair?: () => void;
-  /** Seit 0.8.0: „WLAN des Pi …" öffnen; nur ein Pi, der eben geantwortet hat und ein eigenes WLAN eingerichtet hat. */
+  /** Seit 0.8.0: „WLAN des Pi …" öffnen; nur ein Pi, der eben geantwortet hat. Seit 0.9.0 auch ohne eigenes WLAN: Dann richtet der Dialog eines ein. */
   onNetwork?: () => void;
 }
 
@@ -316,18 +316,24 @@ export function PrinterCard({
   // Je Adresse eine Zeile: So bricht am Handy keine Adresse mitten im Port um.
   const where = direct ? (printer.direct?.urls ?? []) : printer.server?.address ? [printer.server.address] : [];
   const done = probe?.status === "done" ? probe.probe : undefined;
-  // Ohne neues Prüfen: der Rat zum zuletzt gesehenen Zustand. Nach dem Prüfen gilt dessen Urteil.
-  const seenHint = done ? null : seenAdvice(seen, printer, paper?.name ?? null);
-  // Direkt nach dem Prüfen sagt dessen Ergebnis dasselbe; die Zeile kommt wieder, sobald ein späterer Kontakt anders ausgeht.
   const met = probe?.status === "done" ? probe.contact : undefined;
-  const repeated = met !== undefined && met.state === contact?.state && met.problem === contact.problem;
+  const overtaken = isOvertaken(met, contact);
+  const verdict = overtaken ? undefined : done;
+  // Ohne neues Prüfen: der Rat zum zuletzt gesehenen Zustand. Nach dem Prüfen gilt dessen Urteil.
+  const seenHint = verdict ? null : seenAdvice(seen, printer, paper?.name ?? null);
+  // Direkt nach dem Prüfen sagt dessen Ergebnis dasselbe; die Zeile kommt wieder, sobald ein späterer Kontakt anders ausgeht.
+  const repeated = !overtaken && met !== undefined && met.state === contact?.state && met.problem === contact.problem;
   const own = contact && !repeated ? contactText(contact, printer, paper?.schema, now) : null;
   // Ein Druckdienst vor 0.5.0 kann kein Papier im Format 2, einer vor 0.8.0 keines im Format 3; der Server ist immer aktuell.
-  const outdated = direct && paper && done?.problem !== "outdated" ? outdatedService(paper.schema, done, paired, seen) : null;
+  const outdated = direct && paper && verdict?.problem !== "outdated" ? outdatedService(paper.schema, verdict, paired, seen) : null;
+  // Fand ihn auch die leise Nachfrage eben zu alt, ist das kein nur gemerkter Stand mehr.
+  const outdatedNow = outdated?.fresh === true || contact?.problem === "outdated";
   // Seit 0.8.0: Zertifikat und WLAN des Pi, nur aus der frischen Antwort.
   const answered = direct && done?.reachable === true && done.health ? done.health : null;
   const pi = answered ? piFacts(answered, now) : [];
   const network = answered?.network ?? null;
+  // Ein laufendes eigenes WLAN ohne Namen ist eines aus 0.7, das der Druckdienst nicht schalten kann.
+  const configurable = network !== null && (network.own_ssid !== null || network.mode === "home");
   // Ein älterer Druckdienst meldet kein WLAN; ab 0.8.0 fehlt es nur, wo es nichts umzuschalten gibt.
   const needsUpdate = answered !== null && !answered.network && !switchesNetwork(answered.version);
 
@@ -361,7 +367,7 @@ export function PrinterCard({
       {own ? <p>{own}</p> : null}
       {health.observedAt === null ? (
         <p className={styles.muted}>
-          Noch nie gesehen. {direct ? "Sein Zustand erscheint, sobald ein Gerät im WLAN des Pi die Verbindung geprüft oder gedruckt hat." : "Sein Zustand erscheint nach der ersten Abfrage."}
+          Noch nie gesehen. {direct ? "Sein Zustand erscheint, sobald ein Gerät den Pi erreicht hat." : "Sein Zustand erscheint nach der ersten Abfrage."}
         </p>
       ) : (
         <>
@@ -388,8 +394,8 @@ export function PrinterCard({
           Als Nächstes die Verbindung prüfen: So zeigt sich gleich, ob die Angaben stimmen.
         </Notice>
       ) : null}
-      {outdated ? <OutdatedNotice version={outdated.version} schema={outdated.schema} fresh={outdated.fresh} onRepair={onRepair} /> : null}
-      {done ? <ProbeResult probe={done} printer={printer} paper={paper} pendingOwn={pendingOwn} onHandoff={onHandoff} handoffBusy={handoffBusy} onRepair={onRepair} /> : null}
+      {outdated ? <OutdatedNotice version={outdated.version} schema={outdated.schema} fresh={outdatedNow} onRepair={onRepair} /> : null}
+      {verdict ? <ProbeResult probe={verdict} printer={printer} paper={paper} pendingOwn={pendingOwn} onHandoff={onHandoff} handoffBusy={handoffBusy} onRepair={onRepair} /> : null}
       {pi.length > 0 ? <Facts facts={pi} label="Pi beim Prüfen" /> : null}
       {needsUpdate ? <p className={styles.small}>WLAN des Pi: {NETWORK_NEEDS_UPDATE}</p> : null}
       {probe?.status === "failed" ? (
@@ -410,7 +416,7 @@ export function PrinterCard({
         >
           Verbindung prüfen
         </Button>
-        {network && network.own_ssid !== null && onNetwork ? (
+        {configurable && onNetwork ? (
           <Button size="sm" aria-label={`WLAN des Pi: ${printer.name}`} onClick={onNetwork}>
             WLAN des Pi …
           </Button>

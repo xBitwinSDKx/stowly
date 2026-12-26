@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { useCore } from "@/contract";
+import { useCore, type RemovalReason } from "@/contract";
 import { useFeatures } from "@/app/features";
 import { CONTENT_ID, refocusContent } from "@/app/focus";
 import { errorText } from "@/ui";
@@ -36,18 +36,25 @@ export type StockDialogRequest =
   /**
    * Entnehmen oder löschen, seit 0.8.0 ohne Frage nach dem Grund: Eine einzelne Packung geht sofort,
    * bei mehreren fragt das Blatt „Welche?“ (Vorauswahl `selection`), gleich nach einem Tipp, einem Blatt
-   * oder einer Meldung auch bei einer (`SETTLE_MS`). `verb` ist der gedrückte Knopf.
+   * oder einer Meldung auch bei einer (`SETTLE_MS`). `verb` ist der gedrückte Knopf. Ohne `reason` setzt
+   * die App den Grund je Packung selbst (`removalReason`).
    */
-  | { kind: "remove"; package_ids: readonly string[]; verb: RemovalVerb; selection?: "all" | "none" }
+  | { kind: "remove"; package_ids: readonly string[]; verb: RemovalVerb; selection?: "all" | "none"; reason?: RemovalReason }
   /** Von Hand einlagern. */
   | { kind: "store"; product_id?: string; zone_id?: string | null }
   /** Nachdruck: für eine oder mehrere Packungen ein neues Etikett anfordern. */
   | { kind: "labels"; package_ids: readonly string[] }
-  /** Das Menü „⋯“ einer Zeile am Handy: alles, was sich mit dem Produkt tun lässt. */
-  | { kind: "menu"; group: ProductGroup; detailsOpen: boolean; onDetails: () => void };
+  /** Das Menü „⋯“ einer Zeile am Handy: alles, was sich mit dem Produkt tun lässt. `group`: beim Öffnen; `current`: was die Zeile jetzt zeigt. */
+  | { kind: "menu"; group: ProductGroup; current: () => ProductGroup; detailsOpen: boolean; onDetails: () => void };
 
 export interface StockDialogs {
   open: (request: StockDialogRequest) => void;
+  /**
+   * Seit 0.9.0: für einen Tipp, der die Ansicht ohne Dialog verschiebt („Nicht betroffen“ bei einem Rückruf). Danach
+   * gilt dieselbe Frist wie nach dem Entnehmen (`SETTLE_MS`), und in der Frist tut er nichts: Der zweite Tipp eines
+   * Doppeltipps blendete sonst den nächsten Hinweis ungesehen aus.
+   */
+  guard: (action: () => Promise<void>) => void;
   /** Der gerade offene Dialog; gehört einmal in die Ansicht. */
   element: ReactNode;
 }
@@ -129,7 +136,7 @@ export function useStockDialogs(stock: StockData): StockDialogs {
           // Kam der Tipp aus dem Menü „⋯“, geht es zu; offen war sonst nichts.
           setRequest(null);
           removing.current.add(only);
-          void removePackages(context, ids, next.verb)
+          void removePackages(context, ids, next.verb, next.reason)
             .catch((caught: unknown) => {
               context.toast.show({ message: errorText(caught, { not_found: "Diese Packung gibt es nicht mehr." }), tone: "danger" });
             })
@@ -149,6 +156,16 @@ export function useStockDialogs(stock: StockData): StockDialogs {
     }
     setRequest(next);
     setSerial((current) => current + 1);
+  }, []);
+  const guard = useCallback((action: () => Promise<void>) => {
+    if (performance.now() < settleUntil.current) {
+      return;
+    }
+    settleUntil.current = Number.POSITIVE_INFINITY;
+    void action().finally(() => {
+      settleUntil.current = performance.now() + SETTLE_MS;
+      refocusContent();
+    });
   }, []);
 
   // Erst nach dem Zeichnen: Dann ist das Blatt fort und hat den Fokus zurückgegeben, wenn es den
@@ -172,6 +189,7 @@ export function useStockDialogs(stock: StockData): StockDialogs {
         packageIds={request.package_ids}
         initialSelection={request.selection}
         verb={request.verb}
+        reason={request.reason}
         onClose={close}
         onRemoved={closeRemoved}
       />
@@ -181,8 +199,8 @@ export function useStockDialogs(stock: StockData): StockDialogs {
   } else if (request?.kind === "labels") {
     element = <LabelsDialog key={serial} stock={stock} packageIds={request.package_ids} onClose={close} />;
   } else if (request?.kind === "menu") {
-    element = <ProductMenu key={serial} group={request.group} detailsOpen={request.detailsOpen} onDetails={request.onDetails} onOpen={open} onClose={close} />;
+    element = <ProductMenu key={serial} group={request.group} current={request.current} detailsOpen={request.detailsOpen} onDetails={request.onDetails} onOpen={open} onClose={close} />;
   }
 
-  return { open, element };
+  return { open, guard, element };
 }

@@ -2,7 +2,7 @@
  * „Packungen bearbeiten" für sich, auch mit Packungen, die nicht aus einer Charge stammen: verschiedene
  * MHD auf einmal, Feld und Ankreuzfeld zugleich. Der Weg dorthin steht in StockPage.test.tsx.
  */
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -109,6 +109,75 @@ describe("Feld und „MHD entfernen“ zugleich", () => {
     await save();
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(update).toHaveBeenCalledExactlyOnceWith(expect.any(Array), { best_before: null });
+  });
+});
+
+describe("Ein anderes Gerät ändert dieselben Packungen bei offenem Dialog", () => {
+  it("nennt das neue MHD und speichert auch das alte wieder, wenn es jemand eintippt", async () => {
+    const { core, before, onClose, field, save } = await openFor("Kidneybohnen");
+    const ids = before.map((pkg) => pkg.id);
+    const old = addDays(today, 700);
+    expect(field).toHaveAccessibleDescription(`Bisher ${formatDate(old)}. Leer lassen = bleibt so.`);
+    await act(() => core.stock.update(ids, { best_before: addDays(today, 900) }));
+    expect(field).toHaveAccessibleDescription(`Bisher ${formatDate(addDays(today, 900))}. Leer lassen = bleibt so.`);
+    await userEvent.type(field, formatDate(old));
+    await save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(packagesOf(core, "Kidneybohnen").map((pkg) => pkg.best_before)).toEqual(before.map(() => old));
+  });
+
+  it("sagt „verschiedene MHD“, sobald sie es sind, und lässt „MHD entfernen“ abwählbar, wenn schon keines mehr da ist", async () => {
+    const { core, before, dialog, field } = await openFor("Kidneybohnen");
+    const ids = before.map((pkg) => pkg.id);
+    expect(ids.length).toBeGreaterThan(1);
+    await act(() => core.stock.update(ids.slice(0, 1), { best_before: null }));
+    expect(field).toHaveAccessibleDescription("Bisher verschiedene MHD. Leer lassen = bleiben so.");
+    const remove = dialog.getByRole("checkbox", { name: "MHD entfernen" });
+    await userEvent.click(remove);
+    await act(() => core.stock.update(ids, { best_before: null }));
+    expect(remove).toBeChecked();
+    await userEvent.click(remove);
+    expect(field).toHaveAccessibleDescription("Bisher kein MHD. Leer lassen = bleibt so.");
+    expect(remove).not.toBeInTheDocument();
+  });
+
+  it("zeigt die neue Zone, solange hier keine gewählt ist, und speichert eine gewählte gegen den jetzigen Stand", async () => {
+    const { core, before, update, onClose, dialog, save } = await openFor("Kidneybohnen");
+    const ids = before.map((pkg) => pkg.id);
+    const zone = dialog.getByLabelText("Zone");
+    expect(new Set(before.map((pkg) => pkg.zone_id))).toEqual(new Set([ZONE_IDS.cellar]));
+    expect(zone).toHaveDisplayValue("Keller");
+    await act(() => core.stock.update(ids, { zone_id: ZONE_IDS.fridge }));
+    expect(zone).toHaveDisplayValue("Kühlschrank");
+    // Zurück in den Keller: Das ist jetzt eine Änderung.
+    await userEvent.selectOptions(zone, "Keller");
+    update.mockClear();
+    await save();
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(update).toHaveBeenCalledExactlyOnceWith([...ids].sort(), { zone_id: ZONE_IDS.cellar });
+  });
+});
+
+describe("Zone gewählt und zurückgestellt, dann räumt ein anderes Gerät um", () => {
+  it.each([
+    { name: "alle in einer Zone", mixed: false, chosen: "Vorratsregal", back: "Keller" },
+    { name: "in verschiedenen Zonen", mixed: true, chosen: "Keller", back: "Verschiedene Zonen (nicht ändern)" },
+  ])("folgt dem neuen Stand und speichert nichts: $name", async ({ mixed, chosen, back }) => {
+    const { core, before, update, onClose, dialog, save } = await openFor("Kidneybohnen");
+    const ids = before.map((pkg) => pkg.id);
+    if (mixed) {
+      await act(() => core.stock.update(ids.slice(0, 1), { zone_id: ZONE_IDS.fridge }));
+    }
+    const zone = dialog.getByLabelText("Zone");
+    await userEvent.selectOptions(zone, chosen);
+    await userEvent.selectOptions(zone, back);
+    expect(zone).toHaveDisplayValue(back);
+    await act(() => core.stock.update(ids, { zone_id: ZONE_IDS.fridge }));
+    expect(zone).toHaveDisplayValue("Kühlschrank");
+    update.mockClear();
+    await save();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(update).not.toHaveBeenCalled();
   });
 });
 

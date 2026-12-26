@@ -12,15 +12,17 @@ import { MAX_HANDOFF_JOBS } from "@/contract";
 
 import type { CoreOptions, StowlyCore } from "..";
 import { SYNC_FIRST_MAX_WAIT_MS } from "../api/runtime";
+import { StowlyDb } from "../db";
 import { SENDING_MARK_TTL_MS } from "../store";
 import type { SchedulerTimers } from "../sync/scheduler";
 import { FakePrintService, type FakeCall, type FakeLink, type FakePrintOptions } from "../testing/fake-api";
-import { FAKE_NETWORK, FAKE_PI_0_7 } from "../testing/fake-print";
+import { FAKE_NETWORK, FAKE_PI_0_7, FAKE_PI_0_8 } from "../testing/fake-print";
 import { commandsOf, disposeAll, expectCoreError, firstZoneId, signedIn, value, waitingCommands, type Harness } from "../testing/harness";
 import type { PermissionReading } from "./address";
 import { HEALTH_TIMEOUT_MS } from "./client";
 import { PrintServiceClient } from "./client";
 import { connect, healthTimeout, PERMISSION_PROMPT_BUDGET_MS, PERMISSION_PROMPT_TIMEOUT_MS } from "./connect";
+import { DeliveryEngine } from "./engine";
 
 const HTTPS = "https://10.71.83.1:8443";
 const HTTP = "http://10.71.83.1:8080";
@@ -134,6 +136,27 @@ function manualTimers() {
 
 /** Lässt alles laufen, was gerade ansteht (für „es passiert nichts"). */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+/** Steht `text` irgendwo in diesem Wert? Sieht in Felder, Listen und Verzeichnisse, auch die einer Klasse. */
+function contains(root: unknown, text: string): boolean {
+  const seen = new Set<unknown>();
+  const open = [root];
+  while (open.length > 0) {
+    const next = open.pop();
+    if (typeof next === "string" && next.includes(text)) {
+      return true;
+    }
+    if (typeof next !== "object" || next === null || seen.has(next)) {
+      continue;
+    }
+    seen.add(next);
+    open.push(...Object.values(Object.getOwnPropertyDescriptors(next)).map((property) => property.value as unknown));
+    if (next instanceof Map || next instanceof Set) {
+      open.push(...[...next].flat());
+    }
+  }
+  return false;
+}
 
 /** Ein Versprechen, das der Test selbst erfüllt. */
 function gate(): { promise: Promise<void>; open: () => void } {
@@ -1987,5 +2010,293 @@ describe("WLAN des Pi umschalten (seit 0.8.0)", () => {
     expect(Object.keys(report?.host as Record<string, unknown>).sort()).toEqual(Object.keys(probe.health?.host ?? {}).sort());
     expect(report?.host).not.toHaveProperty("certificate");
     expect(report?.host).not.toHaveProperty("network");
+  });
+});
+
+// ------------------------------------------------------------------------------------------
+// Eigenes WLAN des Pi (seit 0.9.0; docs/plan-0.9.md, Teil 2)
+// ------------------------------------------------------------------------------------------
+
+describe("Eigenes WLAN des Pi einrichten (seit 0.9.0)", () => {
+  const PASSWORD = "Regal;Keller-7431";
+  const SETUP = "/v1/network/setup";
+  const setupCalls = (harness: Harness) => harness.network.attempts.filter((call) => call.path === SETUP);
+  /** Ein Pi, auf dem noch kein eigenes WLAN eingerichtet ist. */
+  const withFreshPi = (core: CoreOptions = {}) => withPi(core, {}, { network: { ...FAKE_NETWORK, own_ssid: null } });
+
+  it("schickt Name und Passwort über https an den Pi und liefert den neuen Stand; umgeschaltet wird nicht", async () => {
+    const harness = await withFreshPi();
+    const { core, pi, printerId } = harness;
+    expect(await core.printers.setUpNetwork(printerId, { ssid: " Stowly-Drucker ", password: PASSWORD, channel: null })).toEqual({ ...FAKE_NETWORK, own_ssid: "Stowly-Drucker" });
+    // „Einfach" im Sinne von CORS, das Token im Rumpf; einer Weiterleitung folgt der Browser nicht.
+    const [order, ...more] = setupCalls(harness);
+    expect(more).toEqual([]);
+    expect(order).toMatchObject({ method: "POST", base: HTTPS, preflight: false, credentials: "omit", redirect: "error", headers: { "content-type": "text/plain" } });
+    expect(order?.body).toEqual({ token: pi.token, ssid: "Stowly-Drucker", password: PASSWORD });
+    expect(pi.ownWifi).toEqual({ password: PASSWORD, channel: 6, country: "DE" });
+    expect(pi.networkOrders).toEqual([]);
+  });
+
+  it("schickt beim Ändern nur, was angegeben ist, und beim Entfernen nur das", async () => {
+    const harness = await withPi();
+    const { core, pi, printerId } = harness;
+    const before = { ...pi.ownWifi };
+    const bodies = () => setupCalls(harness).map((call) => call.body);
+    expect(await core.printers.setUpNetwork(printerId, { channel: 11, country: "AT" })).toEqual(FAKE_NETWORK);
+    expect(await core.printers.setUpNetwork(printerId, { ssid: "Stowly-Drucker" })).toEqual({ ...FAKE_NETWORK, own_ssid: "Stowly-Drucker" });
+    expect(pi.ownWifi).toEqual({ password: before.password, channel: 11, country: "AT" });
+    expect(await core.printers.setUpNetwork(printerId, { password: PASSWORD })).toEqual({ ...FAKE_NETWORK, own_ssid: "Stowly-Drucker" });
+    expect(pi.ownWifi).toEqual({ password: PASSWORD, channel: 11, country: "AT" });
+    expect(await core.printers.setUpNetwork(printerId, { remove: true, ssid: "Stowly-Keller", password: PASSWORD })).toEqual({ ...FAKE_NETWORK, own_ssid: null });
+    // Ein zweites Entfernen schadet nicht.
+    expect(await core.printers.setUpNetwork(printerId, { remove: true })).toEqual({ ...FAKE_NETWORK, own_ssid: null });
+    const { token } = pi;
+    expect(bodies()).toEqual([{ token, channel: 11, country: "AT" }, { token, ssid: "Stowly-Drucker" }, { token, password: PASSWORD }, { token, remove: true }, { token, remove: true }]);
+  });
+
+  it("prüft die Angaben vor dem Senden; beim ersten Mal braucht der Pi Name und Passwort", async () => {
+    const harness = await withFreshPi();
+    const { core, printerId } = harness;
+    const refuse = (request: Parameters<typeof core.printers.setUpNetwork>[1], message: string) =>
+      expect(core.printers.setUpNetwork(printerId, request)).rejects.toMatchObject({ code: "invalid", message });
+    // Was schon für sich falsch ist, fragt den Pi nicht einmal nach seinem Zustand.
+    await refuse({}, "Es ist keine Änderung angegeben.");
+    await refuse({ ssid: "a".repeat(33), password: PASSWORD }, "Der Name ist zu lang: höchstens 32 Zeichen.");
+    await refuse({ ssid: "Stowly-Drucker", password: "kurz" }, "Das Passwort ist zu kurz: mindestens 8 Zeichen.");
+    await refuse({ channel: 14 }, "Erwartet ist ein Kanal von 1 bis 13.");
+    expect(harness.network.attempts).toEqual([]);
+    // Ob schon eines eingerichtet ist, sagt erst der Pi.
+    await refuse({ channel: 11 }, "Bitte einen Namen eingeben.");
+    await refuse({ ssid: "Stowly-Drucker" }, "Das Passwort ist zu kurz: mindestens 8 Zeichen.");
+    expect(harness.network.attempts.map((call) => call.path)).toEqual(["/v1/health", "/v1/health"]);
+  });
+
+  it.each([
+    ["nur http", [HTTP]],
+    ["nur Namen über http", ["http://stowly-pi.local:8080", HTTP]],
+  ])("sendet nichts, wenn der Drucker keine https-Adresse hat (%s)", async (_name, urls) => {
+    const harness = await piAt(urls);
+    await expect(harness.core.printers.setUpNetwork(harness.printerId, { ssid: "Stowly-Drucker", password: PASSWORD })).rejects.toMatchObject({
+      code: "conflict",
+      message: "Einrichten und ändern geht nur über eine sichere Verbindung (https) zum Pi.",
+      details: { reason: "https_required" },
+    });
+    expect(harness.network.attempts).toEqual([]);
+  });
+
+  it.each([
+    ["gemischt, http zuerst", [HTTP, HTTPS]],
+    ["gemischt, https zuerst", [HTTPS, HTTP]],
+    ["nur https", [HTTPS]],
+  ])("fragt und sendet nur über https (%s)", async (_name, urls) => {
+    const harness = await piAt(urls);
+    const { core, printerId, links } = harness;
+    await core.printers.setUpNetwork(printerId, { password: PASSWORD });
+    expect(harness.network.attempts.map((call) => [call.base, call.path])).toEqual([
+      [HTTPS, "/v1/health"],
+      [HTTPS, SETUP],
+    ]);
+
+    // Antwortet dort niemand, weicht der Kern nicht auf http aus.
+    harness.network.attempts.length = 0;
+    (links[urls.indexOf(HTTPS)] as FakeLink).reachable = false;
+    await expect(core.printers.setUpNetwork(printerId, { password: PASSWORD })).rejects.toMatchObject({ code: "offline", message: CERTIFICATE_TEXT, details: { problem: "certificate" } });
+    expect(attemptsOf(harness)).toEqual([
+      [HTTPS, "cors"],
+      [HTTPS, "no-cors"],
+    ]);
+  });
+
+  it("hält einen Pi nicht für unerreichbar, nur weil ihn dieses Gerät über https nicht erreicht", async () => {
+    const harness = await withPi();
+    const { core, printerId } = harness;
+    const contact = () => value(core.printers.contacts).find((entry) => entry.printer_id === printerId);
+    harness.https.reachable = false;
+    expect(await core.printers.probe(printerId)).toMatchObject({ reachable: true, url: HTTP });
+    const before = contact();
+    expect(before).toMatchObject({ state: "ready", problem: null });
+    harness.clock.advance(1_000);
+    await expectCoreError(core.printers.setUpNetwork(printerId, { channel: 11 }), "offline");
+    expect(contact()).toEqual(before);
+
+    // Hat er nur die https-Adresse, sagt ihr Schweigen dagegen alles.
+    await core.printers.update(printerId, { direct: { urls: [HTTPS], token: harness.pi.token, printer: null } });
+    await expectCoreError(core.printers.setUpNetwork(printerId, { channel: 11 }), "offline");
+    expect(contact()).toMatchObject({ state: "unreachable", problem: "certificate" });
+  });
+
+  it("verweigert schon im Client jede Adresse ohne https", async () => {
+    const fetched: string[] = [];
+    const client = new PrintServiceClient((url) => {
+      fetched.push(url);
+      return Promise.reject(new TypeError("Failed to fetch"));
+    });
+    const refused = { ok: false, reached: true, status: 409, code: "network_conflict", details: { reason: "https_required" } };
+    for (const base of [HTTP, "http://localhost:8080", "10.71.83.1:8443", ""]) {
+      expect(await client.setUpNetwork({ kind: "direct", base, token: "pi-token" }, { password: PASSWORD }), base).toMatchObject(refused);
+    }
+    expect(await client.setUpNetwork({ kind: "server", token: "geraet" }, { password: PASSWORD })).toMatchObject(refused);
+    expect(fetched).toEqual([]);
+    expect(await client.setUpNetwork({ kind: "direct", base: HTTPS, token: "pi-token" }, { password: PASSWORD })).toMatchObject({ reached: false });
+    expect(fetched).toEqual([`${HTTPS}${SETUP}`]);
+  });
+
+  it("wartet 40 Sekunden auf die Antwort: So lange darf der Pi zum Speichern brauchen", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const client = new PrintServiceClient(
+        (_url, init) =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")));
+          }),
+      );
+      const replies: unknown[] = [];
+      void client.setUpNetwork({ kind: "direct", base: HTTPS, token: "pi-token" }, { password: PASSWORD }).then((reply) => replies.push(reply));
+      await vi.advanceTimersByTimeAsync(39_999);
+      expect(replies).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(replies).toEqual([{ ok: false, reached: false, timedOut: true }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("meldet eine verlorene Antwort als offen; was gilt, zeigt `probe`", async () => {
+    const harness = await withPi();
+    const { core, printerId } = harness;
+    harness.network.dropWhen = (call) => call.path === SETUP;
+    await expect(core.printers.setUpNetwork(printerId, { ssid: "Stowly-Drucker" })).rejects.toMatchObject({
+      code: "offline",
+      message: "Die Antwort des Pi kam nicht an. Ob er die Angaben übernommen hat, ist offen.",
+      details: { problem: "unreachable", lost: true },
+    });
+    expect(await core.printers.probe(printerId)).toMatchObject({ health: { network: { own_ssid: "Stowly-Drucker" } } });
+  });
+
+  it("sagt einem Druckdienst 0.8.0, dass er kein WLAN einrichtet; umschalten kann er", async () => {
+    const harness = await withPi({}, {}, FAKE_PI_0_8);
+    const { core, printerId } = harness;
+    const probe = await core.printers.probe(printerId);
+    expect(probe.health).toMatchObject({ version: "0.8.0", network: { own_ssid: "Stowly-Keller" } });
+    expect(probe.health?.network).not.toHaveProperty("can_set_up");
+    await expect(core.printers.setUpNetwork(printerId, { password: PASSWORD })).rejects.toMatchObject({
+      code: "not_supported",
+      message: "Der Druckdienst auf dem Pi kann das eigene WLAN nicht einrichten. Neu koppeln aktualisiert ihn.",
+    });
+    const { network } = await core.printers.network(printerId, { mode: "own" });
+    expect(network).toMatchObject({ switching: true });
+    expect(network).not.toHaveProperty("can_set_up");
+  });
+
+  it("übergeht ein WLAN, an dem `can_set_up` nicht stimmt; der Drucker bleibt bereit", async () => {
+    const harness = await withPi({}, {}, { network: { ...FAKE_NETWORK, can_set_up: "ja" as never } });
+    const probe = await harness.core.printers.probe(harness.printerId);
+    expect(probe).toMatchObject({ reachable: true, problem: null });
+    expect(probe.health).not.toHaveProperty("network");
+  });
+
+  it("gibt jeder Antwort des Pi ihren Fehler: 400, 401, 404 und jeden Grund von 409", async () => {
+    const harness = await withPi();
+    const { core, pi, printerId } = harness;
+    const conflict = async (reason: string, message: string, request: Parameters<typeof core.printers.setUpNetwork>[1] = { password: PASSWORD }) => {
+      await expect(core.printers.setUpNetwork(printerId, request), reason).rejects.toMatchObject({ code: "conflict", message, details: { reason } });
+      pi.network = { ...FAKE_NETWORK };
+      pi.setupFailure = null;
+      pi.networkUnavailable = null;
+    };
+    pi.network = { ...FAKE_NETWORK, switching: true };
+    await conflict("switching", "Der Pi wechselt gerade das WLAN.");
+    pi.network = { ...FAKE_NETWORK, mode: "own" };
+    await conflict("own_active", "Der Pi ist gerade in seinem eigenen WLAN.");
+    pi.network = { ...FAKE_NETWORK, mode: "own", own_ssid: null };
+    await conflict("takeover_unfinished", "Am Pi liegen noch Reste des eigenen WLANs aus 0.7.x.", { ssid: "Stowly-Drucker", password: PASSWORD });
+    pi.setupFailure = "setup_failed";
+    await conflict("setup_failed", "Der Pi konnte die Angaben nicht speichern.");
+    pi.networkUnavailable = "Der WLAN-Helfer nimmt gerade keine Aufträge an.";
+    await conflict("unavailable", "Der WLAN-Helfer nimmt gerade keine Aufträge an.");
+    expect(pi.ownWifi.password).not.toBe(PASSWORD);
+    pi.setupFailure = "no_answer";
+    await conflict("no_answer", "Der Pi hat nicht rechtzeitig geantwortet.");
+    expect(pi.ownWifi.password).toBe(PASSWORD);
+
+    // 400: Das WLAN wurde eben am Pi entfernt; jetzt braucht er wieder beides.
+    harness.network.beforeRequest = (call) => {
+      if (call.path === SETUP) {
+        pi.network = { ...FAKE_NETWORK, own_ssid: null };
+      }
+    };
+    await expect(core.printers.setUpNetwork(printerId, { channel: 11 })).rejects.toMatchObject({ code: "invalid", message: "Die Nutzlast verletzt den Vertrag." });
+    harness.network.beforeRequest = null;
+    // 401: Das Token passt nicht mehr. 404: Der Helfer fehlt.
+    pi.refuseWrites = true;
+    await expect(core.printers.setUpNetwork(printerId, { password: PASSWORD, ssid: "Stowly-Drucker" })).rejects.toMatchObject({ code: "offline", details: { problem: "not_verified" } });
+    pi.refuseWrites = false;
+    pi.network = null;
+    await expectCoreError(core.printers.setUpNetwork(printerId, { password: PASSWORD }), "not_supported");
+  });
+
+  it("richtet nur einen direkten Drucker ein", async () => {
+    const harness = await withServerPrinter();
+    await expect(harness.core.printers.setUpNetwork(harness.printerId, { password: PASSWORD })).rejects.toMatchObject({
+      code: "not_found",
+      message: "Ein eigenes WLAN gibt es nur bei einem Pi, der direkt druckt.",
+    });
+    await expectCoreError(harness.core.printers.setUpNetwork("00000000-0000-4000-8000-000000000000", { password: PASSWORD }), "not_found");
+  });
+
+  it("behält das Passwort nirgends: nicht im Kern, nicht in der Datenbank, in keinem Fehler und keinem Protokoll", async () => {
+    const logs = (["debug", "log", "info", "warn", "error"] as const).map((method) => vi.spyOn(console, method).mockImplementation(() => undefined));
+    const engine = vi.spyOn(DeliveryEngine.prototype, "setUpNetwork");
+    const harness = await withPi();
+    const { core, pi, printerId } = harness;
+    const request = { ssid: "Stowly-Drucker", password: PASSWORD };
+    await core.printers.setUpNetwork(printerId, request);
+    expect(pi.ownWifi.password).toBe(PASSWORD);
+
+    const errors: unknown[] = [];
+    const fail = async (change: () => void) => {
+      change();
+      errors.push(await core.printers.setUpNetwork(printerId, request).catch((error: unknown) => error));
+      harness.network.dropWhen = null;
+      harness.https.reachable = true;
+      pi.setupFailure = null;
+    };
+    await fail(() => (harness.network.dropWhen = (call) => call.path === SETUP));
+    await fail(() => (harness.https.reachable = false));
+    await fail(() => (pi.setupFailure = "no_answer"));
+    // Auch wenn ein Pi es in seinem Satz nennt.
+    await fail(() => (pi.networkUnavailable = `„${PASSWORD}“ ließ sich nicht speichern.`));
+    expect(errors.map((error) => (error as { code: string }).code)).toEqual(["offline", "offline", "conflict", "conflict"]);
+    expect(errors[3]).toMatchObject({ message: "Der Pi nimmt die Angaben zum eigenen WLAN gerade nicht an.", details: { reason: "unavailable" } });
+    await core.sync.now();
+
+    const db = new StowlyDb(harness.dbName);
+    const stored = await Promise.all(db.tables.map((table) => table.toArray()));
+    db.close();
+    // Der Name des Druckers belegt, dass die Suche dort überhaupt etwas fände.
+    expect(contains(stored, "Keller-Pi")).toBe(true);
+    expect(contains(stored, PASSWORD)).toBe(false);
+    expect(contains(engine.mock.contexts, "Keller-Pi")).toBe(true);
+    expect(contains(engine.mock.contexts, PASSWORD)).toBe(false);
+    expect(contains([errors, errors.map(String), logs.map((log) => log.mock.calls)], PASSWORD)).toBe(false);
+  });
+
+  it("wird in der Nachbildung in der Reihenfolge des Pi geprüft: Helfer, https, Token, Angaben", async () => {
+    const pi = new FakePrintService({ network: null });
+    const ask = async (https: boolean, body: string) => {
+      const { status, body: answer } = await pi.handle({ method: "POST", path: SETUP, headers: {}, body, https });
+      const { error } = JSON.parse(String(answer)) as { error?: { code: string; details: { reason?: string } | null } };
+      return [status, error?.code ?? null, error?.details?.reason ?? null];
+    };
+    expect(await ask(false, "kein JSON")).toEqual([404, "not_found", null]);
+    pi.network = { ...FAKE_NETWORK };
+    expect(await ask(false, "kein JSON")).toEqual([409, "network_conflict", "https_required"]);
+    expect(await ask(true, "kein JSON")).toEqual([401, "unauthorized", null]);
+    expect(await ask(true, JSON.stringify({ token: pi.token, password: "kurz" }))).toEqual([400, "invalid_request", null]);
+    expect(await ask(true, JSON.stringify({ token: pi.token, channel: 0 }))).toEqual([400, "invalid_request", null]);
+    expect(await ask(true, JSON.stringify({ token: pi.token }))).toEqual([400, "invalid_request", null]);
+    expect(await ask(true, JSON.stringify({ token: pi.token, channel: 11 }))).toEqual([200, null, null]);
+    pi.version = "0.8.0";
+    expect(await ask(true, JSON.stringify({ token: pi.token, channel: 11 }))).toEqual([404, "not_found", null]);
   });
 });

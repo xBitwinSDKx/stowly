@@ -350,7 +350,9 @@
   background: var(--color-hover);
 }
 
-.lineButton:focus-visible {
+/* Nach innen: Außen schneidet die Karte den Rahmen ab. */
+.lineButton:focus-visible,
+.line > .lineMenu:focus-visible {
   box-shadow: inset 0 0 0 2px var(--color-accent);
 }
 
@@ -398,6 +400,21 @@
 
 .what > .marks > :global(* + *) {
   margin-left: var(--space-2);
+}
+
+/* „Rückruf“ steht immer ganz da: Reicht der Platz nicht, brechen die Marken um, und erst dann wird die Zeile höher. */
+.what > .recalled {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--space-2);
+}
+
+.what > .recalled > :global(*) {
+  min-width: 0;
+  height: auto;
+  margin: 0;
+  line-height: inherit;
+  white-space: normal;
 }
 
 .lineTitle {

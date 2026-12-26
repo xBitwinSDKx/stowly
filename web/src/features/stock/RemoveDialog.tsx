@@ -1,8 +1,8 @@
 import { useId, useMemo, useState, type FormEvent } from "react";
 
-import { formatDate, productSubtitle, productTitle, useCore } from "@/contract";
+import { formatDate, productSubtitle, productTitle, useCore, type RemovalReason } from "@/contract";
 import { useFeatures } from "@/app/features";
-import { Checkbox, errorText, FieldGroup, Notice, PackageId, ZoneLabel } from "@/ui";
+import { Checkbox, errorText, FieldGroup, Notice, PackageId, REMOVAL_REASON_LABELS, ZoneLabel } from "@/ui";
 import { Button, Dialog, useToast } from "@/ui/base";
 
 import styles from "./dialogs.module.css";
@@ -18,6 +18,8 @@ export interface RemoveDialogProps {
   initialSelection?: "all" | "none";
   /** Der gedrückte Knopf: Nach ihm heißen Titel, Schaltfläche und Meldung. */
   verb: RemovalVerb;
+  /** Dieser Grund gilt für alle; ohne Angabe setzt ihn die App je Packung (`removalReason`). */
+  reason?: RemovalReason;
   onClose: () => void;
   /** Statt `onClose`, sobald Packungen entnommen sind. */
   onRemoved: () => void;
@@ -38,7 +40,7 @@ function byExpiry(a: StockEntry, b: StockEntry): number {
  * Packung entnimmt schon der Knopf, ohne dieses Blatt (`useStockDialogs`), außer gleich nach einem
  * Tipp, einem Blatt oder einer Meldung (`SETTLE_MS`): Dann fragt es auch bei einer.
  */
-export function RemoveDialog({ stock, packageIds, initialSelection = "all", verb, onClose, onRemoved }: RemoveDialogProps) {
+export function RemoveDialog({ stock, packageIds, initialSelection = "all", verb, reason, onClose, onRemoved }: RemoveDialogProps) {
   const core = useCore();
   const toast = useToast();
   const { shopping } = useFeatures();
@@ -79,7 +81,7 @@ export function RemoveDialog({ stock, packageIds, initialSelection = "all", verb
     setBusy(true);
     setError(null);
     try {
-      await removePackages({ core, toast, entries: stock.entries, shopping }, chosen, verb);
+      await removePackages({ core, toast, entries: stock.entries, shopping }, chosen, verb, reason);
       onRemoved();
     } catch (caught) {
       setError(errorText(caught, { not_found: "Mindestens eine der Packungen gibt es nicht mehr." }));
@@ -89,8 +91,11 @@ export function RemoveDialog({ stock, packageIds, initialSelection = "all", verb
 
   const confirmLabel = chosen.length === 0 ? "Auswahl fehlt" : chosen.length === 1 ? words.label : `${String(chosen.length)} ${words.verb}`;
   // Den Grund fragt das Blatt nicht mehr: Es sagt, welcher gilt und wo er sich ändern lässt.
+  const counted = reason
+    ? `${single ? "Die Packung zählt" : "Die Packungen zählen"} als ${REMOVAL_REASON_LABELS[reason]}`
+    : "Abgelaufene Packungen zählen als entsorgt, alle anderen als verbraucht";
   const reasonHint =
-    "Abgelaufene Packungen zählen als entsorgt, alle anderen als verbraucht; ändern lässt sich das in der Lösch-Historie, auch auf „falsch erfasst“." +
+    `${counted}; ändern lässt sich das in der Lösch-Historie, auch auf „falsch erfasst“.` +
     (retention ? ` Dort lassen sich die Packungen ${String(retention)} Tage lang wiederherstellen.` : "");
 
   return (

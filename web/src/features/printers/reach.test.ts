@@ -22,7 +22,7 @@ const data: PrintData = { printers, zones: new Map(), packages: new Map(), produ
 
 /** Der letzte Kontakt zu einem Drucker; `reached`: vor so vielen Millisekunden erreicht, null = nie. */
 function contact(printer: string, state: PrinterContact["state"], reached: number | null = 0): PrinterContact {
-  return { printer_id: printer, state, problem: null, error: null, checked_at: state === null ? null : ago(0), reached_at: reached === null ? null : ago(reached) };
+  return { printer_id: printer, state, problem: null, error: null, trouble: null, checked_at: state === null ? null : ago(0), reached_at: reached === null ? null : ago(reached) };
 }
 
 /** Ein Etikett dieses Geräts; ohne Angabe ausstehend. */

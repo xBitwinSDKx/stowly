@@ -42,10 +42,22 @@
  * (`contact`), und die leise Nachfrage (`look`) sieht auch dann nach, wenn nichts zu drucken ist.
  * Sie braucht die Sperre nicht: Sie reicht nichts ein und verwirft nichts.
  */
-import type { DriverStatus, Printer, PrintJob, PrintJobState, ServiceHealth, ServiceJob, ServiceNetworkRequest } from "@/contract/api.gen";
-import type { PiNetworkResult, PrinterContact, PrinterProbe, PrinterProblem, PrintFlushReport } from "@/contract/core";
+import type {
+  DirectPrinterConfig,
+  DriverStatus,
+  Printer,
+  PrintJob,
+  PrintJobState,
+  ServiceHealth,
+  ServiceJob,
+  ServiceNetwork,
+  ServiceNetworkRequest,
+  ServiceNetworkSetup,
+} from "@/contract/api.gen";
+import type { PiNetworkConflict, PiNetworkResult, PrinterContact, PrinterProbe, PrinterProblem, PrintFlushReport } from "@/contract/core";
 import { CoreError } from "@/contract/errors";
 import { printerTrouble, progressAfterOutcome } from "@/contract/labels";
+import { checkWlanSetup, isHttps } from "@/contract/wlan";
 
 import type { DeliveryEntry } from "../db";
 import { Signal } from "../live";
@@ -55,7 +67,7 @@ import type { PermissionReader } from "./address";
 import type { PrintServiceClient, ServiceReply } from "./client";
 import { connect, type Connection, type ConnectOptions, type ConnectResult } from "./connect";
 import { buildContent, byRequestOrder, householdPaper, printerFor, templateFor, templateNeeds } from "./content";
-import { NETWORK_TEXTS, outdatedText, PRINT_TEXTS, PROBLEM_TEXTS } from "./texts";
+import { NETWORK_SETUP_TEXTS, NETWORK_TEXTS, outdatedText, PRINT_TEXTS, PROBLEM_TEXTS } from "./texts";
 
 /** Name der Sperre, die Zustellversuche über Tabs hinweg hintereinander reiht. */
 export const PRINT_LOCK_NAME = "stowly-print";
@@ -268,6 +280,8 @@ export class DeliveryEngine {
   readonly seen = new Signal<ReadonlyMap<string, SeenContact>>(new Map());
   /** Bricht das Nachfragen des Versuchs ab, der in diesem Tab gerade nachfragt; sonst null. */
   private followingUp: AbortController | null = null;
+  /** Wann dieses Gerät zuletzt in ein anderes Netz gekommen sein kann (Geräteuhr); siehe `networkChanged`. */
+  private networkChangedAt = 0;
   private stopped = false;
 
   constructor(private readonly deps: DeliveryDeps) {}
@@ -464,7 +478,7 @@ export class DeliveryEngine {
   }
 
   /** Jeder Kontakt zu einem Druckdienst geht hier hindurch und steht danach in `contact`. */
-  private async connect(printerId: string, token: string, manual: boolean, quiet?: ConnectOptions["quiet"]): Promise<ConnectResult | null> {
+  private async connect(printerId: string, token: string, manual: boolean, { quiet, httpsOnly }: Pick<ConnectOptions, "quiet" | "httpsOnly"> = {}): Promise<ConnectResult | null> {
     const state = this.deps.store.snapshot;
     const printer = state.view.printers.get(printerId);
     if (!printer) {
@@ -485,8 +499,12 @@ export class DeliveryEngine {
       media: householdPaper(state.view),
       httpsPage: this.deps.isHttpsPage(),
       quiet,
+      httpsOnly,
     });
-    this.note(printerId, contactKey(state, printer), before, result);
+    // Antwortet nur über https niemand, ist der Pi über seine http-Adresse vielleicht trotzdem da.
+    if (result.ok || !httpsOnly || printer.direct?.urls.every(isHttps)) {
+      this.note(printerId, contactKey(state, printer), before, result);
+    }
     return result;
   }
 
@@ -870,6 +888,9 @@ export class DeliveryEngine {
    * 15 Minuten und ohne eigenen Abgleich (der nächste nimmt sie mit). Eine neue Meldung ersetzt eine ältere, die noch
    * ungesendet in der Outbox wartet (`Mutation.reportPrinter`): Im Keller ohne Server steht je Drucker höchstens eine
    * dort. Für Drucker am Server meldet kein Gerät; der Server schreibt selbst.
+   *
+   * Nie „beschäftigt“: Das gilt nur für den Augenblick. Gemeldet bliebe es bei allen Geräten stehen, bis wieder eines
+   * den Drucker sieht.
    */
   private async reportPrinter(connection: Connection, kind: ReportKind): Promise<void> {
     if (connection.endpoint.kind !== "direct") {
@@ -878,6 +899,9 @@ export class DeliveryEngine {
     const { store } = this.deps;
     const printerId = connection.printer.id;
     const status = connection.service?.status ?? null;
+    if (status !== null && printerTrouble(status) === "busy") {
+      return;
+    }
     const boot = connection.health.boot_id;
     const version = versionOf(connection.health);
     const known = store.snapshot.view.printer_status.get(printerId);
@@ -927,19 +951,19 @@ export class DeliveryEngine {
     const reachedAt = result.ok ? at : this.contact(printer).reached_at;
     this.seen.update((seen) => new Map(seen).set(printerId, { key, contact: { printer_id: printerId, ...this.verdict(result), checked_at: at, reached_at: reachedAt } }));
     if (result.ok) {
-      void store.markPrinterReached(printerId, result.connection.url).catch(() => undefined);
+      void store.markPrinterReached(printerId, result.connection.url, at).catch(() => undefined);
     }
   }
 
   /** Was eine Antwort oder ihr Ausbleiben über den Drucker sagt. */
-  private verdict(result: ConnectResult): Pick<PrinterContact, "state" | "problem" | "error"> {
+  private verdict(result: ConnectResult): Pick<PrinterContact, "state" | "problem" | "error" | "trouble"> {
     if (!result.ok) {
-      return { state: result.problem === "unavailable" ? "not_ready" : "unreachable", problem: result.problem, error: PROBLEM_TEXTS[result.problem] };
+      return { state: result.problem === "unavailable" ? "not_ready" : "unreachable", problem: result.problem, error: PROBLEM_TEXTS[result.problem], trouble: null };
     }
     const { problem, error } = this.serviceProblem(result.connection, result.problem);
     const status = result.connection.service?.status;
-    const trouble = status ? printerTrouble(status) : null;
-    return { state: problem === null && (trouble === null || trouble === "busy") ? "ready" : "not_ready", problem, error };
+    const trouble = problem === null && status ? printerTrouble(status) : null;
+    return { state: problem === null && (trouble === null || trouble === "busy") ? "ready" : "not_ready", problem, error, trouble };
   }
 
   /**
@@ -968,7 +992,7 @@ export class DeliveryEngine {
     const seen = this.seen.get().get(printer.id);
     const stored = state.printerReached[printer.id]?.at ?? null;
     if (seen?.key !== contactKey(state, printer)) {
-      return { printer_id: printer.id, state: null, problem: null, error: null, checked_at: null, reached_at: stored };
+      return { printer_id: printer.id, state: null, problem: null, error: null, trouble: null, checked_at: null, reached_at: stored };
     }
     // Gespeichert ist der letzte Erfolg auf eine Stunde genau, hier auf die Sekunde; jünger ist der gespeicherte,
     // wenn ihn ein anderer Tab erreicht hat.
@@ -996,10 +1020,19 @@ export class DeliveryEngine {
     return worthwhile.includes(true);
   }
 
+  /**
+   * Das Gerät ist womöglich in einem anderen Netz: Was ein Drucker vorher geantwortet hat, gilt nicht mehr als frisch,
+   * die nächste leise Nachfrage fragt ihn wieder.
+   */
+  networkChanged(): void {
+    this.networkChangedAt = this.deps.now().getTime();
+  }
+
   private isDue(printer: Printer, kind: LookKind): boolean {
     const { checked_at: checkedAt, reached_at: reachedAt } = this.contact(printer);
     // Hat er beim letzten Mal geantwortet, stehen beide Zeitpunkte gleich.
-    const answered = checkedAt === reachedAt && this.isWithin(checkedAt, FRESH_CONTACT_MS);
+    const answered =
+      checkedAt !== null && checkedAt === reachedAt && this.isWithin(checkedAt, FRESH_CONTACT_MS) && Date.parse(checkedAt) > this.networkChangedAt;
     if (answered || this.refused.get(printer.id) === accessOf(printer)) {
       return false;
     }
@@ -1013,7 +1046,7 @@ export class DeliveryEngine {
     const first = this.deps.store.snapshot.printerReached[printer.id]?.url ?? null;
     // Gibt der Browser über die Erlaubnis keine Auskunft, könnte die Anfrage seine Nachfrage auslösen: dann nur in der
     // installierten App oder bei einem Drucker, den dieses Gerät schon einmal erreicht hat.
-    const result = await this.connect(printer.id, token, false, { first, askUnknown: this.deps.isInstalled() || reachedAt !== null });
+    const result = await this.connect(printer.id, token, false, { quiet: { first, askUnknown: this.deps.isInstalled() || reachedAt !== null } });
     if (result?.ok) {
       await this.reportPrinter(result.connection, "look");
       return false;
@@ -1066,55 +1099,95 @@ export class DeliveryEngine {
     return { reachable: true, url: connection.url, health: connection.health, ...this.serviceProblem(connection, result.problem) };
   }
 
-  /**
-   * Seit 0.8.0: ein Auftrag für das WLAN des Pi (`printers.network`). Geht über die Adresse, die
-   * sich eben ausgewiesen hat; darf wie `probe` die Nachfrage des Browsers auslösen.
-   */
-  async network(printerId: string, request: ServiceNetworkRequest): Promise<PiNetworkResult> {
+  /** Nur ein direkter Drucker hat einen Pi, dem sich ein Auftrag für sein WLAN schicken lässt. @throws CoreError not_found */
+  private directConfig(printerId: string, onlyDirect: string): DirectPrinterConfig {
     const printer = this.deps.store.snapshot.view.printers.get(printerId);
     if (!printer || printer.deleted_at !== null) {
       throw new CoreError("not_found", "Den Drucker gibt es nicht.");
     }
     if (printer.connection !== "direct" || !printer.direct) {
-      throw new CoreError("not_found", NETWORK_TEXTS.only_direct);
+      throw new CoreError("not_found", onlyDirect);
     }
-    const mode = request.mode ?? null;
-    const power = request.power ?? null;
-    if (mode === null && power === null) {
-      throw new CoreError("invalid", NETWORK_TEXTS.nothing);
-    }
-    const result = await this.connect(printer.id, this.session()?.token ?? "", true);
+    return printer.direct;
+  }
+
+  /**
+   * Die Verbindung für einen solchen Auftrag, über die Adresse, die sich eben ausgewiesen hat; darf wie `probe` die
+   * Nachfrage des Browsers auslösen. @throws CoreError not_found | offline
+   */
+  private async reachPi(printerId: string, options: Pick<ConnectOptions, "httpsOnly"> = {}): Promise<Connection> {
+    const result = await this.connect(printerId, this.session()?.token ?? "", true, options);
     if (!result) {
       throw new CoreError("not_found", "Den Drucker gibt es nicht.");
     }
     if (!result.ok) {
       throw new CoreError("offline", PROBLEM_TEXTS[result.problem], { problem: result.problem });
     }
-    this.refused.delete(printer.id);
-    const connection = result.connection;
-    await this.reportPrinter(connection, "use");
-    const reply = await this.deps.client.network(connection.endpoint, { mode, power });
-    if (reply.ok) {
-      return { outcome: reply.status === 202 ? "accepted" : "unchanged", network: reply.value };
-    }
+    this.refused.delete(printerId);
+    await this.reportPrinter(result.connection, "use");
+    return result.connection;
+  }
+
+  /** Warum der Pi einen solchen Auftrag nicht angenommen hat; `texts`, wo er keinen Satz dazu schickt. */
+  private piError(reply: Exclude<ServiceReply<unknown>, { ok: true }>, texts: typeof NETWORK_TEXTS | typeof NETWORK_SETUP_TEXTS): CoreError {
     if (!reply.reached) {
       // Ob der Pi den Auftrag noch bekommen hat, ist offen: Ein Wechsel nähme ihn ohnehin aus diesem WLAN.
-      throw new CoreError("offline", NETWORK_TEXTS.lost, { problem: "unreachable", lost: true });
+      return new CoreError("offline", texts.lost, { problem: "unreachable", lost: true });
     }
     if (reply.status === 401 || reply.code === "unauthorized") {
-      throw new CoreError("offline", PROBLEM_TEXTS.not_verified, { problem: "not_verified" });
+      return new CoreError("offline", PROBLEM_TEXTS.not_verified, { problem: "not_verified" });
     }
     if (reply.status === 404) {
-      throw new CoreError("not_supported", NETWORK_TEXTS.not_supported);
+      return new CoreError("not_supported", texts.not_supported);
     }
     if (reply.status === 409 || reply.code === "network_conflict") {
       const reason = reply.details?.reason;
-      throw new CoreError("conflict", reply.message || NETWORK_TEXTS.conflict, { reason: typeof reason === "string" ? reason : "unavailable" });
+      return new CoreError("conflict", reply.message || texts.conflict, { reason: typeof reason === "string" ? reason : "unavailable" });
     }
     if (reply.status === 400) {
-      throw new CoreError("invalid", reply.message || NETWORK_TEXTS.invalid);
+      return new CoreError("invalid", reply.message || texts.invalid);
     }
-    throw new CoreError("internal", reply.message || NETWORK_TEXTS.failed);
+    return new CoreError("internal", reply.message || texts.failed);
+  }
+
+  /** Seit 0.8.0: das WLAN des Pi umschalten (`printers.network`). */
+  async network(printerId: string, request: ServiceNetworkRequest): Promise<PiNetworkResult> {
+    this.directConfig(printerId, NETWORK_TEXTS.only_direct);
+    const mode = request.mode ?? null;
+    const power = request.power ?? null;
+    if (mode === null && power === null) {
+      throw new CoreError("invalid", NETWORK_TEXTS.nothing);
+    }
+    const connection = await this.reachPi(printerId);
+    const reply = await this.deps.client.network(connection.endpoint, { mode, power });
+    if (!reply.ok) {
+      throw this.piError(reply, NETWORK_TEXTS);
+    }
+    return { outcome: reply.status === 202 ? "accepted" : "unchanged", network: reply.value };
+  }
+
+  /**
+   * Seit 0.9.0: das eigene WLAN des Pi einrichten, ändern oder entfernen (`printers.setUpNetwork`). Der Auftrag kann
+   * ein Passwort enthalten. Er geht deshalb nur über https, und hier bleibt nichts davon zurück.
+   */
+  async setUpNetwork(printerId: string, request: ServiceNetworkSetup): Promise<ServiceNetwork> {
+    const { urls } = this.directConfig(printerId, NETWORK_SETUP_TEXTS.only_direct);
+    // Was schon für sich falsch ist, braucht den Pi nicht. Ob Name und Passwort fehlen dürfen, sagt erst er.
+    const checked = checkWlanSetup(request, true);
+    if (!urls.some(isHttps)) {
+      const reason: PiNetworkConflict = "https_required";
+      throw new CoreError("conflict", NETWORK_SETUP_TEXTS.https_required, { reason });
+    }
+    const connection = await this.reachPi(printerId, { httpsOnly: true });
+    // Nennt er kein WLAN, kann er auch keines einrichten; das sagt er auf den Auftrag selbst (404).
+    const order = checkWlanSetup(checked, connection.health.network?.own_ssid !== null);
+    const reply = await this.deps.client.setUpNetwork(connection.endpoint, order);
+    if (reply.ok) {
+      return reply.value;
+    }
+    // Der Pi nennt in seinen Sätzen keine Angabe. Täte er es doch, stünde das Passwort in einem Fehler.
+    const quoted = reply.reached && typeof order.password === "string" && reply.message.includes(order.password);
+    throw this.piError(quoted ? { ...reply, message: "" } : reply, NETWORK_SETUP_TEXTS);
   }
 
   /**

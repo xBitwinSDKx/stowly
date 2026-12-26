@@ -3,9 +3,9 @@
  */
 import { describe, expect, it } from "vitest";
 
-import type { DriverStatus, LabelPaper, Printer, PrinterProbe, ServiceHealth, ServicePrinter } from "@/contract";
+import type { DriverStatus, LabelPaper, Printer, PrinterContact, PrinterProbe, ServiceHealth, ServicePrinter } from "@/contract";
 
-import { adviceFor, lastKnownOutdatedText, outdatedService, paperName, printerLink, PRINTER_ERROR_ADVICE, probeVerdict, rendersSchema, seenAdvice, serviceOf, switchesNetwork } from "./verdict";
+import { adviceFor, isOvertaken, lastKnownOutdatedText, outdatedService, paperName, printerLink, PRINTER_ERROR_ADVICE, probeVerdict, rendersSchema, seenAdvice, serviceOf, switchesNetwork } from "./verdict";
 
 const READY: DriverStatus = { reachable: true, ready: true, media_detected: true, errors: [] };
 const OFF: DriverStatus = { reachable: false, ready: null, media_detected: null, errors: ["offline"] };
@@ -113,6 +113,59 @@ describe("Urteil nach „Verbindung prüfen“", () => {
     expect(serviceOf(probe(list), { ...pi, direct: { urls: [], token: "x", printer: "ql800" } })?.name).toBe("ql800");
     expect(serviceOf(probe(list), usb)?.name).toBe(usb.id);
     expect(serviceOf({ health: null }, usb)).toBeNull();
+  });
+});
+
+describe("Wann ein Ergebnis von „Verbindung prüfen“ überholt ist", () => {
+  const contact = (state: PrinterContact["state"], changes: Partial<PrinterContact> = {}): PrinterContact => ({
+    printer_id: pi.id,
+    state,
+    problem: null,
+    error: null,
+    trouble: null,
+    checked_at: null,
+    reached_at: null,
+    ...changes,
+  });
+  const ready = contact("ready");
+  const busy = contact("ready", { trouble: "busy" });
+  const empty = contact("not_ready", { trouble: "no_media" });
+  const open = contact("not_ready", { trouble: "cover_open" });
+  const outdated = contact("not_ready", { problem: "outdated" });
+  const unknown = contact("not_ready", { problem: "unknown_printer" });
+  const gone = contact("unreachable", { problem: "unreachable" });
+  const untrusted = contact("unreachable", { problem: "certificate" });
+
+  it.each<[string, PrinterContact, PrinterContact]>([
+    ["nicht erreichbar, danach bereit", gone, ready],
+    ["nicht erreichbar, danach ohne Rolle", gone, empty],
+    ["nicht erreichbar, danach zu alt", gone, outdated],
+    ["zu alt, danach bereit", outdated, ready],
+    ["zu alt, danach kennt der Dienst den Drucker nicht", outdated, unknown],
+    ["bereit, danach ohne Rolle", ready, empty],
+    ["bereit, danach kennt der Dienst den Drucker nicht", ready, unknown],
+    ["ohne Rolle, danach bereit", empty, ready],
+    ["ohne Rolle, danach Klappe offen", empty, open],
+    ["ohne Rolle, danach druckt er", empty, busy],
+    ["beschäftigt, danach bereit", busy, ready],
+    ["beschäftigt, danach ohne Rolle", busy, empty],
+  ])("ist es, sobald etwas anderes gilt: %s", (_, met, now) => {
+    expect(isOvertaken(met, now)).toBe(true);
+  });
+
+  it("ist es nicht, solange dasselbe gilt: Das Ergebnis des Prüfens ist genauer", () => {
+    for (const same of [ready, busy, empty, outdated, unknown, gone]) {
+      expect(isOvertaken(same, { ...same }), JSON.stringify(same)).toBe(false);
+    }
+  });
+
+  it("ist es nicht, wenn der Drucker nach „bereit“ druckt, der Dienst nicht mehr antwortet oder niemand mehr gefragt hat", () => {
+    expect(isOvertaken(ready, busy)).toBe(false);
+    expect(isOvertaken(ready, gone)).toBe(false);
+    expect(isOvertaken(empty, untrusted)).toBe(false);
+    expect(isOvertaken(ready, contact(null))).toBe(false);
+    expect(isOvertaken(undefined, ready)).toBe(false);
+    expect(isOvertaken(ready, undefined)).toBe(false);
   });
 });
 

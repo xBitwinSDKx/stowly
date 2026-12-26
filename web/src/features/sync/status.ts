@@ -51,11 +51,12 @@ export function syncErrorText(error: { code: CoreErrorCode; message: string }): 
 
 /**
  * Die neuere Version des Servers, auf die der Rahmen der App hinweist (seit 0.9.0), sonst null. Ohne Server
- * gibt es nichts zu installieren; und gleich nach dem Update nennt `update_version` noch die Version, die der
- * Server inzwischen hat.
+ * gibt es nichts zu installieren. Bis zur Antwort des Abgleichs ist `update_version` die gemerkte, und der Server
+ * kann sie inzwischen haben oder schon hinter sich.
  */
 export function availableUpdate(status: SyncStatus | undefined): string | null {
-  return status?.online === true && status.update_version !== status.server_version ? status.update_version : null;
+  const version = status?.online === true ? status.update_version : null;
+  return version !== null && version.localeCompare(status?.server_version ?? "", "en", { numeric: true }) > 0 ? version : null;
 }
 
 export function summarizeSync(status: SyncStatus | undefined): SyncSummary {

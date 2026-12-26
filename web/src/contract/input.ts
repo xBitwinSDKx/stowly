@@ -13,7 +13,7 @@ import { LIMITS, type DirectPrinterConfig, type ReadTokenCreate, type ServerPrin
 import { isValidBarcode } from "./barcode";
 import { MAX_STORE_COUNT } from "./core";
 import { CoreError } from "./errors";
-import { isUuid } from "./ids";
+import { isPackageId, isUuid } from "./ids";
 import { isDate, isTimeOfDay } from "./time";
 
 export function invalidInput(message: string): CoreError {
@@ -182,6 +182,21 @@ export function checkShoppingQuantity(value: unknown): void {
   if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > LIMITS.shopping_quantity) {
     throw invalidInput(`Die Menge muss zwischen 1 und ${LIMITS.shopping_quantity} liegen.`);
   }
+}
+
+/**
+ * „Nicht betroffen“ (`recall.dismiss`, seit 0.9.0): der Schlüssel einer Meldung (`RecallHit.key`) und mindestens
+ * eine Packung. Liefert die Kennungen, jede einmal.
+ */
+export function checkRecallDismiss(key: unknown, packageIds: unknown): string[] {
+  if (typeof key !== "string" || !/^[0-9a-f]{16}$/.test(key)) {
+    throw invalidInput("Kein gültiger Schlüssel einer Meldung.");
+  }
+  const ids: unknown[] = Array.isArray(packageIds) ? [...new Set<unknown>(packageIds)] : [];
+  if (ids.length === 0 || ids.length > LIMITS.recall_packages || !ids.every((id) => typeof id === "string" && isPackageId(id))) {
+    throw invalidInput(`Erwartet sind 1 bis ${LIMITS.recall_packages} gültige Packungs-IDs.`);
+  }
+  return ids as string[];
 }
 
 /** Aufbewahrungsdauer der Lösch-Historie in Tagen. */

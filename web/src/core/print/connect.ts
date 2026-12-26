@@ -43,6 +43,7 @@
  */
 import type { Printer, ServiceHealth, ServicePrinter } from "@/contract/api.gen";
 import type { PrinterProblem } from "@/contract/core";
+import { isHttps } from "@/contract/wlan";
 
 import { addressSpaceOf, baseOf, newNonce, proofOf, sameProof, type AddressSpace, type PermissionReader, type PermissionReading } from "./address";
 import { HEALTH_TIMEOUT_MS, type PrintServiceClient, type ServiceEndpoint } from "./client";
@@ -149,6 +150,8 @@ export interface ConnectOptions {
     /** Auch fragen, wenn der Browser über die Erlaubnis keine Auskunft gibt? Die Anfrage könnte seine Nachfrage auslösen. */
     askUnknown: boolean;
   };
+  /** Seit 0.9.0: nur die https-Adressen eines direkten Druckers, für einen Auftrag mit einem Passwort darin. */
+  httpsOnly?: boolean;
 }
 
 /**
@@ -234,7 +237,7 @@ async function connectDirect(printer: Printer, options: ConnectOptions): Promise
   const inferable = !deviceOffline();
   const startedAt = Date.now();
   const { quiet } = options;
-  const bases = direct.urls.map(baseOf);
+  const bases = direct.urls.map(baseOf).filter((base) => !options.httpsOnly || isHttps(base));
   if (quiet) {
     // Zuerst die Adresse des letzten Erfolgs, dann die übrigen in ihrer Reihenfolge.
     bases.sort((a, b) => Number(b === quiet.first) - Number(a === quiet.first));

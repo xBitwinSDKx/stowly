@@ -1154,6 +1154,11 @@ export interface PrinterContact {
   problem: PrinterProblem | null;
   /** `problem` als Satz, als Rückfall für die Anzeige; sonst null. */
   error: string | null;
+  /**
+   * Was dem Drucker selbst fehlt, als Code (`printerTrouble`), etwa "no_media"; "busy" auch bei `state` "ready".
+   * null, wenn nichts bekannt ist oder schon der Druckdienst nicht benutzbar ist (`problem`).
+   */
+  trouble: string | null;
   /** Wann `state` festgestellt wurde (Geräteuhr); null, solange `state` null ist. */
   checked_at: string | null;
   /**

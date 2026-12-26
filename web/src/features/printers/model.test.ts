@@ -180,7 +180,7 @@ describe("Zustand eines Druckers", () => {
 describe("Verbindung dieses Geräts zu einem Drucker", () => {
   const ago = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
   function text(changes: Partial<PrinterContact>, connection: "direct" | "server" = "direct", schema?: number): string | null {
-    const contact: PrinterContact = { printer_id: "x", state: null, problem: null, error: null, checked_at: null, reached_at: null, ...changes };
+    const contact: PrinterContact = { printer_id: "x", state: null, problem: null, error: null, trouble: null, checked_at: null, reached_at: null, ...changes };
     return contactText(contact, { connection }, schema, NOW.getTime());
   }
 
@@ -355,6 +355,17 @@ describe("Sätze", () => {
     expect(networkConflictText("switching", "x")).toBe("Der Pi wechselt gerade schon das WLAN. Kurz warten, dann „Verbindung prüfen“.");
     expect(networkConflictText("unavailable", "NetworkManager antwortet nicht.")).toBe("Der Pi kann gerade nicht umschalten: NetworkManager antwortet nicht.");
     expect(networkConflictText("unavailable", "")).toBe("Der Pi kann gerade nicht umschalten.");
+  });
+
+  it("nennt beim WLAN des Pi zuerst den Weg in der App, wenn der Druckdienst es einrichten kann (seit 0.9.0)", () => {
+    expect(networkAfterText("own", "Stowly-Keller", true)).toBe(
+      "Danach erreichst du den Pi nur im WLAN „Stowly-Keller“, und jedes Handy braucht dafür dessen Passwort. Ist es nicht mehr zur Hand, vorher unten ein neues festlegen. Läuft das eigene WLAN nach einer Minute nicht, kehrt der Pi ins Heim-WLAN zurück.",
+    );
+    expect(networkAfterText("home", "Stowly-Keller", true)).toBe(networkAfterText("home", "Stowly-Keller"));
+    expect(networkConflictText("not_set_up", "x", true)).toBe("Auf dem Pi ist kein eigenes WLAN mehr eingerichtet. „Verbindung prüfen“, dann unter „WLAN des Pi …“ einrichten.");
+    // Der ältere kann es nicht: Dort bleibt nur das Skript.
+    expect(networkConflictText("not_set_up", "x")).toBe("Das eigene WLAN ist auf dem Pi nicht eingerichtet. Eingerichtet wird es einmal mit access-point.sh; wie, steht in pi/README.md.");
+    expect(networkConflictText("switching", "x", true)).toBe(networkConflictText("switching", "x"));
   });
 
   it("fasst einen Zustellversuch zusammen", () => {

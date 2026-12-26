@@ -4,7 +4,8 @@
  * Gemeinsam für „Löschen“ an der Produktzeile, „Entnehmen“ unter „Details“ und „Entnehmen“ bei den
  * Warnungen, ob nach einem Tipp oder nach dem Blatt „Welche?“ (`RemoveDialog`). Den Grund setzt die
  * App je Packung selbst (`removalReason`); wer es genau will, ändert ihn in der Lösch-Historie, auch
- * auf „falsch erfasst“. Der Server bekommt weiter einen der drei Gründe.
+ * auf „falsch erfasst“. Der Server bekommt weiter einen der drei Gründe. Seit 0.9.0 kann die Ansicht
+ * den Grund vorgeben: Was wegen eines Rückrufs geht, ist entsorgt, auch wenn das MHD noch gut ist.
  *
  * Danach bietet eine Meldung 8 Sekunden lang „Rückgängig“ an. Entnahmen kurz hintereinander sammelt
  * sie, solange sie offen ist (`RemovalRun`): Sie zählt mit, bleibt ab der letzten Entnahme wieder
@@ -69,21 +70,17 @@ export interface RemovalStep {
 /**
  * Die Packungen je Grund, verbraucht vor entsorgt. Was nicht mehr im Bestand ist, fehlt: Für eine
  * schon entnommene Packung änderte `stock.remove` nur den Grund.
+ * @param reason gilt für alle; ohne Angabe entscheidet je Packung `removalReason`
  */
-export function removalPlan(entries: readonly StockEntry[], ids: readonly string[]): RemovalStep[] {
+export function removalPlan(entries: readonly StockEntry[], ids: readonly string[], reason?: RemovalReason): RemovalStep[] {
   const wanted = new Set(ids);
-  const consumed: string[] = [];
-  const discarded: string[] = [];
+  const byReason: Record<RemovalReason, string[]> = { consumed: [], discarded: [], mistake: [] };
   for (const entry of entries) {
     if (wanted.has(entry.pkg.id)) {
-      (removalReason(entry.state) === "discarded" ? discarded : consumed).push(entry.pkg.id);
+      byReason[reason ?? removalReason(entry.state)].push(entry.pkg.id);
     }
   }
-  const steps: RemovalStep[] = [
-    { reason: "consumed", ids: consumed },
-    { reason: "discarded", ids: discarded },
-  ];
-  return steps.filter((step) => step.ids.length > 0);
+  return (["consumed", "discarded", "mistake"] as const).map((each) => ({ reason: each, ids: byReason[each] })).filter((step) => step.ids.length > 0);
 }
 
 /** Die Titel der Produkte dieser Packungen, je Produkt einer. */
@@ -398,13 +395,19 @@ async function addAllToShopping(core: Core, toast: ToastApi, products: readonly 
  * Auch „entsorgt“ bekommt es, denn das Produkt fehlt danach genauso. Ist die Meldung einer früheren
  * Entnahme noch offen, nimmt sie diese mit auf (`RemovalRun`); ein offenes Angebot nimmt die geleerten
  * Produkte ebenso auf (`ShoppingOffer`).
+ * @param reason wie bei `removalPlan`
  * @returns die entnommenen Packungen; leer, wenn keine davon mehr im Bestand war
  * @throws wenn ein Aufruf scheitert. Was bis dahin entnommen ist, meldet die Meldung trotzdem, samt „Rückgängig“.
  */
-export async function removePackages({ core, toast, entries, shopping }: RemovalContext, ids: readonly string[], verb: RemovalVerb): Promise<string[]> {
+export async function removePackages(
+  { core, toast, entries, shopping }: RemovalContext,
+  ids: readonly string[],
+  verb: RemovalVerb,
+  reason?: RemovalReason,
+): Promise<string[]> {
   const removed: string[] = [];
   let failure: { error: unknown } | null = null;
-  for (const step of removalPlan(entries, ids)) {
+  for (const step of removalPlan(entries, ids, reason)) {
     try {
       await core.stock.remove(step.ids, step.reason);
     } catch (error) {

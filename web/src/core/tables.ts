@@ -11,7 +11,7 @@
  *
  * Ohne DOM: Diese Datei läuft auch im Service Worker und in der nachgebauten Schnittstelle.
  */
-import type { HouseholdSettings, LabelTemplate, Package, Printer, PrinterStatus, PrintJob, Product, ShoppingItem, Zone } from "@/contract/api.gen";
+import type { HouseholdSettings, LabelTemplate, Package, Printer, PrinterStatus, PrintJob, Product, RecallState, ShoppingItem, Zone } from "@/contract/api.gen";
 
 export interface TableRows {
   products: Product;
@@ -40,6 +40,11 @@ export const TABLE_NAMES: readonly TableName[] = [
 
 export type Tables = { readonly [T in TableName]: ReadonlyMap<string, TableRows[T]> } & {
   readonly settings: HouseholdSettings | null;
+  /**
+   * Seit 0.9.0: die Hinweise auf Rückrufe aus der letzten Antwort. Kein Datensatz des Abgleichs (der Server nennt jedes
+   * Mal alle, gespeichert sind sie in `SyncMeta.recalls`), aber wie einer gilt ein wartendes `recall.dismiss` sofort.
+   */
+  readonly recalls: RecallState | null;
 };
 
 /** Derselbe Aufbau zum Zusammensetzen eines neuen Stands. */
@@ -55,6 +60,7 @@ export const EMPTY_TABLES: Tables = {
   label_templates: new Map(),
   shopping_items: new Map(),
   settings: null,
+  recalls: null,
 };
 
 /** Der Schlüssel eines Datensatzes in seiner Tabelle. */
@@ -83,9 +89,12 @@ export class Draft {
   private readonly changed: ChangedMaps = {};
   private settingsValue: HouseholdSettings | null;
   private settingsTouched = false;
+  /** Die Hinweise auf Rückrufe (`Tables.recalls`). */
+  recalls: RecallState | null;
 
   constructor(private readonly base: Tables) {
     this.settingsValue = base.settings;
+    this.recalls = base.recalls;
   }
 
   get<T extends TableName>(table: T, id: string): TableRows[T] | undefined {
@@ -149,7 +158,7 @@ export class Draft {
 
   /** Der neue Stand. Nur geänderte Tabellen bekommen eine neue Map. */
   commit(): Tables {
-    const next: Record<string, unknown> = { ...this.base };
+    const next: Record<string, unknown> = { ...this.base, recalls: this.recalls };
     for (const table of TABLE_NAMES) {
       const own = this.changed[table];
       if (own && own.size > 0) {
@@ -224,8 +233,9 @@ export function reconcile(previous: Tables, next: Tables): Tables {
     result[table] = map;
     identical &&= map === previous[table];
   }
-  const settings = deepEqual(previous.settings, next.settings) ? previous.settings : next.settings;
-  result.settings = settings;
-  identical &&= settings === previous.settings;
+  for (const key of ["settings", "recalls"] as const) {
+    result[key] = deepEqual(previous[key], next[key]) ? previous[key] : next[key];
+    identical &&= result[key] === previous[key];
+  }
   return identical ? previous : (result as unknown as Tables);
 }

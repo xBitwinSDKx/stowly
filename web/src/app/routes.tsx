@@ -4,6 +4,7 @@ import { createBrowserRouter, type RouteObject } from "react-router";
 import { ROUTES } from "@/contract";
 
 import { NotFoundPage } from "./NotFoundPage";
+import { useNotificationNavigation } from "./notificationNavigation";
 import { usePageTitle } from "./Page";
 import { CookPage, HistoryPage, LabelsPage, PrintersPage, SettingsPage, SetupPage, ShoppingPage, StatsPage, StockPage, SyncPage, WarningsPage, ZonesPage } from "./pages";
 import { RouteError } from "./RouteError";
@@ -16,6 +17,8 @@ import { Shell } from "./Shell";
  */
 function ScanRoute({ page: ScanPage }: { page: ComponentType }) {
   usePageTitle("Scannen");
+  // Außerhalb des Rahmens: Auch hier führt der Tipp auf eine Mitteilung zu ihrem Ziel.
+  useNotificationNavigation();
   return <ScanPage />;
 }
 

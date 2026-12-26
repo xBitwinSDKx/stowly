@@ -18,7 +18,7 @@
  *   sync/              Abgleich (engine), Anlässe, Wartezeiten und die Prüfung nebenbei
  *                      (scheduler), Kontakt zum Server über Tabs hinweg (contact), Sperre,
  *                      Aufbewahrung
- *   api/               die Teile der Schnittstelle `Core` (auch die Einkaufsliste, shopping.ts)
+ *   api/               die Teile der Schnittstelle `Core` (auch die Einkaufsliste, shopping.ts, und Rückrufe, recalls.ts)
  *   admin.ts           Sicherung jetzt, Dateien und Home Assistant (nachgeladen, Stufe B)
  *   restore.ts         eine Sicherung zurückspielen (nachgeladen, Stufe B)
  *   labels.ts          Etiketten gestalten, Produktdaten neu abfragen, Produktbild (nachgeladen, 0.5.0)
@@ -55,6 +55,7 @@ import {
 import { createProductsApi, createPrefsUpdate, createSettingsApi, createZonesApi } from "./api/catalog";
 import { createDataApi } from "./api/data";
 import { createPrintApi, createPrintersApi } from "./api/printing";
+import { createRecallsApi } from "./api/recalls";
 import { SYNC_FIRST_MAX_WAIT_MS, toCoreError, type CoreRuntime, type PrintRuntime } from "./api/runtime";
 import { createShoppingApi } from "./api/shopping";
 import { createStockApi } from "./api/stock";
@@ -309,8 +310,9 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       // Auch abgemeldet: Ohne Passwort beim Server zeigt die Anmeldeschranke die Einrichtung.
       patchStatus(health ? { online: true, server_version: health.version, server_configured: health.configured !== false } : { online: false });
       if (health) {
-        if (previous !== null && previous !== health.version) {
-          // Der Server ist aktualisiert, und er bringt die App mit: nicht bis zur nächsten Suche warten.
+        if ((previous ?? APP_VERSION) !== health.version) {
+          // Der Server ist aktualisiert, und er bringt die App mit: nicht bis zur nächsten Suche warten. Beim ersten
+          // Kontakt zählt die eigene Version: Die Suche beim Start scheitert, wenn der Server da gerade neu startet.
           checkForApp();
         }
         void flushRevocations();
@@ -527,6 +529,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       const before = known;
       known = status.get().online;
       if (before !== null && known !== before) {
+        delivery.networkChanged();
         printerWatch.kick();
       }
     });
@@ -688,6 +691,10 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       const visible = document.visibilityState !== "hidden";
       scheduler.notifyVisibility(visible);
       deliveries.notifyVisibility(visible);
+      if (visible) {
+        // Vom WLAN des Pi ins Mobilfunknetz bleibt der Server unerreichbar: Den Wechsel verriete sonst nichts.
+        delivery.networkChanged();
+      }
       printerWatch.notifyVisibility(visible);
       if (!visible && store.snapshot.outbox.length > 0) {
         registerBackgroundSync();
@@ -1127,6 +1134,15 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
           throw toCoreError(error);
         }
       },
+      // Seit 0.9.0, auf demselben Weg.
+      async setUpNetwork(id, request) {
+        await ready;
+        try {
+          return await delivery.setUpNetwork(id, request);
+        } catch (error) {
+          throw toCoreError(error);
+        }
+      },
     },
     print: createPrintApi(runtime, printRuntime),
 
@@ -1208,6 +1224,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
     },
 
     shopping: createShoppingApi(runtime),
+    recalls: createRecallsApi(runtime),
 
     push: {
       state: push.state,
@@ -1232,12 +1249,17 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
 
     // Updates über GitHub (Protokoll 11.5): Beide Aufrufe brauchen den Server und liefern den
     // Zustand danach. Gespeichert wird davon nichts; den Zustand lädt `integrations.load` neu.
+    // Den Hinweis auf jeder Seite (`update_version`) bringt der Abgleich: nicht bis zu einer Minute darauf warten.
     update: {
-      check() {
-        return runtime.server((token) => api.checkUpdate(token));
+      async check() {
+        const state = await runtime.server((token) => api.checkUpdate(token));
+        void scheduler.request(true);
+        return state;
       },
-      install(version) {
-        return runtime.server((token) => api.installUpdate(token, version));
+      async install(version) {
+        const state = await runtime.server((token) => api.installUpdate(token, version));
+        void scheduler.request(true);
+        return state;
       },
     },
 
@@ -1264,6 +1286,9 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
         if (changes.push_contact !== undefined) {
           // Ein neuer Kontakt (oder keiner mehr): Was der Server zuletzt über Push sagte, gilt nicht mehr.
           push.serverChanged();
+        }
+        if (changes.update_enabled !== undefined) {
+          void scheduler.request(true); // wie bei `update.check`
         }
         return config;
       },

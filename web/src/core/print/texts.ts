@@ -58,3 +58,14 @@ export const NETWORK_TEXTS = {
   invalid: "Der Pi hat den Auftrag nicht verstanden.",
   failed: "Der Pi konnte den Auftrag nicht annehmen.",
 } as const;
+
+/** Seit 0.9.0: dasselbe für das Einrichten des eigenen WLANs (`printers.setUpNetwork`). */
+export const NETWORK_SETUP_TEXTS = {
+  only_direct: "Ein eigenes WLAN gibt es nur bei einem Pi, der direkt druckt.",
+  https_required: "Einrichten und ändern geht nur über eine sichere Verbindung (https) zum Pi.",
+  lost: "Die Antwort des Pi kam nicht an. Ob er die Angaben übernommen hat, ist offen.",
+  not_supported: "Der Druckdienst auf dem Pi kann das eigene WLAN nicht einrichten. Neu koppeln aktualisiert ihn.",
+  conflict: "Der Pi nimmt die Angaben zum eigenen WLAN gerade nicht an.",
+  invalid: "Der Pi hat die Angaben abgelehnt.",
+  failed: "Der Pi konnte die Angaben nicht annehmen.",
+} as const;

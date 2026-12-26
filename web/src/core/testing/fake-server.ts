@@ -114,15 +114,19 @@
  *   (die Bremse vor dem fehlenden Schlüssel). Eine ruhende Einkaufsliste (Bring!, Sensor) gibt es nicht.
  * - `before080` spielt einen Server vor 0.8.0 (etwa nach dem Zurückgehen auf 0.7.x): `settings.update`
  *   mit einem Schalter lehnt er mit dem Satz von 0.7.1 ab, die Einstellungen gehen ohne die Schalter
- *   hinaus, und `/api/read-tokens` antwortet 404 wie jeder unbekannte Aufruf dort. Die Etiketten stellt
- *   `fakeLabelsBefore080` (fake-labels.ts) eigens um.
+ *   hinaus, Rückrufe kennt er nicht, und `/api/read-tokens` antwortet 404 wie jeder unbekannte Aufruf dort.
+ *   Die Etiketten stellt `fakeLabelsBefore080` (fake-labels.ts) eigens um.
  * - Zugänge für andere Programme (seit 0.8.0, `/api/read-tokens`): Liste, Anlegen und Löschen wie beim
  *   Server, mit Höchstzahl (409) und 404. Die Lese-Schnittstelle selbst (`/api/read/v1/…`) gibt es
  *   nicht: `useReadToken` spielt einen Abruf nach und schreibt `last_used_at` (ohne die Minute Abstand).
  *   Ereignisse gibt es ohnehin keine.
- * - `serverVersion` vor 0.9.0 spielt einen älteren Server: `printer.report` mit der Version des Druckdienstes
- *   lehnt er ab, zum Zustand eines Druckers nennt er weder Gerät noch Version, und `update_version` fehlt in
- *   seinen Antworten. Sonst steht dort `updateVersion`, wie der Test sie vorgibt, ohne Bezug zu `githubRelease`.
+ * - Rückrufe (seit 0.9.0): Es gibt weder lebensmittelwarnung.de noch einen Vergleich mit dem Bestand. Die Hinweise
+ *   gibt der Test vor (`recalls`, Vorgabe: geprüft, keiner passt); Entnommenes nimmt die Nachbildung nicht heraus.
+ *   `recall.dismiss` wirkt nur auf diese Hinweise und hält nichts für spätere fest.
+ * - `serverVersion` vor 0.9.0 spielt einen älteren Server: `printer.report` mit der Version des Druckdienstes,
+ *   `recall.dismiss` und den Schalter `recalls_enabled` lehnt er ab, zum Zustand eines Druckers nennt er weder
+ *   Gerät noch Version, und `update_version` und `recalls` fehlen in seinen Antworten. Sonst steht dort
+ *   `updateVersion`, wie der Test sie vorgibt, ohne Bezug zu `githubRelease`.
  *
  * Ohne DOM und ohne Node: Die Datei läuft in den Tests (jsdom) und im Entwicklungsserver.
  */
@@ -185,6 +189,7 @@ import {
   type PushTestStatus,
   type ReadToken,
   type ReadTokenKind,
+  type RecallState,
   type RejectCode,
   type RestorePreview,
   type RestoreState,
@@ -204,7 +209,9 @@ import {
 } from "@/contract/api.gen";
 import { gtinCheckDigit, isStoreInternalBarcode, isValidBarcode } from "@/contract/barcode";
 import { isPackageId, isUuid, newUuid, randomPackageId } from "@/contract/ids";
+import { FEATURE_SWITCHES } from "@/contract/input";
 import { progressAfterOutcome } from "@/contract/labels";
+import { shownRecalls } from "@/contract/recalls";
 import { isDate, isTimeOfDay, isTimestamp } from "@/contract/time";
 
 import { applyCommand } from "../commands/apply";
@@ -232,6 +239,8 @@ import { Draft, EMPTY_TABLES, keyOf, TABLE_NAMES, type MutableTables, type Table
 export const FAKE_PASSWORD = "stowly";
 /** Neuabruf bei Open Food Facts: je Barcode höchstens einmal in dieser Zeit (`LOOKUP_REFRESH_GAP_S`). */
 export const FAKE_REFRESH_GAP_MS = 60_000;
+/** Vorgabe von `FakeServer.recalls`: Der Server hat geprüft, und keine Meldung passt zum Bestand. */
+export const FAKE_RECALLS: RecallState = { checked_at: "2026-11-13T16:42:08.120Z", problem: null, reports: 233, compared: 210, hits: [], more: 0 };
 
 export interface FakeRequestData {
   method: string;
@@ -245,6 +254,8 @@ export interface FakeRequestData {
   body: string;
   /** Der Rumpf als Rohdaten, wenn er kein Text ist (das Hochladen einer Sicherung). */
   bytes?: Uint8Array;
+  /** Seit 0.9.0, nur an einen Druckdienst unter eigener Adresse: Kam die Anfrage über https? */
+  https?: boolean;
 }
 
 export interface FakeResponseData {
@@ -334,6 +345,7 @@ const integer =
     typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 const uuid: Check = (value) => typeof value === "string" && isUuid(value);
 const packageId: Check = (value) => typeof value === "string" && isPackageId(value);
+const recallKey: Check = (value) => typeof value === "string" && /^[0-9a-f]{16}$/.test(value);
 // Wie der Server: Form und Prüfziffer (server/stowly/sync/handlers.py, check_semantics).
 const barcode: Check = (value) => typeof value === "string" && isValidBarcode(value);
 const date: Check = (value) => typeof value === "string" && isDate(value);
@@ -452,6 +464,7 @@ const COMMAND_FIELDS: Record<(typeof COMMAND_TYPES)[number], Record<string, Fiel
         ai_enabled: opt(bool),
         shopping_enabled: opt(bool),
         stats_enabled: opt(bool),
+        recalls_enabled: opt(bool),
       }),
     ),
   },
@@ -490,6 +503,7 @@ const COMMAND_FIELDS: Record<(typeof COMMAND_TYPES)[number], Record<string, Fiel
     changes: req(object({ text: opt(text(1, LIMITS.shopping_text)), quantity: opt(nullable(shoppingQuantity)), done: opt(bool) })),
   },
   "shopping_item.delete": { item_id: req(uuid) },
+  "recall.dismiss": { key: req(recallKey), package_ids: req(listOf(packageId, 1, LIMITS.recall_packages)), dismissed: opt(bool) },
 };
 
 /** null, wenn der Befehl dem Katalog entspricht; sonst der Grund. */
@@ -545,23 +559,27 @@ export function validateCommand(command: unknown): string | null {
   return null;
 }
 
-/** Die Schalter der Funktionen (seit 0.8.0); ein Server vor 0.8.0 kennt sie nicht. */
-const SWITCHES = ["cook_enabled", "ai_enabled", "shopping_enabled", "stats_enabled"] as const satisfies readonly (keyof HouseholdSettings)[];
+type FeatureSwitch = (typeof FEATURE_SWITCHES)[number];
 
 /**
- * Wie ein Server vor 0.8.0 einen `settings.update` mit Schalter ablehnt (pydantic `extra_forbidden`), im
- * Satz von 0.7.1 (`sync/service.py`, `_invalid_message`); null für alles andere.
+ * Wie ein älterer Server einen `settings.update` mit Schaltern ablehnt, die er nicht kennt (pydantic
+ * `extra_forbidden`), im Satz von 0.7.1 (`sync/service.py`, `_invalid_message`); null für alles andere.
  */
-function refusedBefore080(command: unknown): string | null {
+function refusedSwitches(command: unknown, unknown: readonly FeatureSwitch[]): string | null {
   if (!isRecord(command) || command.type !== "settings.update" || !isRecord(command.changes)) {
     return null;
   }
-  const unknown = Object.keys(command.changes).filter((key) => (SWITCHES as readonly string[]).includes(key));
-  if (unknown.length === 0) {
+  const refused = Object.keys(command.changes).filter((key) => (unknown as readonly string[]).includes(key));
+  if (refused.length === 0) {
     return null;
   }
-  const more = unknown.length > 1 ? ` und ${String(unknown.length - 1)} weitere` : "";
-  return `Der Befehl entspricht nicht dem Vertrag: settings.update.changes.${unknown[0] ?? ""} (extra_forbidden)${more}.`;
+  const more = refused.length > 1 ? ` und ${String(refused.length - 1)} weitere` : "";
+  return `Der Befehl entspricht nicht dem Vertrag: settings.update.changes.${refused[0] ?? ""} (extra_forbidden)${more}.`;
+}
+
+/** Wie ein Server ohne Rückrufe `recall.dismiss` ablehnt: eine Art, die er nicht kennt. */
+function refusedRecall(command: unknown): string | null {
+  return isRecord(command) && command.type === "recall.dismiss" ? "Der Befehl entspricht nicht dem Vertrag: unbekannte oder fehlende Art ('type')." : null;
 }
 
 /** Wie ein Server vor 0.9.0 einen `printer.report` mit der Version des Druckdienstes ablehnt. */
@@ -569,10 +587,10 @@ function refusedVersion(command: unknown): string | null {
   return isRecord(command) && command.type === "printer.report" && "version" in command ? "Der Befehl entspricht nicht dem Vertrag: printer.report.version (extra_forbidden)." : null;
 }
 
-/** Die Einstellungen, wie ein Server vor 0.8.0 sie liefert: ohne die Schalter. */
-function withoutSwitches(settings: HouseholdSettings): HouseholdSettings {
+/** Die Einstellungen, wie ein älterer Server sie liefert: ohne die Schalter, die er nicht kennt. */
+function withoutSwitches(settings: HouseholdSettings, unknown: readonly FeatureSwitch[]): HouseholdSettings {
   const rest: Partial<HouseholdSettings> = { ...settings };
-  for (const key of SWITCHES) {
+  for (const key of unknown) {
     delete rest[key];
   }
   return rest as HouseholdSettings;
@@ -1157,7 +1175,7 @@ export class FakeServer {
   /** Seit 0.9.0: die neuere Version, die der Abgleich nennt (`SyncResponse.update_version`); null = keine. */
   updateVersion: string | null = null;
 
-  private tables: Tables = EMPTY_TABLES;
+  private tables: Tables = { ...EMPTY_TABLES, recalls: FAKE_RECALLS };
   /** Was der Server an der Einkaufsliste selbst schreibt (7.6), samt Sperren und Uhren. */
   private shopping = new ShoppingRules();
   private pushKeySeed = 1;
@@ -1310,6 +1328,15 @@ export class FakeServer {
   /** Der aktuelle Datenbestand des Servers. */
   get data(): Tables {
     return this.tables;
+  }
+
+  /** Seit 0.9.0: die Hinweise auf Rückrufe (`SyncResponse.recalls`); null = der Server hat keine Quelle. */
+  get recalls(): RecallState | null {
+    return this.tables.recalls;
+  }
+
+  set recalls(value: RecallState | null) {
+    this.tables = { ...this.tables, recalls: value };
   }
 
   get deviceList(): FakeDevice[] {
@@ -2339,6 +2366,9 @@ export class FakeServer {
     const printerId = pairing.printer_id ?? newUuid();
     if (pairing.printer_id === null) {
       this.act({ type: "printer.create", printer_id: printerId, name: pi.name ?? model ?? "Raspberry Pi", connection: "direct", direct });
+      if (this.tables.settings?.default_printer_id === null) {
+        this.act({ type: "settings.update", changes: { default_printer_id: printerId } });
+      }
     } else {
       this.act({ type: "printer.update", printer_id: printerId, changes: { direct } });
     }
@@ -2399,7 +2429,7 @@ export class FakeServer {
    */
   load(data: { [T in TableName]?: readonly TableRows[T][] } & { settings?: HouseholdSettings }): void {
     const templates = [...this.tables.label_templates.values()];
-    this.tables = { ...EMPTY_TABLES, settings: this.tables.settings };
+    this.tables = { ...EMPTY_TABLES, settings: this.tables.settings, recalls: this.tables.recalls };
     this.revs.clear();
     this.shopping = new ShoppingRules();
     for (const table of TABLE_NAMES) {
@@ -2472,6 +2502,7 @@ export class FakeServer {
         ai_enabled: true,
         shopping_enabled: true,
         stats_enabled: true,
+        recalls_enabled: true,
         updated_at: at,
       },
     };
@@ -2549,7 +2580,11 @@ export class FakeServer {
       return { ...known, duplicate: true };
     }
     let result: CommandResult;
-    const problem = validateCommand(command) ?? (this.before080 ? refusedBefore080(command) : null) ?? (this.since090() ? null : refusedVersion(command));
+    const problem =
+      validateCommand(command) ??
+      refusedSwitches(command, this.unknownSwitches()) ??
+      (this.knowsRecalls() ? null : refusedRecall(command)) ??
+      (this.since090() ? null : refusedVersion(command));
     if (problem !== null) {
       result = { id, status: "rejected", code: "invalid", message: problem, duplicate: false };
     } else {
@@ -2593,6 +2628,15 @@ export class FakeServer {
   private since090(): boolean {
     const match = /^(\d+)\.(\d+)/.exec(this.serverVersion);
     return match !== null && (Number(match[1]) > 0 || Number(match[2]) >= 9);
+  }
+
+  private knowsRecalls(): boolean {
+    return this.since090() && !this.before080;
+  }
+
+  /** Die Schalter der Funktionen, die dieser Server nicht kennt. */
+  private unknownSwitches(): readonly FeatureSwitch[] {
+    return this.before080 ? FEATURE_SWITCHES : this.knowsRecalls() ? [] : ["recalls_enabled"];
   }
 
   /** Ein Gerät hat einen Druckdienst gesehen. Seine Version gilt für die jüngste Kopplung, wenn die nicht später war. */
@@ -2922,6 +2966,7 @@ export class FakeServer {
       id_pool: { grant, target: ID_POOL_TARGET },
       lookup_enabled: this.lookupEnabled,
       ...(this.since090() ? { update_version: this.updateVersion } : {}),
+      ...(this.knowsRecalls() ? { recalls: shownRecalls(this.tables.recalls, this.tables.settings?.recalls_enabled) } : {}),
     };
     return json(200, response);
   }
@@ -2954,7 +2999,7 @@ export class FakeServer {
       }
     }
     if (this.tables.settings && this.settingsRev > from) {
-      pending.push({ rev: this.settingsRev, table: "settings", row: this.before080 ? withoutSwitches(this.tables.settings) : this.tables.settings });
+      pending.push({ rev: this.settingsRev, table: "settings", row: withoutSwitches(this.tables.settings, this.unknownSwitches()) });
     }
     pending.sort((a, b) => a.rev - b.rev);
 

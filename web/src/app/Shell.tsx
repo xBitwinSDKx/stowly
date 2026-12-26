@@ -6,6 +6,7 @@ import { useLogout } from "@/features/auth/logout";
 import { usePrinterReach, type PrinterReach } from "@/features/printers/reach";
 import { UnknownLabelsBanner } from "@/features/printers/UnknownLabels";
 import { useOpenLabels } from "@/features/printers/usePrinting";
+import { attentionText, attentionTone } from "@/features/stock/recalls";
 import { useStock } from "@/features/stock/useStock";
 import { availableUpdate, summarizeSync, type SyncSummary } from "@/features/sync/status";
 import { DESKTOP_QUERY, Logo, Menu, Notice, plural, useMediaQuery } from "@/ui";
@@ -209,6 +210,9 @@ function SearchField({ desktop }: { desktop: boolean }) {
  *
  * Seit 0.9.0 weist er auf eine neue Version des Servers hin (`availableUpdate`): am Desktop über „Abmelden",
  * am Handy mit einem Punkt am Menü-Knopf und als erste Zeile im Menü.
+ *
+ * Ebenso seit 0.9.0 zählen Pille, Punkt an der Glocke und Menü auch Packungen mit offenem Hinweis auf einen
+ * Rückruf (`countAttention`). Dann heißt die Pille „Warnungen“.
  */
 export function Shell() {
   return (
@@ -231,12 +235,13 @@ function ShellFrame() {
   const sync = summarizeSync(status);
   const version = availableUpdate(status);
   const update = version === null ? null : `Version ${version} verfügbar`;
-  const { warnings, multiZone } = useStock();
+  const { attention, multiZone } = useStock();
   const labels = useOpenLabels();
   const reach = usePrinterReach();
   const features = useFeatures();
   const openItems = useLive(core.data.shoppingItems)?.filter(isOpenItem).length ?? 0;
   const shopping = features.shopping ? openItems : 0;
+  const { key: address } = useLocation();
   const [menuOpen, setMenuOpen] = useState(false);
   const [updating, setUpdating] = useState(false);
 
@@ -259,11 +264,8 @@ function ShellFrame() {
     };
   }, [showFab]);
 
-  useEffect(() => {
-    if (desktop) {
-      setMenuOpen(false);
-    }
-  }, [desktop]);
+  // Auch „Zurück“ und der Tipp auf eine Mitteilung wechseln die Ansicht hinter dem offenen Menü.
+  useEffect(() => setMenuOpen(false), [desktop, address]);
 
   // Kurz nach dem Start alle Ansichten holen: Danach wartet kein Wechsel mehr auf das Netz.
   useEffect(() => {
@@ -347,7 +349,7 @@ function ShellFrame() {
                     ) : (
                       <item.icon size={20} aria-hidden="true" />
                     )}
-                    {item.to === ROUTES.warnings && warnings.total > 0 ? <span className={styles.dot} /> : null}
+                    {item.to === ROUTES.warnings && attention.total > 0 ? <span className={cx(styles.dot, attentionTone(attention) === "danger" && styles.dotDanger)} /> : null}
                     {item.to === ROUTES.sync && (sync.tone === "offline" || sync.tone === "error") ? <span className={styles.dot} /> : null}
                     {open > 0 ? (
                       <span className={cx(styles.count, labels.asking > 0 && styles.countWarn)} aria-hidden="true">
@@ -372,11 +374,15 @@ function ShellFrame() {
             </div>
             {desktop ? (
               <>
-                <NavLink to={ROUTES.warnings} className={cx(styles.pill, styles.warnings)}>
+                <NavLink
+                  to={ROUTES.warnings}
+                  className={cx(styles.pill, styles.warnings)}
+                  aria-label={attention.recall !== null ? `Warnungen: ${attentionText(attention)}` : undefined}
+                >
                   <BellIcon size={18} aria-hidden="true" />
-                  <span>MHD-Warnungen</span>
-                  <Badge tone={warnings.total > 0 ? "warn" : "neutral"} solid={warnings.total > 0}>
-                    {warnings.total}
+                  <span>{attention.recall !== null ? "Warnungen" : "MHD-Warnungen"}</span>
+                  <Badge tone={attention.total > 0 ? attentionTone(attention) : "neutral"} solid={attention.total > 0}>
+                    {attention.total}
                   </Badge>
                 </NavLink>
                 <Menu
@@ -465,7 +471,7 @@ function ShellFrame() {
           primary={primary}
           secondary={secondary}
           deviceName={deviceName}
-          warnings={warnings.total}
+          attention={attention}
           shopping={shopping}
           labels={labels}
           reach={reach}
@@ -479,7 +485,8 @@ function ShellFrame() {
       )}
 
       {/*
-        Neue Ansicht: oben beginnen. Zurück und Neuladen: die alte Stelle wiederfinden.
+        Neue Ansicht: oben beginnen. Zurück und Neuladen: die alte Stelle wiederfinden
+        (beim Neuladen mit „#“ in der Adresse den Abschnitt, siehe anchor.ts).
         Der erste Aufruf einer Adresse hat immer denselben Schlüssel ("default"); dort
         entscheidet deshalb der Pfad, sonst erbte eine frisch geöffnete Ansicht die
         Scroll-Stelle einer anderen.

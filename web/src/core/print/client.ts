@@ -8,13 +8,16 @@
  * Browsers aus (`OPTIONS`), und jede zusätzliche Anfrage ist auf dem Weg in den Keller eine
  * zusätzliche Fehlerquelle. Am Server (selber Ursprung) reist das Geräte-Token im Kopf.
  *
- * Tokens stehen nie in Fehlermeldungen oder Adressen.
+ * Tokens stehen nie in Fehlermeldungen oder Adressen. Das Passwort eines WLANs (`setUpNetwork`) geht außerdem nur
+ * über https hinaus.
  */
-import type { ServiceCertificate, ServiceHealth, ServiceJob, ServiceNetwork, ServiceNetworkRequest } from "@/contract/api.gen";
+import type { ServiceCertificate, ServiceHealth, ServiceJob, ServiceNetwork, ServiceNetworkRequest, ServiceNetworkSetup } from "@/contract/api.gen";
+import { isHttps } from "@/contract/wlan";
 
 import type { DeliveryContent } from "../db";
 import type { FetchLike } from "../http";
 import { addressSpaceOf, baseOf, type AddressSpace } from "./address";
+import { NETWORK_SETUP_TEXTS } from "./texts";
 
 /** Zeitgrenzen der App (docs/etiketten.md, 4.1). */
 export const HEALTH_TIMEOUT_MS = 1_500;
@@ -22,6 +25,8 @@ export const SUBMIT_TIMEOUT_MS = 10_000;
 /** Nachfragen: die Wartezeit des Dienstes (`wait`) plus fünf Sekunden; mit `wait=10` also 15. */
 export const FOLLOW_UP_MARGIN_MS = 5_000;
 export const RENDER_TIMEOUT_MS = 15_000;
+/** Seit 0.9.0: Der Pi wartet mit seiner Antwort bis zu 30 s, bis die Angaben zum WLAN auf seiner Karte stehen. */
+export const NETWORK_SETUP_TIMEOUT_MS = 40_000;
 
 export type ServiceEndpoint =
   /** Der Druckdienst des Servers unter `/print`, mit dem Geräte-Token. */
@@ -64,7 +69,7 @@ function isCertificate(value: unknown): value is ServiceCertificate {
   return isRecord(value) && (value.origin === "stowly" || value.origin === "own") && isTextOrNull(value.issuer) && isTextOrNull(value.not_after);
 }
 
-/** Seit 0.8.0: das WLAN des Pi, in `/v1/health` und als Antwort auf `POST /v1/network`. */
+/** Seit 0.8.0: das WLAN des Pi, in `/v1/health` und als Antwort auf `POST /v1/network` und `/v1/network/setup`. */
 function isNetwork(value: unknown): value is ServiceNetwork {
   return (
     isRecord(value) &&
@@ -74,8 +79,14 @@ function isNetwork(value: unknown): value is ServiceNetwork {
     isText(value.power) &&
     typeof value.switching === "boolean" &&
     typeof value.persistent === "boolean" &&
-    isTextOrNull(value.error)
+    isTextOrNull(value.error) &&
+    (value.can_set_up === undefined || typeof value.can_set_up === "boolean")
   );
+}
+
+async function readNetwork(response: Response): Promise<ServiceNetwork | null> {
+  const value: unknown = await response.json();
+  return isNetwork(value) ? value : null;
 }
 
 /**
@@ -117,6 +128,8 @@ interface CallOptions {
   timeoutMs: number;
   /** Bricht den Aufruf von außen ab (das Nachfragen gibt einem neuen Versuch nach). */
   signal?: AbortSignal;
+  /** Nur bei einem direkten Drucker: "error" lässt den Aufruf scheitern, statt den Rumpf an eine andere Adresse zu schicken. */
+  redirect?: "error";
 }
 
 export class PrintServiceClient {
@@ -153,6 +166,7 @@ export class PrintServiceClient {
           method: options.method,
           cache: "no-store",
           credentials: "omit",
+          redirect: options.redirect,
           targetAddressSpace: addressSpaceOf(endpoint.base),
           signal: controller.signal,
         };
@@ -281,10 +295,19 @@ export class PrintServiceClient {
     if (request.power !== undefined && request.power !== null) {
       body.power = request.power;
     }
-    return this.call(endpoint, { method: "POST", path: "/v1/network", body, timeoutMs: SUBMIT_TIMEOUT_MS }, async (response) => {
-      const value: unknown = await response.json();
-      return isNetwork(value) ? value : null;
-    });
+    return this.call(endpoint, { method: "POST", path: "/v1/network", body, timeoutMs: SUBMIT_TIMEOUT_MS }, readNetwork);
+  }
+
+  /**
+   * Seit 0.9.0, nur am Pi: sein eigenes WLAN einrichten, ändern oder entfernen. Im Rumpf steht das Passwort. Über eine
+   * Adresse ohne https geht deshalb nichts hinaus, gleich was der Aufrufer meint; die Antwort ist dann die, die auch
+   * der Pi gäbe.
+   */
+  setUpNetwork(endpoint: ServiceEndpoint, request: ServiceNetworkSetup): Promise<ServiceReply<ServiceNetwork>> {
+    if (endpoint.kind !== "direct" || !isHttps(endpoint.base)) {
+      return Promise.resolve({ ok: false, reached: true, status: 409, code: "network_conflict", message: NETWORK_SETUP_TEXTS.https_required, details: { reason: "https_required" } });
+    }
+    return this.call(endpoint, { method: "POST", path: "/v1/network/setup", body: { ...request }, timeoutMs: NETWORK_SETUP_TIMEOUT_MS, redirect: "error" }, readNetwork);
   }
 
   /**

@@ -166,11 +166,11 @@ describe("notificationclick", () => {
     expect(opened).toEqual([]);
   });
 
-  it("holt ein Fenster, das schon am Ziel ist, nur nach vorn", async () => {
+  it("schickt das Ziel auch einem Fenster, das damit geöffnet wurde: Die App kann längst woanders stehen", async () => {
     const there = windowClient(`${ORIGIN}/warnungen`, { focused: true });
     const { clients, opened } = clientsWith([there]);
     await click({ navigate: `${ORIGIN}/warnungen` }, clients);
-    expect(there.calls).toEqual(["focus"]);
+    expect(there.calls).toEqual([`${NAVIGATE_MESSAGE} ${ORIGIN}/warnungen`, "focus"]);
     expect(opened).toEqual([]);
   });
 
@@ -222,7 +222,7 @@ describe("notificationclick", () => {
     expect(opened).toEqual([]);
   });
 
-  it("führt ohne Ziel in der Mitteilung nach ihrer Kennung, auch bei einer neuen Version", async () => {
+  it("führt ohne Ziel in der Mitteilung nach ihrer Kennung, auch bei einer neuen Version und bei einem Rückruf", async () => {
     // Die Nachricht zu einer neuen Version (docs/integrationen.md 10.2), wie sie ankommt.
     const update = {
       web_push: 8030,
@@ -233,6 +233,7 @@ describe("notificationclick", () => {
     // Gibt der Browser beim Tipp weder `navigate` noch `data` mit, gilt das Ziel nach der Kennung.
     const targets: [string, string][] = [
       ["stowly-update", PUSH_PATHS.update],
+      ["stowly-recall", PUSH_PATHS.recalls],
       ["stowly-daily", PUSH_PATHS.daily],
       ["stowly-test", PUSH_PATHS.test],
       ["unbekannt", "/"],
@@ -245,6 +246,7 @@ describe("notificationclick", () => {
       expect(opened, tag).toEqual([`${ORIGIN}${path}`]);
     }
     expect(PUSH_PATHS.update).toBe("/einstellungen#aktualisierung");
+    expect(PUSH_PATHS.recalls).toBe("/warnungen#rueckrufe");
   });
 
   it("nimmt relative Ziele im eigenen Ursprung", () => {

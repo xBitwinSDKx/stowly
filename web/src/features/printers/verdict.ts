@@ -15,6 +15,7 @@ import {
   type LabelPaper,
   type PairedPrinter,
   type Printer,
+  type PrinterContact,
   type PrinterErrorCode,
   type PrinterProbe,
   type PrinterProblem,
@@ -108,6 +109,19 @@ export function paperName(paper: string | ServicePaper | null | undefined, catal
   }
   const dieCut = /^(\d+)x(\d+)$/.exec(paper);
   return dieCut ? `${dieCut[1] ?? ""} × ${dieCut[2] ?? ""} mm gestanzt` : paper;
+}
+
+/**
+ * Ob ein Ergebnis von „Verbindung prüfen“ überholt ist: Der Druckdienst hat diesem Gerät seither wieder geantwortet,
+ * und es steht anders. `met`: der eigene Kontakt gleich nach dem Prüfen; `contact`: der jetzige. Steht es noch gleich,
+ * bleibt das Ergebnis, denn es ist genauer, etwa zur eingelegten Rolle. Auch neben „bereit“ bleibt es, wenn der Drucker
+ * danach druckt, und wenn der Dienst nicht mehr antwortet: Das sagt die Zeile „Dieses Gerät: …“.
+ */
+export function isOvertaken(met: PrinterContact | undefined, contact: PrinterContact | undefined): boolean {
+  if (!met || !contact || contact.state === null || contact.state === "unreachable" || (contact.trouble === "busy" && met.state === "ready")) {
+    return false;
+  }
+  return contact.state !== met.state || contact.problem !== met.problem || contact.trouble !== met.trouble;
 }
 
 /** Der Drucker des Dienstes, um den es geht: am Server unter seiner Kennung, am Pi `direct.printer` oder der erste. */

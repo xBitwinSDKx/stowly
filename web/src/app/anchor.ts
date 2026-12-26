@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { useLocation, useNavigationType } from "react-router";
+import { useContext, useEffect, useState } from "react";
+import { UNSAFE_DataRouterStateContext, useLocation, useNavigationType } from "react-router";
 
 /** So lange hält ein Sprung höchstens; bis dahin steht alles, was nachlädt. */
 const HOLD_MS = 10_000;
@@ -25,21 +25,30 @@ function anchorOf(hash: string): string {
  * Stelle erst ab 27 selbst). Der Sprung wartet deshalb auf sein Ziel und wiederholt sich, sobald sich die
  * Größe der Seite ändert, bis jemand scrollt, tippt oder eine Taste drückt, höchstens `HOLD_MS`.
  *
- * Bei „Zurück“ und „Vor“ gilt die gemerkte Stelle (`ScrollRestoration` in Shell.tsx).
+ * Beim Start und beim Neuladen springt er auch: Die gemerkte Stelle träfe nicht, weil noch nachlädt, was darüber
+ * steht. Bei „Zurück“ und „Vor“ gilt die gemerkte Stelle, mit und ohne „#“. `ScrollRestoration` (Shell.tsx) stellt
+ * sie nur einmal her, da ist die Seite oft noch zu kurz; hier wird sie genauso gehalten wie ein Abschnitt.
  */
 export function useAnchor(): void {
   const location = useLocation();
   const [start] = useState(location);
-  // Auch der Start der App zählt für den Router als „POP“, mit dem Schlüssel "default". Kommt jemand später
-  // zu dieser Adresse zurück, trägt sie denselben Schlüssel, ist aber ein neues Objekt.
-  const returning = useNavigationType() === "POP" && (location !== start || location.key !== "default");
+  // Start und Neuladen zählen für den Router als „POP“. Kommt jemand später zu dieser Adresse zurück, ist es ein
+  // neues Objekt.
+  const returning = useNavigationType() === "POP" && location !== start;
+  const place = useContext(UNSAFE_DataRouterStateContext)?.restoreScrollPosition;
+  const remembered = returning && typeof place === "number" ? place : null;
 
   useEffect(() => {
     const id = anchorOf(location.hash);
-    if (id === "" || returning) {
+    if (remembered === null && (id === "" || returning)) {
       return;
     }
     function jump() {
+      if (remembered !== null) {
+        search.disconnect();
+        window.scrollTo(0, remembered);
+        return;
+      }
       // Jedes Mal neu gesucht: Der Platzhalter eines Abschnitts weicht dem Abschnitt selbst.
       const target = document.getElementById(id);
       if (target) {
@@ -65,5 +74,5 @@ export function useAnchor(): void {
     hold?.observe(document.body);
     jump();
     return stop;
-  }, [location, returning]);
+  }, [location, returning, remembered]);
 }

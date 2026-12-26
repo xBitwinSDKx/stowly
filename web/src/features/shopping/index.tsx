@@ -593,7 +593,8 @@ function ShoppingList() {
         </p>
         <p>
           <strong>Eigene Einträge</strong> mit Produkt sind erledigt, sobald dieses Produkt eingelagert wird; freier Text bleibt offen, bis ihn jemand abhakt. Den
-          Mindestbestand gibt es im <TextLink to={ROUTES.stock}>Bestand</TextLink> bei jedem Produkt unter „Bearbeiten“.
+          Mindestbestand gibt es im <TextLink to={ROUTES.stock}>Bestand</TextLink> bei jedem Produkt unter „Bearbeiten“, am Handy hochkant im Menü „⋯“ unter
+          „Produkt bearbeiten“.
         </p>
       </div>
 

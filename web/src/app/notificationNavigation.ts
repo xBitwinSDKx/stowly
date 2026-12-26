@@ -17,8 +17,15 @@ export function useNotificationNavigation(): void {
     }
     function onMessage(event: MessageEvent) {
       const path = navigateTarget(event.data, window.location.origin);
-      if (path !== null) {
-        void navigate(path);
+      if (path === null) {
+        return;
+      }
+      // Der Service Worker schickt das Ziel auch, wenn die App schon dort steht: Das weiß nur sie. Dann bleibt sie, wie
+      // sie ist; nur zu einem Abschnitt („#“) springt sie noch einmal, ohne zweiten Eintrag im Verlauf.
+      const { pathname, search, hash } = window.location;
+      const here = path === `${pathname}${search}${hash}`;
+      if (!here || hash !== "") {
+        void navigate(path, { replace: here });
       }
     }
     container.addEventListener("message", onMessage);

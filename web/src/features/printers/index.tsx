@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { ROUTES, useCore, useLive, type PiPairing, type Printer, type ServiceNetwork } from "@/contract";
+import { ROUTES, useCore, useLive, type Printer, type ServiceHealth, type ServiceNetwork } from "@/contract";
 import { Page, PageLoading } from "@/app/Page";
 import { ConfirmDialog, EmptyState, errorText, List, ListLink, ListRow, Notice, Section, Select, useNow, ZoneLabel } from "@/ui";
 import { Button, Dialog, useToast } from "@/ui/base";
@@ -22,7 +22,7 @@ import {
 import { PairPi } from "./PairPi";
 import { useHouseholdPaper } from "./paper";
 import { PiNetworkDialog } from "./PiNetwork";
-import { ownBeforePairing, rememberCertificate, reportedCertificate } from "./reported";
+import { ownBeforePairing, rememberCertificate, rememberRunning, reportedCertificate, runningPairing } from "./reported";
 import { usePairedPrinters } from "./usePairedPrinters";
 import { PrinterCard, type ProbeState } from "./PrinterCard";
 import { PrinterDialog } from "./PrinterDialog";
@@ -45,42 +45,65 @@ type DialogState =
   | { kind: "delete"; printer_id: string }
   /** Einen Raspberry Pi koppeln; mit `printer_id` einen vorhandenen direkten Drucker übernehmen. */
   | { kind: "pair"; printer_id: string | null }
-  /** Seit 0.8.0: das WLAN eines Pi umschalten. */
-  | { kind: "network"; printer_id: string }
+  /**
+   * Seit 0.8.0: das WLAN eines Pi. Der Drucker und was der Pi eben gemeldet hat stehen hier so, wie sie beim Öffnen
+   * waren: Ein Abgleich lässt das Ergebnis der Karte verfallen (`probeOf`), der Dialog mit dem Passwort bleibt.
+   */
+  | { kind: "network"; printer: Printer; network: ServiceNetwork; url: string | null; certificate: ServiceHealth["certificate"] }
   | null;
 
 /**
  * „Raspberry Pi koppeln" auf der Druckerseite: neu anlegen oder einen vorhandenen direkten Drucker
  * übernehmen (neu koppeln, etwa vor Ablauf seines Zertifikats). Schließen bricht eine wartende Kopplung ab.
- * Richtet sich der Pi schon ein, läuft sie weiter (`onClose`), und das nächste Öffnen zeigt sie wieder
- * (`running`): Ein neuer Code bräche sie ab. `onPaired`: Der Pi ist gekoppelt (sein Zertifikat ist neu).
+ * Richtet sich der Pi schon ein, läuft sie weiter, und das nächste Öffnen zeigt sie wieder, auch nach dem
+ * Verlassen der Seite (`runningPairing`): Ein neuer Code bräche sie ab. „Neu koppeln“ an einem anderen Drucker
+ * beginnt trotzdem mit diesem. `onPaired`: Der Pi ist gekoppelt (sein Zertifikat ist neu).
  */
 function PairPiDialog({
   printers,
   initialPrinterId,
-  running,
   onClose,
   onPaired,
 }: {
   printers: readonly Printer[];
   initialPrinterId: string | null;
-  running: PiPairing | null;
-  onClose: (running: PiPairing | null) => void;
+  onClose: () => void;
   onPaired: () => void;
 }) {
   const core = useCore();
   const direct = printers.filter((printer) => printer.connection === "direct");
-  const [printerId, setPrinterId] = useState((running ? running.printer_id : initialPrinterId) ?? NONE);
-  const [pairing, setPairing] = useState(running);
+  const [pairing, setPairing] = useState(() => runningPairing(initialPrinterId));
+  const [printerId, setPrinterId] = useState((pairing ? pairing.printer_id : initialPrinterId) ?? NONE);
   const started = pairing !== null && pairing.state !== "expired" && pairing.state !== "cancelled";
+
+  // Laufend, nicht erst beim Schließen: Die Seite kann auch unter dem offenen Dialog wechseln.
+  // Ohne eigene Kopplung bleibt die eines anderen Druckers gemerkt; erst ein neuer Code bricht sie ab.
+  useEffect(() => {
+    if (pairing !== null) {
+      rememberRunning(pairing.state === "installing" ? pairing : null);
+    }
+  }, [pairing]);
 
   function close() {
     // Nur eine wartende: Hält der Pi beim Einrichten an einem eigenen Zertifikat an, koppelt ihn erst ein zweiter
     // Lauf desselben Befehls. Bleibt der aus, läuft der Code von selbst ab.
     if (pairing?.state === "waiting") {
-      void core.printers.cancelPairing(pairing.id).catch(() => undefined);
+      // Seit der letzten Nachfrage kann er begonnen haben: Dann läuft sie weiter.
+      const { id, code, command } = pairing;
+      core.printers
+        .pairing(id)
+        .then((next) => {
+          if (next.state === "waiting") {
+            return core.printers.cancelPairing(id);
+          }
+          if (next.state === "installing") {
+            rememberRunning({ ...next, code, command });
+          }
+          return undefined;
+        })
+        .catch(() => undefined);
     }
-    onClose(pairing?.state === "installing" ? pairing : null);
+    onClose();
   }
 
   return (
@@ -131,8 +154,6 @@ export function PrintersPage() {
   const contacts = useLive(core.printers.contacts);
   const [dialog, setDialog] = useState<DialogState>(null);
   const [serial, setSerial] = useState(0);
-  /** Die Kopplung, die beim letzten Schließen des Dialogs noch lief. */
-  const [running, setRunning] = useState<PiPairing | null>(null);
   const [probes, setProbes] = useState<ReadonlyMap<string, ProbeEntry>>(new Map());
   const [fresh, setFresh] = useState<string | null>(null);
 
@@ -205,9 +226,6 @@ export function PrintersPage() {
   const byId = (id: string) => printers.find((printer) => printer.id === id);
   const editing = dialog?.kind === "edit" ? byId(dialog.printer_id) : undefined;
   const deleting = dialog?.kind === "delete" ? byId(dialog.printer_id) : undefined;
-  const switching = dialog?.kind === "network" ? byId(dialog.printer_id) : undefined;
-  const switchingProbe = switching ? probeOf(switching) : undefined;
-  const switchingNetwork = switchingProbe?.status === "done" ? (switchingProbe.probe.health?.network ?? null) : null;
   const defaultPrinter = settings?.default_printer_id ? byId(settings.default_printer_id) : undefined;
 
   function open(next: DialogState) {
@@ -228,6 +246,13 @@ export function PrintersPage() {
   function probeOf(printer: Printer): ProbeState | undefined {
     const entry = probes.get(printer.id);
     return entry && (entry.version === printer.updated_at || entry.state.status === "busy") ? entry.state : undefined;
+  }
+
+  function openNetwork(printer: Printer) {
+    const state = probeOf(printer);
+    if (state?.status === "done" && state.probe.health?.network) {
+      open({ kind: "network", printer, network: state.probe.health.network, url: state.probe.url, certificate: state.probe.health.certificate });
+    }
   }
 
   /** Seit 0.8.0: Der Pi hat auf „WLAN des Pi" geantwortet. Die Karte zeigt seinen Stand danach. */
@@ -352,7 +377,7 @@ export function PrintersPage() {
                   onDelete={() => open({ kind: "delete", printer_id: printer.id })}
                   onHandoff={(target) => void actions.handoff(target)}
                   onRepair={printer.connection === "direct" ? () => open({ kind: "pair", printer_id: printer.id }) : undefined}
-                  onNetwork={printer.connection === "direct" ? () => open({ kind: "network", printer_id: printer.id }) : undefined}
+                  onNetwork={printer.connection === "direct" ? () => openNetwork(printer) : undefined}
                 />
               );
             })}
@@ -445,16 +470,21 @@ export function PrintersPage() {
           key={serial}
           printers={printers}
           initialPrinterId={dialog.printer_id}
-          running={running}
-          onClose={(pairing) => {
-            setRunning(pairing);
-            close();
-          }}
+          onClose={close}
           onPaired={paired.reload}
         />
       ) : null}
-      {switching && switchingNetwork ? (
-        <PiNetworkDialog key={serial} printer={switching} network={switchingNetwork} onClose={close} onDone={(network) => networkChanged(switching, network)} />
+      {dialog?.kind === "network" ? (
+        <PiNetworkDialog
+          key={serial}
+          printer={dialog.printer}
+          network={dialog.network}
+          url={dialog.url}
+          certificate={dialog.certificate}
+          onClose={close}
+          onDone={(network) => networkChanged(dialog.printer, network)}
+          onRepair={() => open({ kind: "pair", printer_id: dialog.printer.id })}
+        />
       ) : null}
       <ConfirmDialog
         open={deleting !== undefined}

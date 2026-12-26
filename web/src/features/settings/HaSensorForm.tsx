@@ -74,7 +74,7 @@ export function HaSensorForm({ config, setup, onChanged }: HaSensorFormProps) {
               ? `Erzeugt am ${sensor.set_at ? formatTimestamp(sensor.set_at) : "–"}. Er gilt nur für die Zusammenfassung, nirgends sonst.`
               : sensor.source === "app"
                 ? "Er fehlt (steht in keiner Sicherung): bitte neu erzeugen und in Home Assistant eintragen."
-                : "Home Assistant liest damit eine Zusammenfassung: bald fällig, abgelaufen, Einkaufsliste, Bestand."
+                : "Home Assistant liest damit eine Zusammenfassung: bald fällig, abgelaufen, Rückrufe, Einkaufsliste, Bestand."
           }
         >
           {sensor.set ? (

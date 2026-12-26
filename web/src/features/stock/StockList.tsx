@@ -1,4 +1,4 @@
-import { memo, useId, useState, type MouseEvent, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 
 import { isPlaceholder, type Product } from "@/contract";
 import { ExpiryLabel, ZoneLabel } from "@/ui";
@@ -9,6 +9,7 @@ import table from "@/ui/Table.module.css";
 import { BatchPanel } from "./BatchPanel";
 import type { StockDialogs } from "./dialogs";
 import type { ProductGroup, SortKey, SortOrder } from "./model";
+import { RecallBadge } from "./recalls";
 import styles from "./StockList.module.css";
 
 /** Was die Liste von den Dialogen braucht: nur das Öffnen. So bleibt die Eigenschaft über das Zeichnen hinweg dieselbe. */
@@ -206,6 +207,7 @@ const TableGroup = memo(function TableGroup({ group, open, marked, panelId, mult
             <div className={styles.productText}>
               <div className={styles.productTitle}>
                 <span className={table.primary}>{group.title}</span>
+                <RecallBadge level={group.recall} />
                 <PlaceholderBadge product={group.product} />
                 <MissingBadge missing={group.missing} />
               </div>
@@ -319,12 +321,17 @@ export const StockTable = memo(function StockTable({
 
 /**
  * Eine Produktgruppe am Handy: eine Zeile mit Menge, Name und MHD. Antippen klappt die Details auf, „⋯“
- * öffnet das Menü mit allem anderen. Marken („fehlt 2“, „ohne Namen“) stehen klein unter dem Namen:
- * Daneben bliebe ihm auf einem schmalen Handy kein Platz. Das Produktbild steht in den Details.
+ * öffnet das Menü mit allem anderen. Marken („Rückruf“, „fehlt 2“, „ohne Namen“) stehen klein unter dem
+ * Namen: Daneben bliebe ihm auf einem schmalen Handy kein Platz. Das Produktbild steht in den Details.
  * Wie die Zeile der Tabelle nur neu gezeichnet, wenn sich an ihr etwas ändert.
  */
 const LineGroup = memo(function LineGroup({ group, open, marked, panelId, multiZone, onToggle, dialogs, imageUrl }: GroupProps) {
   const toggle = () => onToggle(group.product_id);
+  // Kommt bei offenem Menü eine Packung dazu, soll „Löschen“ sie kennen und fragen, welche geht.
+  const latest = useRef(group);
+  useEffect(() => {
+    latest.current = group;
+  });
   const image = imageUrl?.(group.product) ?? null;
   return (
     <li className={cx(styles.item, open && styles.itemOpen, marked && styles.selected)}>
@@ -336,7 +343,8 @@ const LineGroup = memo(function LineGroup({ group, open, marked, panelId, multiZ
         </span>
         <div className={styles.what}>
           <h3 className={styles.lineTitle}>{group.title}</h3>
-          <div className={styles.marks}>
+          <div className={cx(styles.marks, group.recall !== null && styles.recalled)}>
+            <RecallBadge level={group.recall} />
             <PlaceholderBadge product={group.product} />
             <MissingBadge missing={group.missing} />
           </div>
@@ -350,7 +358,7 @@ const LineGroup = memo(function LineGroup({ group, open, marked, panelId, multiZ
           label={`Menü: ${group.title}`}
           aria-haspopup="dialog"
           className={styles.lineMenu}
-          onClick={() => dialogs.open({ kind: "menu", group, detailsOpen: open, onDetails: toggle })}
+          onClick={() => dialogs.open({ kind: "menu", group, current: () => latest.current, detailsOpen: open, onDetails: toggle })}
         >
           <MoreIcon />
         </IconButton>

@@ -23,7 +23,7 @@
  */
 import Dexie, { type Table, type Transaction } from "dexie";
 
-import type { Command, HouseholdSettings, LabelTemplate, Package, Printer, PrinterStatus, PrintJob, Product, ShoppingItem, Zone } from "@/contract/api.gen";
+import type { Command, HouseholdSettings, LabelTemplate, Package, Printer, PrinterStatus, PrintJob, Product, RecallState, ShoppingItem, Zone } from "@/contract/api.gen";
 import type { DevicePrefs, SessionDevice, SyncProblem } from "@/contract/core";
 
 export const DEFAULT_DB_NAME = "stowly";
@@ -132,6 +132,8 @@ export interface SyncMeta {
   lookup_enabled: boolean | null;
   /** Seit 0.9.0: `update_version` der letzten Antwort, die neuere Version des Servers; null = keine oder nicht genannt. */
   update_version: string | null;
+  /** Seit 0.9.0: `recalls` der letzten Antwort, die Hinweise auf Rückrufe; null = der Server prüft nicht oder nennt sie nicht. */
+  recalls: RecallState | null;
 }
 
 export const INITIAL_SYNC_META: SyncMeta = {
@@ -142,6 +144,7 @@ export const INITIAL_SYNC_META: SyncMeta = {
   full_resync: false,
   lookup_enabled: null,
   update_version: null,
+  recalls: null,
 };
 
 /**

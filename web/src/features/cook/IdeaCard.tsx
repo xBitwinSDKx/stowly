@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { useCore, type CookIdea } from "@/contract";
 import { useFeatures } from "@/app/features";
 import type { ProductGroup } from "@/features/stock/model";
+import { RecallBadge } from "@/features/stock/recalls";
 import { addTextsToShopping } from "@/features/shopping/actions";
 import { Checkbox, ExpiryLabel } from "@/ui";
 import { Badge, Button, cx, useToast } from "@/ui/base";
@@ -73,7 +74,10 @@ export function IdeaCard({ idea, model, groups }: IdeaCardProps) {
                 <li key={use.product_id} className={styles.use}>
                   <span>{group?.title ?? use.name}</span>
                   {group ? (
-                    <ExpiryLabel date={group.critical} state={group.state} days={group.days} detail={group.state === "soon" || group.state === "expired"} emptyText="ohne MHD" />
+                    <>
+                      <ExpiryLabel date={group.critical} state={group.state} days={group.days} detail={group.state === "soon" || group.state === "expired"} emptyText="ohne MHD" />
+                      <RecallBadge level={group.recall} />
+                    </>
                   ) : (
                     <span className={styles.small}>nicht mehr im Bestand</span>
                   )}

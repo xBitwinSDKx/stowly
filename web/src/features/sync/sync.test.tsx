@@ -44,6 +44,8 @@ describe("availableUpdate", () => {
     ["eine neuere Version", {}, "0.2.0"],
     ["keine neuere Version", { update_version: null }, null],
     ["noch die alte Antwort, gleich nach dem Update", { server_version: "0.2.0" }, null],
+    ["der Server ist schon weiter", { server_version: "0.3.0" }, null],
+    ["der Server ist schon weiter, zweistellig", { server_version: "0.10.0" }, null],
     ["die Version des Servers ist noch unbekannt", { server_version: null }, "0.2.0"],
     ["der Server ist nicht erreichbar", { online: false }, null],
     ["noch nicht geprüft", { online: null }, null],
@@ -132,18 +134,18 @@ describe("describeProblem", () => {
     });
   });
 
-  it("sagt bei abgelehnten Schaltern unter „Funktionen“, dass der Server älter als 0.8.0 ist (seit 0.8.0)", () => {
-    const advice = "Erst den Server auf 0.8.0 aktualisieren; bis dahin bleibt alles an.";
+  it("sagt bei abgelehnten Schaltern unter „Funktionen“, dass der Server älter als die App ist (seit 0.8.0)", () => {
+    const advice = "Erst den Server aktualisieren, dann noch einmal versuchen.";
     for (const key of FEATURE_SWITCHES) {
       expect(describeProblem(problem({ type: "settings.update", changes: { [key]: false } }, "invalid"), lookup), key).toEqual({
-        text: "Das Umlegen der Schalter unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt sie nicht.",
+        text: "Das Umlegen eines Schalters unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als die App und kennt ihn noch nicht.",
         advice,
         inHistory: false,
       });
     }
     // Stand mehr im Befehl, ging auch das nicht durch.
     expect(describeProblem(problem({ type: "settings.update", changes: { warn_days: 7, cook_enabled: true } }, "invalid"), empty)).toEqual({
-      text: "Die Änderung an den Einstellungen des Haushalts wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt die Schalter unter „Funktionen“ nicht.",
+      text: "Die Änderung an den Einstellungen des Haushalts wurde nicht übernommen: Der Server ist älter als die App und kennt einen der Schalter unter „Funktionen“ noch nicht.",
       advice,
       inHistory: false,
     });
@@ -155,6 +157,29 @@ describe("describeProblem", () => {
     });
     expect(describeProblem(problem({ type: "settings.update", changes: { stats_enabled: false } }, "internal"), lookup).text).toBe(
       "Die Änderung an den Einstellungen des Haushalts wurde nicht übernommen, weil im Server ein Fehler aufgetreten ist.",
+    );
+  });
+
+  it("sagt bei Hinweisen auf Rückrufe, ob es ums Ausblenden oder Wieder-Zeigen ging, und nennt das Produkt (seit 0.9.0)", () => {
+    const stock = (productId: string | undefined) => data.packages.filter((pkg) => pkg.product_id === productId && pkg.removed_at === null).map((pkg) => pkg.id);
+    const dismiss = (packageIds: string[], dismissed?: boolean) => ({ type: "recall.dismiss", key: "a1b2c3d4e5f60718", package_ids: packageIds, ...(dismissed === undefined ? {} : { dismissed }) });
+    // Ein Server vor 0.9.0 kennt den Befehl nicht.
+    expect(describeProblem(problem(dismiss(stock(rice?.id), true), "invalid"), lookup)).toEqual({
+      text: "Der Hinweis auf einen Rückruf von „Basmati Reis“ wurde nicht ausgeblendet: Der Server ist älter als die App und kennt Rückrufe noch nicht.",
+      advice: "Erst den Server aktualisieren, dann noch einmal versuchen.",
+      inHistory: false,
+    });
+    expect(describeProblem(problem(dismiss(stock(rice?.id), false), "invalid"), lookup).text).toBe(
+      "Der Hinweis auf einen Rückruf von „Basmati Reis“ wurde nicht wieder gezeigt: Der Server ist älter als die App und kennt Rückrufe noch nicht.",
+    );
+    // Ohne Angabe heißt der Befehl Ausblenden; mehrere oder unbekannte Produkte nennt der Satz nicht.
+    expect(describeProblem(problem(dismiss([...stock(rice?.id), ...stock(spaghetti?.id)]), "internal"), lookup)).toEqual({
+      text: "Ein Hinweis auf einen Rückruf wurde nicht ausgeblendet, weil im Server ein Fehler aufgetreten ist.",
+      advice: "Bitte die Änderung noch einmal vornehmen.",
+      inHistory: false,
+    });
+    expect(describeProblem(problem(dismiss(["A2B3C"], false), "internal"), empty).text).toBe(
+      "Ein Hinweis auf einen Rückruf wurde nicht wieder gezeigt, weil im Server ein Fehler aufgetreten ist.",
     );
   });
 
@@ -229,6 +254,7 @@ describe("describeProblem", () => {
       "shopping_item.create": { item_id: sampleUuid(5, 50), product_id: rice?.id },
       "shopping_item.update": { item_id: sampleUuid(5, 50), changes: { done: true } },
       "shopping_item.delete": { item_id: sampleUuid(5, 50) },
+      "recall.dismiss": { key: "a1b2c3d4e5f60718", package_ids: ["A2B3C"], dismissed: true },
     };
     const codes: (RejectCode | null)[] = ["invalid", "not_found", "id_conflict", "last_zone", "internal", null];
     for (const type of COMMAND_TYPES) {
@@ -309,8 +335,8 @@ describe("Sync-Ansicht", () => {
     const problems = await within(screen.getByRole("region", { name: "Sync-Probleme" })).findAllByRole("listitem");
     expect(problems).toHaveLength(1);
     expect(problems[0]).toHaveTextContent("abgelehnt");
-    expect(problems[0]).toHaveTextContent("Das Umlegen der Schalter unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt sie nicht.");
-    expect(problems[0]).toHaveTextContent("Erst den Server auf 0.8.0 aktualisieren; bis dahin bleibt alles an.");
+    expect(problems[0]).toHaveTextContent("Das Umlegen eines Schalters unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als die App und kennt ihn noch nicht.");
+    expect(problems[0]).toHaveTextContent("Erst den Server aktualisieren, dann noch einmal versuchen.");
     expect(problems[0]).not.toHaveTextContent("für ungültig hält");
   });
 });

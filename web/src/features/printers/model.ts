@@ -717,11 +717,17 @@ export function networkFacts(network: ServiceNetwork): Fact[] {
   return facts;
 }
 
-/** Was nach dem Umschalten gilt, je Ziel: der Satz im Dialog „WLAN des Pi“. */
-export function networkAfterText(mode: ServiceNetworkMode, ownSsid: string | null): string {
+/**
+ * Was nach dem Umschalten gilt, je Ziel: der Satz im Dialog „WLAN des Pi“. `canSetUp` (seit 0.9.0,
+ * `ServiceNetwork.can_set_up`): Ein neues Passwort lässt sich im selben Dialog festlegen.
+ */
+export function networkAfterText(mode: ServiceNetworkMode, ownSsid: string | null, canSetUp = false): string {
   if (mode === "own") {
     const where = ownSsid ? `im WLAN „${ownSsid}“` : "in seinem eigenen WLAN";
-    return `Danach erreichst du den Pi nur ${where}. Das Passwort steht auf dem QR-Code vom Einrichten. Läuft das eigene WLAN nach einer Minute nicht, kehrt der Pi ins Heim-WLAN zurück.`;
+    const password = canSetUp
+      ? `Danach erreichst du den Pi nur ${where}, und jedes Handy braucht dafür dessen Passwort. Ist es nicht mehr zur Hand, vorher unten ein neues festlegen.`
+      : `Danach erreichst du den Pi nur ${where}. Das Passwort steht auf dem QR-Code vom Einrichten.`;
+    return `${password} Läuft das eigene WLAN nach einer Minute nicht, kehrt der Pi ins Heim-WLAN zurück.`;
   }
   return "Danach ist der Pi wieder im Heim-WLAN und dort wie gewohnt erreichbar. Ist er nach zwei Minuten nicht verbunden, kehrt er ins eigene WLAN zurück.";
 }
@@ -746,11 +752,14 @@ export function networkResultText(outcome: "accepted" | "unchanged", network: Se
   return `Der Pi wechselt jetzt ${into}. Gleich erreicht ihn dieses Gerät hier nicht mehr; das ist so gewollt. Zum Drucken dieses Gerät ${join} bringen, dann „Verbindung prüfen“.`;
 }
 
-/** Warum der Pi nicht umschaltet (409 `network_conflict`, `details.reason`), mit dem Satz des Pi. */
-export function networkConflictText(reason: unknown, message: string): string {
+/** Seit 0.9.0: Das eigene WLAN ist fort, etwa an einem anderen Gerät entfernt, und die App kann es wieder einrichten. */
+export const OWN_WLAN_GONE = "Auf dem Pi ist kein eigenes WLAN mehr eingerichtet. „Verbindung prüfen“, dann unter „WLAN des Pi …“ einrichten.";
+
+/** Warum der Pi nicht umschaltet (409 `network_conflict`, `details.reason`), mit dem Satz des Pi. `canSetUp` wie oben. */
+export function networkConflictText(reason: unknown, message: string, canSetUp = false): string {
   switch (reason) {
     case "not_set_up":
-      return "Das eigene WLAN ist auf dem Pi nicht eingerichtet. Eingerichtet wird es einmal mit access-point.sh; wie, steht in pi/README.md.";
+      return canSetUp ? OWN_WLAN_GONE : "Das eigene WLAN ist auf dem Pi nicht eingerichtet. Eingerichtet wird es einmal mit access-point.sh; wie, steht in pi/README.md.";
     case "switching":
       return "Der Pi wechselt gerade schon das WLAN. Kurz warten, dann „Verbindung prüfen“.";
     default:

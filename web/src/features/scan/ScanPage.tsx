@@ -10,6 +10,7 @@ import {
   formatDate,
   isPlaceholder,
   productTitle,
+  recallLevels,
   ROUTES,
   useCore,
   useLive,
@@ -293,7 +294,9 @@ export function ScanPage() {
       await core.stock.remove([pkg.id], reason);
       signal("success");
       const text = `${describePackage(pkg, product)} ${reason === "discarded" ? "als entsorgt gemeldet" : "entnommen"}`;
-      const fifo = reason === "consumed" ? fifoHint(pkg, before, zones) : null;
+      // „Älter: …“ schickt nie zu einer Packung mit Hinweis auf einen Rückruf; da ist sie trotzdem noch.
+      const recalled = recallLevels(core.data.recalls.get(), before);
+      const fifo = reason === "consumed" ? fifoHint(pkg, before.filter((candidate) => !recalled.has(candidate.id)), zones) : null;
       const empty = offersShoppingList(pkg, product, before);
       setLast({ kind: "removed", text, id: pkg.id, reason, product_id: pkg.product_id, fifo, empty, listed: false });
       // Der Hinweis steht neben „Rückgängig": Wer tauschen will, nimmt zurück und scannt die ältere.

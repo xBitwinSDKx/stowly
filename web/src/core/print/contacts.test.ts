@@ -109,10 +109,10 @@ describe("Was ein Kontakt über den Drucker sagt", () => {
   it("steht nach „Verbindung prüfen“ auf bereit, mit dem Zeitpunkt; davor weiß es niemand", async () => {
     const harness = await withPi();
     const { core, clock, printerId } = harness;
-    expect(value(core.printers.contacts)).toEqual([{ printer_id: printerId, state: null, problem: null, error: null, checked_at: null, reached_at: null }]);
+    expect(value(core.printers.contacts)).toEqual([{ printer_id: printerId, state: null, problem: null, error: null, trouble: null, checked_at: null, reached_at: null }]);
     await core.printers.probe(printerId);
     const at = clock.now().toISOString();
-    expect(value(core.printers.contacts)).toEqual([{ printer_id: printerId, state: "ready", problem: null, error: null, checked_at: at, reached_at: at }]);
+    expect(value(core.printers.contacts)).toEqual([{ printer_id: printerId, state: "ready", problem: null, error: null, trouble: null, checked_at: at, reached_at: at }]);
   });
 
   it("steht auch nach einem Druck und nach dem Umschalten des WLANs auf bereit", async () => {
@@ -136,24 +136,24 @@ describe("Was ein Kontakt über den Drucker sagt", () => {
     leave(harness);
     const probe = await core.printers.probe(printerId);
     expect(probe).toMatchObject({ reachable: false, problem: "unreachable" });
-    expect(contactOf(core)).toEqual({ printer_id: printerId, state: "unreachable", problem: "unreachable", error: probe.error, checked_at: clock.now().toISOString(), reached_at: reachedAt });
+    expect(contactOf(core)).toEqual({ printer_id: printerId, state: "unreachable", problem: "unreachable", error: probe.error, trouble: null, checked_at: clock.now().toISOString(), reached_at: reachedAt });
   });
 
-  it("heißt „nicht bereit“, wenn der Pi antwortet, der Drucker aber nicht kann; „busy“ ist bereit", async () => {
+  it("heißt „nicht bereit“, wenn der Pi antwortet, der Drucker aber nicht kann, und nennt, was ihm fehlt; „busy“ ist bereit", async () => {
     const harness = await withPi();
     const { core, pi, printerId } = harness;
-    const states: [Partial<DriverStatus>, PrinterContact["state"]][] = [
-      [{ reachable: false, ready: false, errors: ["offline"] }, "not_ready"],
-      [{ ready: false, errors: ["cover_open"] }, "not_ready"],
-      [{ ready: false, media_detected: false, errors: [] }, "not_ready"],
-      [{ ready: false, errors: ["busy"] }, "ready"],
-      [{}, "ready"],
+    const states: [Partial<DriverStatus>, PrinterContact["state"], string | null][] = [
+      [{ reachable: false, ready: false, errors: ["offline"] }, "not_ready", "offline"],
+      [{ ready: false, errors: ["cover_open"] }, "not_ready", "cover_open"],
+      [{ ready: false, media_detected: false, errors: [] }, "not_ready", "no_media"],
+      [{ ready: false, errors: ["busy"] }, "ready", "busy"],
+      [{}, "ready", null],
     ];
-    for (const [status, state] of states) {
+    for (const [status, state, trouble] of states) {
       pi.setStatus("brother", status);
       await core.printers.probe(printerId);
-      // Am Druckdienst liegt es nicht: Was dem Drucker fehlt, steht in seinem Zustand.
-      expect(contactOf(core), JSON.stringify(status)).toMatchObject({ state, problem: null, error: null });
+      // Am Druckdienst liegt es nicht.
+      expect(contactOf(core), JSON.stringify(status)).toMatchObject({ state, problem: null, error: null, trouble });
     }
   });
 
@@ -161,7 +161,7 @@ describe("Was ein Kontakt über den Drucker sagt", () => {
     const harness = await withPi({}, { printers: [{ name: "brother", confirms: true, loaded: { id: "62", kind: "endless", width_mm: 62, length_mm: null } }] });
     await useTemplates(harness, 2, { id: "62x29", kind: "die_cut", width_mm: 62, length_mm: 29 });
     await harness.core.printers.refresh();
-    expect(contactOf(harness.core)).toMatchObject({ state: "not_ready", problem: null });
+    expect(contactOf(harness.core)).toMatchObject({ state: "not_ready", problem: null, trouble: "media_mismatch" });
   });
 
   it("heißt „nicht bereit“ mit Grund, wenn der Druckdienst den Drucker nicht hat oder zu alt für das Papier ist", async () => {
@@ -174,9 +174,11 @@ describe("Was ein Kontakt über den Drucker sagt", () => {
 
     await core.printers.update(printerId, { direct: { urls: [HTTPS], token: pi.token, printer: null } });
     await useTemplates(harness, 3, { id: "29", kind: "endless", width_mm: 29, length_mm: 50 });
+    pi.setStatus("brother", { ready: false, errors: ["cover_open"] });
     const outdated = await core.printers.probe(printerId);
     expect(outdated).toMatchObject({ reachable: true, problem: "outdated" });
-    expect(contactOf(core)).toMatchObject({ state: "not_ready", problem: "outdated", error: outdated.error });
+    // Erst muss der Druckdienst taugen: Was dem Drucker fehlt, zählt danach.
+    expect(contactOf(core)).toMatchObject({ state: "not_ready", problem: "outdated", error: outdated.error, trouble: null });
   });
 
   it("nennt beim Drucker am Server, ob der Server fehlt oder nur sein Druckdienst", async () => {
@@ -204,7 +206,7 @@ describe("Was ein Kontakt über den Drucker sagt", () => {
     await core.printers.update(printerId, { name: "Pi im Keller" });
     expect(contactOf(core).state).toBe("ready");
     await core.printers.update(printerId, { direct: { urls: ["https://192.168.1.20:8443"], token: pi.token, printer: null } });
-    expect(contactOf(core)).toEqual({ printer_id: printerId, state: null, problem: null, error: null, checked_at: null, reached_at: reachedAt });
+    expect(contactOf(core)).toEqual({ printer_id: printerId, state: null, problem: null, error: null, trouble: null, checked_at: null, reached_at: reachedAt });
   });
 
   it("bleibt, wie er ist, wenn danach noch ein Kontakt mit den alten Angaben endet", async () => {
@@ -310,6 +312,20 @@ describe("Die leise Nachfrage", () => {
     clock.advance(1);
     await core.printers.refresh();
     expect(asked(harness)).toHaveLength(before + 1);
+  });
+
+  it("fragt ihn auch dann nicht gleich noch einmal, wenn zwischen Anzeigen und Speichern der Antwort Zeit vergeht", async () => {
+    const harness = await withPi();
+    const { core, clock, printerId } = harness;
+    // Die Ansichten folgen dem neuen Kontakt sofort, noch bevor er gespeichert ist.
+    const stop = core.printers.contacts.subscribe(() => clock.advance(1));
+    await core.printers.probe(printerId);
+    stop();
+    const { checked_at: checkedAt, reached_at: reachedAt } = contactOf(core);
+    expect(reachedAt).toBe(checkedAt);
+    const before = asked(harness).length;
+    await core.printers.refresh();
+    expect(asked(harness)).toHaveLength(before);
   });
 
   it("löst nie die Nachfrage des Browsers aus: Solange die Erlaubnis offen ist, geht nichts hinaus", async () => {
@@ -556,7 +572,7 @@ describe("Wann dieses Gerät einen Drucker zuletzt erreicht hat", () => {
     expect(await storedReached(harness)).toEqual({ [printerId]: { at: reachedAt, url: HTTPS } });
 
     const reloaded = await harness.another();
-    expect(contactOf(reloaded)).toEqual({ printer_id: printerId, state: null, problem: null, error: null, checked_at: null, reached_at: reachedAt });
+    expect(contactOf(reloaded)).toEqual({ printer_id: printerId, state: null, problem: null, error: null, trouble: null, checked_at: null, reached_at: reachedAt });
 
     await core.sync.now();
     await core.session.logout();
@@ -682,6 +698,31 @@ describe("Meldung an den Server", () => {
     expect(value(core.data.printerStatus)[0]?.version).toBe("0.8.0");
   });
 
+  it("nennt nie „beschäftigt“, weder nach dem Drucken noch nach „Verbindung prüfen“: Es bliebe bei allen stehen", async () => {
+    const harness = await withPi();
+    const { core, pi, clock, printerId } = harness;
+    await core.printers.refresh();
+    await core.sync.now();
+    pi.setStatus("brother", { ready: false, media_detected: null, errors: ["busy"] });
+    for (const contact of [() => core.printers.refresh(), () => core.printers.probe(printerId), () => core.printers.network(printerId, { power: "low" })]) {
+      clock.advance(HOUR);
+      await contact();
+      expect(contactOf(core)).toMatchObject({ state: "ready", checked_at: clock.now().toISOString() });
+    }
+    await core.stock.store({ product: { kind: "new", name: "Reis" }, zone_id: firstZoneId(core), best_before: null, count: 1, labels: true });
+    expect((await core.print.flush()).delivered).toBe(1);
+    expect((await waitingCommands(harness)).map((command) => command.type)).not.toContain("printer.report");
+    await core.sync.now();
+    expect(reports(harness)).toHaveLength(1);
+    expect(value(core.data.printerStatus)[0]?.status?.errors).toEqual([]);
+
+    // Was danach nicht stimmt, geht hinaus wie sonst.
+    pi.setStatus("brother", { ready: false, media_detected: false, errors: ["no_media"] });
+    clock.advance(MINUTE);
+    await core.printers.refresh();
+    expect(await waitingCommands(harness)).toMatchObject([{ type: "printer.report", status: { errors: ["no_media"] } }]);
+  });
+
   it("geht beim Umschalten des WLANs wie beim Zustellen nur nach einer Minute oder einer Änderung hinaus", async () => {
     const harness = await withPi();
     const { core, clock, printerId } = harness;
@@ -793,6 +834,42 @@ describe("Anlässe", () => {
     harness.network.offline = false;
     await core.sync.now();
     await vi.waitFor(() => expect(asked(harness)).toHaveLength(6));
+  });
+
+  it("machen eine frische Antwort hinfällig: Fällt der Server weg, kann das Gerät in einem anderen WLAN sein", async () => {
+    const harness = await withPi();
+    const { core, idle } = await open(harness);
+    await vi.waitFor(() => expect(value(core.sync.status).online).toBe(true));
+    await idle();
+    expect(contactOf(core).state).toBe("ready");
+
+    harness.clock.advance(10_000);
+    leave(harness);
+    harness.network.offline = true;
+    window.dispatchEvent(new Event("offline"));
+    await vi.waitFor(() => expect(contactOf(core).state).toBe("unreachable"));
+
+    // Und umgekehrt: Der Server ist wieder da, der Pi auch.
+    harness.https.reachable = true;
+    harness.network.offline = false;
+    await core.sync.now();
+    await vi.waitFor(() => expect(contactOf(core).state).toBe("ready"));
+  });
+
+  it("machen eine frische Antwort auch beim Zurückkehren in die App hinfällig, wenn der Server vorher wie nachher fehlt", async () => {
+    const harness = await withPi();
+    harness.network.offline = true;
+    const { core, idle } = await open(harness);
+    await vi.waitFor(() => expect(value(core.sync.status).online).toBe(false));
+    await idle();
+    expect(contactOf(core).state).toBe("ready");
+
+    // Aus dem WLAN des Pi ins Mobilfunknetz.
+    setHidden(true);
+    harness.clock.advance(10_000);
+    leave(harness);
+    setHidden(false);
+    await vi.waitFor(() => expect(contactOf(core).state).toBe("unreachable"));
   });
 
   it("ist ein Drucker, der neu ist oder über andere Angaben erreichbar wird, nicht ein neuer Name", async () => {

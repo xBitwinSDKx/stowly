@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { addDays, nextPackage, type Package, type Product, type Zone } from "@/contract";
+import { addDays, nextPackage, type Package, type Product, type RecallLevel, type Zone } from "@/contract";
 import { createSampleData, sampleBarcode, sampleUuid } from "@/mock";
 
 import {
   buildEntries,
+  countAttention,
   countBelowMinStock,
   countWarnings,
   DEFAULT_SORT,
@@ -17,6 +18,7 @@ import {
   matchesSearch,
   nextSort,
   NO_FILTER,
+  packageGroups,
   reuseGroups,
   searchTokens,
   SORT_CHOICES,
@@ -25,6 +27,7 @@ import {
   sortOrderOf,
   stockGroups,
   warningGroups,
+  withoutRecalls,
   zoneFill,
   type StockEntry,
 } from "./model";
@@ -456,6 +459,80 @@ describe("warningGroups", () => {
 
   it("ist leer, wenn nichts abläuft", () => {
     expect(warningGroups(entries([pkg("A2B3C", RICE, CELLAR, 132), pkg("G7G7G", CHEESE, FRIDGE, null)]), ZONES)).toEqual([]);
+  });
+});
+
+describe("Rückrufe", () => {
+  // Reis: eine Packung zum Prüfen und eine zurückgerufene in verschiedenen Chargen. Käse: abgelaufen und zurückgerufen.
+  const recalled = (levels: Record<string, RecallLevel>) => buildEntries(PACKAGES, PRODUCTS, ZONES, SETTINGS, TODAY, new Map(Object.entries(levels)));
+  const all = recalled({ A2B3C: "check", B7K9M: "recall", F6F6F: "recall" });
+
+  it("stehen an der Packung neben der Warnstufe und ändern weder sie noch die Zahl der Warnungen oder den Filter", () => {
+    expect(all.filter((entry) => entry.recall !== null).map((entry) => [entry.pkg.id, entry.recall, entry.state])).toEqual([
+      ["A2B3C", "check", "ok"],
+      ["B7K9M", "recall", "ok"],
+      ["F6F6F", "recall", "expired"],
+    ]);
+    expect(all.map((entry) => ({ ...entry, recall: null }))).toEqual(entries());
+    expect(countWarnings(all)).toEqual(countWarnings(entries()));
+    expect(filterEntries(all, { ...NO_FILTER, expiring: true }).map((entry) => entry.pkg.id).sort()).toEqual(["D4D4D", "F6F6F", "H8H8H"]);
+  });
+
+  it("zählt jede Packung mit Warnung oder Hinweis einmal und nennt die höchste Stufe", () => {
+    // Drei mit Warnung, drei mit Hinweis; der Käse ist beides.
+    expect(countAttention(all)).toEqual({ total: 5, recalled: 3, recall: "recall" });
+    expect(countAttention(recalled({ A2B3C: "check" }))).toEqual({ total: 4, recalled: 1, recall: "check" });
+    expect(countAttention(entries())).toEqual({ total: countWarnings(entries()).total, recalled: 0, recall: null });
+  });
+
+  it("geben Zeile und Charge die höchste Stufe ihrer Packungen", () => {
+    const rice = groupByProduct(all, ZONES).find((group) => group.title === "Basmati Reis");
+    expect(rice?.recall).toBe("recall");
+    expect(rice?.batches.map((batch) => [batch.ids, batch.recall])).toEqual([
+      [["C1C1C"], null],
+      [["A2B3C", "A2B3D"], "check"],
+      [["B7K9M"], "recall"],
+    ]);
+    // Zeigt ein Filter nur einen Teil, gilt, was da steht.
+    const shelf = groupByProduct(filterEntries(all, { ...NO_FILTER, zone_id: SHELF.id }), ZONES);
+    expect(shelf.map((group) => [group.title, group.recall])).toEqual([["Basmati Reis", null]]);
+    expect(groupByProduct(all, ZONES).find((group) => group.title === "Butter")?.recall).toBeNull();
+  });
+
+  it("bauen ihre Zeile neu, wenn ein Hinweis kommt, sich ändert oder geht", () => {
+    const steps = [recalled({}), recalled({ D4D4D: "check" }), recalled({ D4D4D: "recall" }), recalled({})].map((step) => groupByProduct(step, ZONES));
+    let shown = steps[0] ?? [];
+    for (const [step, level] of [[1, "check"], [2, "recall"], [3, null]] as const) {
+      const before = new Map(shown.map((group) => [group.product_id, group]));
+      shown = reuseGroups(before, steps[step] ?? []);
+      const butter = shown.find((group) => group.product_id === BUTTER.id);
+      expect(butter?.recall).toBe(level);
+      expect(butter).not.toBe(before.get(BUTTER.id));
+    }
+  });
+
+  it("nehmen eine Packung aus den Zutaten, gleich welche Stufe", () => {
+    const usable = groupByProduct(withoutRecalls(all), ZONES);
+    expect(usable.map((group) => [group.title, group.count, group.critical])).toEqual([
+      [sampleBarcode(40), 1, addDays(TODAY, 10)],
+      ["Basmati Reis", 2, addDays(TODAY, 132)],
+      ["Butter", 2, addDays(TODAY, 4)],
+      // Übrig bleibt die Packung ohne MHD.
+      ["Käse", 1, null],
+    ]);
+  });
+
+  it("fassen ihre Packungen je Produkt und MHD zusammen, das früheste zuerst, ohne MHD zuletzt", () => {
+    const groups = packageGroups(entries(), ZONES);
+    expect(groups.map((group) => [group.title, group.best_before, group.state, group.days, group.ids])).toEqual([
+      ["Käse", addDays(TODAY, -3), "expired", -3, ["F6F6F"]],
+      ["Butter", addDays(TODAY, 4), "soon", 4, ["D4D4D"]],
+      [sampleBarcode(40), addDays(TODAY, 10), "soon", 10, ["H8H8H"]],
+      ["Butter", addDays(TODAY, 18), "ok", 18, ["E5E5E"]],
+      ["Basmati Reis", addDays(TODAY, 132), "ok", 132, ["C1C1C", "A2B3C", "A2B3D"]],
+      ["Basmati Reis", addDays(TODAY, 135), "ok", 135, ["B7K9M"]],
+      ["Käse", null, "none", null, ["G7G7G"]],
+    ]);
   });
 });
 

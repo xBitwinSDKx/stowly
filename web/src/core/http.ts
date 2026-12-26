@@ -24,6 +24,7 @@ import {
   type PushSubscriptionInput,
   type PushTestResult,
   type PushTestStatus,
+  type RecallState,
   type ServerConfig,
   type ServerConfigChanges,
   type ServerHealth,
@@ -541,6 +542,36 @@ function isStats(value: unknown): value is Stats {
     Array.isArray(value.zones) &&
     value.zones.every((zone) => isRecord(zone) && typeof zone.zone_id === "string" && typeof zone.name === "string" && isCount(zone.consumed) && isCount(zone.discarded))
   );
+}
+
+const RECALL_TEXTS = ["key", "title", "url", "date"] as const;
+const RECALL_TEXTS_OR_NULL = ["reason", "manufacturer", "best_before", "lots"] as const;
+const isTextList = (value: unknown): boolean => Array.isArray(value) && value.every(isText);
+
+/**
+ * Die Hinweise auf Rückrufe (`SyncResponse.recalls`, seit 0.9.0) aus einer Antwort oder aus der Datenbank. Was nicht
+ * so aussieht, ist null wie ein fehlendes Feld: An einem Zusatz scheitert weder der Abgleich noch die Anzeige.
+ */
+export function readRecalls(value: unknown): RecallState | null {
+  const valid =
+    isRecord(value) &&
+    isTextOrNull(value.checked_at) &&
+    (value.problem === null || value.problem === "unreachable" || value.problem === "format") &&
+    isCount(value.reports) &&
+    isCount(value.compared) &&
+    isCount(value.more) &&
+    Array.isArray(value.hits) &&
+    value.hits.every(
+      (hit) =>
+        isRecord(hit) &&
+        (hit.level === "recall" || hit.level === "check") &&
+        (hit.basis === "barcode" || hit.basis === "name") &&
+        RECALL_TEXTS.every((key) => isText(hit[key])) &&
+        RECALL_TEXTS_OR_NULL.every((key) => isTextOrNull(hit[key])) &&
+        isTextList(hit.package_ids) &&
+        isTextList(hit.dismissed_ids),
+    );
+  return valid ? (value as unknown as RecallState) : null;
 }
 
 /** Grobe Prüfung der Form, bevor eine Antwort die lokale Kopie verändern darf. */

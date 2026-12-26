@@ -1,6 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 
 import { formatTimestamp, isCoreError, PUSH_TEST_INTERVAL_S, ROUTES, setupPath, useCore, useLive, type PushState, type PushTestResult } from "@/contract";
+import { useFeatures } from "@/app/features";
 import { errorText, ListRow, Notice, timeAgo, useNow, type NoticeTone } from "@/ui";
 import { Button, ButtonLink, useToast } from "@/ui/base";
 import { BellOffIcon, BellRingIcon, SendIcon, SettingsIcon, ShareIcon } from "@/ui/icons";
@@ -14,15 +15,19 @@ export interface PushText {
   hint: string;
 }
 
-const DAILY =
-  "Höchstens eine Nachricht am Tag, zur Uhrzeit unter „Haushalt“, und nur, wenn seit der letzten etwas neu bald abläuft oder abgelaufen ist. Gilt nur für dieses Gerät.";
+const DAILY = "Höchstens eine Nachricht am Tag, zur Uhrzeit unter „Haushalt“, und nur, wenn seit der letzten etwas neu bald abläuft oder abgelaufen ist.";
+const VERSION = "Dazu eine je neuer Version von Stowly.";
+const RECALLS_AND_VERSION = "Dazu eine, sobald ein neuer Rückruf zum Bestand passt, und eine je neuer Version von Stowly.";
+const THIS_DEVICE = "Gilt nur für dieses Gerät.";
 
 /**
  * Die Zeile „Benachrichtigungen" je Zustand (`core.push.state`, docs/integrationen.md, Abschnitt 4).
  * Wo es nicht geht, sagt sie warum, statt einen Knopf zu zeigen, der nichts tut.
  * @param secureContext `app.state.secure_context`: Ohne sicheren Kontext gibt es kein Push.
+ * @param recalls prüft der Server Rückrufe? Dann kommen auch dazu Nachrichten (seit 0.9.0).
  */
-export function describePush(state: PushState | undefined, secureContext: boolean | undefined): PushText {
+export function describePush(state: PushState | undefined, secureContext: boolean | undefined, recalls = false): PushText {
+  const messages = `${DAILY} ${recalls ? RECALLS_AND_VERSION : VERSION} ${THIS_DEVICE}`;
   switch (state) {
     case undefined:
       return { value: "wird geprüft", hint: "Ob dieser Browser Benachrichtigungen kann, wird gerade geprüft." };
@@ -44,9 +49,9 @@ export function describePush(state: PushState | undefined, secureContext: boolea
         hint: "Der Server ist noch nicht für Benachrichtigungen eingerichtet: Es fehlt die Kontakt-Adresse für die Push-Dienste. Sie lässt sich in der Einrichtung unter „Benachrichtigungen“ eintragen.",
       };
     case "off":
-      return { value: "aus", hint: DAILY };
+      return { value: "aus", hint: messages };
     case "on":
-      return { value: "an", hint: DAILY };
+      return { value: "an", hint: messages };
     case "denied":
       return {
         value: "blockiert",
@@ -114,6 +119,8 @@ export function PushSetting({ integrations, setupLink = true }: { integrations: 
   const state = useLive(core.push.state);
   const app = useLive(core.app.state);
   const online = useLive(core.sync.status)?.online;
+  const recalls = useLive(core.data.recalls);
+  const features = useFeatures();
   const now = useNow();
   const [busy, setBusy] = useState<"enable" | "disable" | "test" | null>(null);
   const [message, setMessage] = useState<PushMessage | null>(null);
@@ -130,7 +137,7 @@ export function PushSetting({ integrations, setupLink = true }: { integrations: 
     }
   }, [refocus, busy, state]);
 
-  const text = describePush(state, app?.secure_context);
+  const text = describePush(state, app?.secure_context, features.recalls && Boolean(recalls));
   const offline = online === false;
   const push = integrations.status === "ready" ? integrations.value.push : null;
 

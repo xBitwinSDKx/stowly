@@ -70,13 +70,14 @@ export interface NotificationLike {
 }
 
 /**
- * Ziel nach der Kennung (`tag`) der Mitteilung (docs/integrationen.md 4.6, 4.9, 10.2): der letzte
+ * Ziel nach der Kennung (`tag`) der Mitteilung (docs/integrationen.md 4.6, 4.9, 10.2, 15.6): der letzte
  * Rückfall, wenn der Browser beim Tipp weder `navigate` noch `data` mitgibt.
  */
 const TAG_TARGETS: Readonly<Record<string, string>> = {
   "stowly-daily": PUSH_PATHS.daily,
   "stowly-test": PUSH_PATHS.test,
   "stowly-update": PUSH_PATHS.update,
+  "stowly-recall": PUSH_PATHS.recalls,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -172,9 +173,9 @@ async function openApp(clients: ClientsLike, url: string, origin: string): Promi
   const client = windows.find((candidate) => candidate.focused) ?? windows.find((candidate) => candidate.visibilityState === "visible") ?? windows[0];
   if (client) {
     try {
-      if (client.url !== url) {
-        client.postMessage({ type: NAVIGATE_MESSAGE, url });
-      }
+      // Immer schicken: `client.url` nennt die Adresse, mit der das Fenster geöffnet wurde, nicht die jetzige. Ob die
+      // App schon dort ist, weiß nur sie (`useNotificationNavigation`).
+      client.postMessage({ type: NAVIGATE_MESSAGE, url });
       // Nach vorn holen, ohne darauf zu warten: Ein Fenster, das sich nicht holen lässt, ist trotzdem geführt.
       void client.focus().then(
         () => undefined,

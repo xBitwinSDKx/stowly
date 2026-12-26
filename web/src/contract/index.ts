@@ -8,7 +8,9 @@
  *   ids.ts, qr.ts, barcode.ts, time.ts, mhd.ts, labels.ts   gemeinsame Regeln als Funktionen
  *   shopping.ts  Mindestbestand und Einkaufsliste (Stufe 2)
  *   fifo.ts      welche Packung als Nächstes dran ist (Stufe 2)
+ *   recalls.ts   Hinweise auf Rückrufe und der Bestand (seit 0.9.0)
  *   input.ts     Eingabegrenzen und ihre Prüfung, gemeinsam für Kern und Attrappe
+ *   wlan.ts      Prüfregeln für das eigene WLAN des Pi, auch für den Dialog (seit 0.9.0)
  *   routes.ts    Adressen der Ansichten
  *   platform.ts  auf welchem Gerät die App läuft (iPhone, Android, Windows, Mac)
  *   react.tsx    Anbindung an React
@@ -25,9 +27,11 @@ export * from "./mhd";
 export * from "./platform";
 export * from "./qr";
 export * from "./react";
+export * from "./recalls";
 export * from "./routes";
 export * from "./shopping";
 export * from "./time";
+export * from "./wlan";
 
 /** Version der Web-App, beim Bauen eingesetzt. */
 export const APP_VERSION: string = __APP_VERSION__;

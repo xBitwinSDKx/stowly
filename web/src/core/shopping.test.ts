@@ -295,6 +295,8 @@ describe("Neueres Protokoll beim Server", () => {
   it("sucht bei 409 mit höherer Version des Servers sofort nach einer neuen App", async () => {
     let checks = 0;
     const harness = await signedIn({ core: { checkForUpdate: () => (checks += 1) } });
+    // Der erste Kontakt mit einer anderen Version sucht schon selbst (update.test.ts).
+    checks = 0;
     harness.server.protocol = PROTOCOL_VERSION + 1;
     await harness.core.sync.now();
     expect(value(harness.core.sync.status).last_error?.code).toBe("protocol_mismatch");
@@ -304,6 +306,7 @@ describe("Neueres Protokoll beim Server", () => {
   it("nicht, wenn der Server älter ist", async () => {
     let checks = 0;
     const harness = await signedIn({ core: { checkForUpdate: () => (checks += 1) } });
+    checks = 0;
     harness.server.protocol = PROTOCOL_VERSION - 1;
     await harness.core.sync.now();
     expect(value(harness.core.sync.status).last_error?.code).toBe("protocol_mismatch");

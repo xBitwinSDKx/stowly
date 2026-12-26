@@ -4,6 +4,7 @@ import { useNavigate, useParams } from "react-router";
 import { ROUTES, setupPath, setupStepOf, type PiPairing, type SetupStepKey } from "@/contract";
 import { PageLoading, usePageTitle } from "@/app/Page";
 import { SETUP_LATER_FLAG } from "@/app/setupAutoOpen";
+import { rememberRunning, runningPairing } from "@/features/printers/reported";
 import { errorText, Logo, Notice, useUiFlag } from "@/ui";
 import { Button, ButtonLink, IconButton, useToast } from "@/ui/base";
 import { CloseIcon, CloudOffIcon, SkipIcon, WarningIcon } from "@/ui/icons";
@@ -39,7 +40,11 @@ export function SetupPage() {
   const { step: slug } = useParams();
   const setup = useSetup();
   const [, setLater] = useUiFlag(SETUP_LATER_FLAG, false);
-  const [pairing, setPairing] = useState<PiPairing | null>(null);
+  // Richtet sich der Pi ein, zeigt auch die Druckerseite diese Kopplung wieder und umgekehrt: Ein neuer Code bräche sie ab.
+  const [pairing, setPairing] = useState<PiPairing | null>(() => runningPairing(null));
+  useEffect(() => {
+    rememberRunning(pairing?.state === "installing" ? pairing : null);
+  }, [pairing]);
   const [skipping, setSkipping] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const secure = securePage();

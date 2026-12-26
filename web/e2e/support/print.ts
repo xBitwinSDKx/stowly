@@ -4,7 +4,7 @@
  * - der eigenständige Druckdienst (`python -m stowly_print serve`), wie er auf dem Raspberry Pi
  *   läuft, als eigener Prozess mit dem Bild-Treiber: freier Port, nur HTTP auf 127.0.0.1,
  *   eigenes Verzeichnis für die Etiketten, Auftragsspeicher im Arbeitsspeicher (jeder Start ein
- *   neuer Lauf mit neuer `boot_id`);
+ *   neuer Lauf mit neuer `boot_id`); auf Wunsch wie auf einem Pi, der sein WLAN einrichten kann (`wlan`);
  * - der Druckdienst im Server unter `/print`: Drucker mit Bild-Treiber schreiben ihre Etiketten
  *   nach `<Datenverzeichnis>/print/images`.
  *
@@ -14,13 +14,15 @@
  * selben Verzeichnis (`hang`, `abort`, `fail:<code>`), ohne Neustart.
  */
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { inject } from "vitest";
 
 import type { ServiceHealth } from "@/contract";
 
+import { makeCertificate } from "./pi";
 import { killTree } from "./process";
 import { freePort, isListening, pythonPath, sleep, type ServerHandle } from "./server";
 
@@ -31,6 +33,8 @@ const STOP_TIMEOUT_MS = 10_000;
 export const PRINT_TOKEN = "e2e-druckdienst-0123456789";
 /** Name des einen Druckers im Dienst; er ist der Standarddrucker. */
 export const PRINTER_NAME = "bild";
+/** Der Druckdienst samt einem Ersatz für den WLAN-Helfer. */
+const WLAN_HELPER = fileURLToPath(new URL("./wlan_helper.py", import.meta.url));
 
 /** Wie sich der Bild-Treiber verhalten soll; null = normal. */
 export type Simulation = "hang" | "abort" | `fail:${string}` | null;
@@ -68,6 +72,8 @@ export function serverImageDir(server: ServerHandle): string {
 export interface PrintServiceHandle {
   /** Adresse ohne Schrägstrich am Ende, z. B. "http://127.0.0.1:53124". */
   readonly url: string;
+  /** Derselbe Dienst über HTTPS; leer ohne `wlan`. */
+  readonly httpsUrl: string;
   readonly port: number;
   readonly token: string;
   /** Wohin der Bild-Treiber schreibt. */
@@ -83,6 +89,8 @@ export interface PrintServiceHandle {
   /** Beendet den Prozess hart, wie ein Stromausfall am Pi. */
   stop(): Promise<void>;
   output(): string;
+  /** Das eigene WLAN, wie der Helfer es gespeichert hat (`access-point.conf`); null = keins eingerichtet. */
+  wlanSetup(): string | null;
   /** Beendet den Prozess und löscht das Verzeichnis. */
   dispose(): Promise<void>;
 }
@@ -90,6 +98,11 @@ export interface PrintServiceHandle {
 export interface PrintServiceOptions {
   /** Ursprünge der App, die direkt drucken dürfen. */
   origins?: string[];
+  /**
+   * Wie auf einem Pi mit WLAN-Helfer: Den Helfer ersetzt support/wlan_helper.py, und der Dienst spricht auch HTTPS
+   * (`httpsUrl`). Sein Log zeigt dabei alles (Stufe debug).
+   */
+  wlan?: boolean;
 }
 
 const running = new Set<ChildProcess>();
@@ -105,18 +118,27 @@ export async function startPrintService(options: PrintServiceOptions = {}): Prom
   const pidFile = `${home}.pid`;
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
+  const https: string[] = [];
+  let httpsUrl = "";
+  if (options.wlan) {
+    makeCertificate(home);
+    const httpsPort = await freePort();
+    httpsUrl = `https://127.0.0.1:${httpsPort}`;
+    https.push("[https]", "enabled = true", 'host = "127.0.0.1"', `port = ${String(httpsPort)}`, 'certificate = "pi.crt"', 'key = "pi.key"', "");
+  }
   const origins = (options.origins ?? []).map((origin) => JSON.stringify(origin)).join(", ");
   writeFileSync(
     join(home, "stowly-print.toml"),
     [
       `token = ${JSON.stringify(PRINT_TOKEN)}`,
       `origins = [${origins}]`,
-      'log_level = "warning"',
+      `log_level = "${options.wlan ? "debug" : "warning"}"`,
       "",
       "[http]",
       'host = "127.0.0.1"',
       `port = ${String(port)}`,
       "",
+      ...https,
       "[[printers]]",
       `name = ${JSON.stringify(PRINTER_NAME)}`,
       'driver = "image"',
@@ -138,8 +160,8 @@ export async function startPrintService(options: PrintServiceOptions = {}): Prom
   let child: ChildProcess | null = null;
   const isRunning = () => child !== null && child.exitCode === null && child.signalCode === null;
 
-  async function health(): Promise<ServiceHealth> {
-    const response = await fetch(`${url}/v1/health`, { signal: AbortSignal.timeout(2_000) });
+  async function health(base = url): Promise<ServiceHealth> {
+    const response = await fetch(`${base}/v1/health`, { signal: AbortSignal.timeout(2_000) });
     if (!response.ok) {
       throw new Error(`Druckdienst antwortet mit ${response.status}`);
     }
@@ -158,7 +180,8 @@ export async function startPrintService(options: PrintServiceOptions = {}): Prom
         }
       });
     }
-    const started = spawn(python, ["-P", "-m", "stowly_print", "serve", "--config", "stowly-print.toml"], {
+    const program = options.wlan ? [WLAN_HELPER] : ["-m", "stowly_print"];
+    const started = spawn(python, ["-P", ...program, "serve", "--config", "stowly-print.toml"], {
       cwd: home,
       env,
       stdio: ["ignore", "pipe", "pipe"],
@@ -178,7 +201,8 @@ export async function startPrintService(options: PrintServiceOptions = {}): Prom
         throw new Error(`Der Druckdienst hat sich beim Start beendet (Code ${String(started.exitCode)}).\n${lines.join("")}`);
       }
       try {
-        if ((await health()).app === "stowly-print") {
+        // Die beiden Zugänge öffnen sich nicht zugleich.
+        if ((await health()).app === "stowly-print" && (httpsUrl === "" || (await health(httpsUrl)).app === "stowly-print")) {
           return;
         }
       } catch {
@@ -220,8 +244,10 @@ export async function startPrintService(options: PrintServiceOptions = {}): Prom
     rmSync(home, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 
+  const setupFile = join(home, "access-point.conf");
   const handle: PrintServiceHandle = {
     url,
+    httpsUrl,
     port,
     token: PRINT_TOKEN,
     imageDir,
@@ -230,10 +256,11 @@ export async function startPrintService(options: PrintServiceOptions = {}): Prom
     },
     printed: () => printedIn(imageDir),
     simulate: (mode) => simulateIn(imageDir, mode),
-    health,
+    health: () => health(),
     start,
     stop,
     output: () => lines.join(""),
+    wlanSetup: () => (existsSync(setupFile) ? readFileSync(setupFile, "utf8") : null),
     dispose,
   };
   try {

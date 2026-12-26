@@ -11,6 +11,7 @@ import table from "@/ui/Table.module.css";
 import styles from "./BatchPanel.module.css";
 import type { StockDialogs } from "./dialogs";
 import type { Batch, ProductGroup } from "./model";
+import { RecallBadge } from "./recalls";
 
 /** Die Chargen-Ansicht öffnet Dialoge, mehr braucht sie von ihnen nicht. */
 type DialogOpener = Pick<StockDialogs, "open">;
@@ -61,8 +62,9 @@ function minStockText(group: ProductGroup): string | null {
 /**
  * Die aufgeklappte Chargen-Ansicht unter einer Zeile der Bestandsliste:
  * eine Zeile je Kombination aus MHD und Zone, mit Menge und Packungs-IDs.
- * Die Charge, die als Nächstes dran ist, trägt eine Marke; „Auf die Einkaufsliste" setzt das Produkt
- * auf die Liste oder sagt, dass es dort schon steht (seit 0.8.0 nur mit eingeschalteter Einkaufsliste).
+ * Die Charge, die als Nächstes dran ist, trägt eine Marke, seit 0.9.0 auch eine mit Hinweis auf einen
+ * Rückruf. „Auf die Einkaufsliste" setzt das Produkt auf die Liste oder sagt, dass es dort schon steht
+ * (seit 0.8.0 nur mit eingeschalteter Einkaufsliste).
  * Am Handy steht das im Menü „⋯“ der Zeile, ebenso „Weitere einlagern“ (`ProductMenu`).
  * „Entnehmen" nimmt eine einzelne Packung sofort; bei mehreren fragt das Blatt „Welche?".
  */
@@ -72,6 +74,18 @@ export function BatchPanel({ id, group, multiZone, wide, image, dialogs, onColla
   // Die nächste Charge zu markieren lohnt sich nur, wenn es mehr als eine gibt.
   const markNext = group.batches.length > 1;
   const minStock = minStockText(group);
+
+  /** Das MHD einer Charge mit ihren Marken, in Tabelle und Liste gleich. */
+  function when(batch: Batch) {
+    return (
+      <span className={styles.when}>
+        <ExpiryLabel date={batch.best_before} state={batch.state} days={batch.days} detail emptyText="ohne MHD" />
+        <RecallBadge level={batch.recall} />
+        {/* „als Nächstes verbrauchen“ widerspräche dem Rückruf daneben. */}
+        {markNext && batch.next && batch.recall === null ? <NextBadge /> : null}
+      </span>
+    );
+  }
 
   /** @param narrow am Handy: „Etikett" nur als Symbol, damit „Bearbeiten" und „Entnehmen" ihren Platz behalten */
   function actions(batch: Batch, narrow = false) {
@@ -161,12 +175,7 @@ export function BatchPanel({ id, group, multiZone, wide, image, dialogs, onColla
           <tbody>
             {group.batches.map((batch) => (
               <tr key={batch.key}>
-                <td className={cx(table.td, table.narrow)}>
-                  <span className={styles.when}>
-                    <ExpiryLabel date={batch.best_before} state={batch.state} days={batch.days} detail emptyText="ohne MHD" />
-                    {markNext && batch.next ? <NextBadge /> : null}
-                  </span>
-                </td>
+                <td className={cx(table.td, table.narrow)}>{when(batch)}</td>
                 <td className={cx(table.td, table.num, table.narrow)}>{batch.count}</td>
                 {multiZone ? (
                   <td className={cx(table.td, table.narrow)}>
@@ -188,10 +197,7 @@ export function BatchPanel({ id, group, multiZone, wide, image, dialogs, onColla
           {group.batches.map((batch) => (
             <li key={batch.key} className={styles.item}>
               <div className={styles.itemHead}>
-                <span className={styles.when}>
-                  <ExpiryLabel date={batch.best_before} state={batch.state} days={batch.days} detail emptyText="ohne MHD" />
-                  {markNext && batch.next ? <NextBadge /> : null}
-                </span>
+                {when(batch)}
                 <span className={styles.amount}>
                   <span className="tabular">{batch.count}</span> ×
                 </span>

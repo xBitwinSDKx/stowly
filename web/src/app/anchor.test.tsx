@@ -1,10 +1,11 @@
 /**
  * Der Sprung zu einem Abschnitt (`useAnchor`): Er wartet auf sein Ziel, hält es fest, solange die Seite
- * noch wächst, und lässt los, sobald jemand selbst scrollt. Dazu jeder Verweis mit „#“, den die App hat.
+ * noch wächst, und lässt los, sobald jemand selbst scrollt. Bei „Zurück“ hält er ebenso die gemerkte Stelle.
+ * Dazu jeder Verweis mit „#“, den die App hat.
  */
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { createMemoryRouter, Outlet } from "react-router";
+import { createMemoryRouter, Outlet, ScrollRestoration } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -33,8 +34,13 @@ class FakeResizeObserver {
   }
 }
 
+/** Wohin die Seite gescrollt wurde, vom Router und vom Haken. */
+const scrollTo = vi.fn();
+
 beforeEach(() => {
   jumps = [];
+  scrollTo.mockClear();
+  vi.stubGlobal("scrollTo", scrollTo);
   Element.prototype.scrollIntoView = function (this: Element, options) {
     if (typeof options === "object" && options.block === "start") {
       jumps.push(this);
@@ -56,7 +62,12 @@ function open(start: string, present = true) {
   let show: (version: number) => void = () => undefined;
   function Frame() {
     useAnchor();
-    return <Outlet />;
+    return (
+      <>
+        <Outlet />
+        <ScrollRestoration />
+      </>
+    );
   }
   function Target() {
     const [version, setVersion] = useState(present ? 1 : 0);
@@ -161,6 +172,34 @@ describe("useAnchor", () => {
     expect(jumps).toHaveLength(1);
   });
 
+  it.each([TARGET, "/seite"])("holt bei „Zurück“ zu %s die gemerkte Stelle nach, solange die Seite noch wächst, bis jemand eingreift", async (address) => {
+    const app = open("/");
+    await app.go(address);
+    vi.stubGlobal("scrollY", 2_500);
+    await app.go("/");
+    vi.stubGlobal("scrollY", 0);
+    scrollTo.mockClear();
+    await app.back();
+    // Der Router stellt sie einmal her. Danach wächst die Seite: Der Haken bleibt dran.
+    const once = scrollTo.mock.calls.length;
+    expect(scrollTo).toHaveBeenLastCalledWith(0, 2_500);
+    FakeResizeObserver.resize();
+    expect(scrollTo.mock.calls.slice(once)).toEqual([[0, 2_500]]);
+    fireEvent.wheel(document.body);
+    FakeResizeObserver.resize();
+    expect(scrollTo).toHaveBeenCalledTimes(once + 1);
+  });
+
+  it("hält beim Wechsel zu einer anderen Ansicht keine Stelle: Sie beginnt oben", async () => {
+    const app = open("/seite");
+    vi.stubGlobal("scrollY", 2_500);
+    await app.go("/");
+    scrollTo.mockClear();
+    await app.go("/seite");
+    expect(FakeResizeObserver.observing.size).toBe(0);
+    expect(scrollTo.mock.calls).not.toContainEqual([0, 2_500]);
+  });
+
   it("springt beim Start der App, aber nicht, wenn jemand zu dieser Adresse zurückkommt", async () => {
     const app = open(TARGET);
     expect(jumps).toHaveLength(1);
@@ -190,16 +229,24 @@ describe("useAnchor", () => {
   });
 });
 
+describe("Neuladen", () => {
+  it("springt wieder zum Abschnitt: Der Eintrag im Verlauf trägt dann seinen alten Schlüssel", async () => {
+    renderApp({}, PUSH_PATHS.update, { usr: null, key: "abcd1234", idx: 1 });
+    await waitFor(() => expect(jumps.at(-1)?.id).toBe("aktualisierung"));
+  });
+});
+
 describe("Verweise in der App", () => {
   it.each([
     PUSH_PATHS.update,
+    PUSH_PATHS.recalls,
     `${ROUTES.settings}#app`,
     `${ROUTES.settings}#funktionen`,
     `${ROUTES.settings}#ki`,
     `${ROUTES.settings}#ki-datenschutz`,
     `${ROUTES.printers}#etiketten`,
   ])("%s kommt an", async (path) => {
-    renderApp({}, path);
+    renderApp({ scenarios: ["recalls"] }, path);
     await waitFor(() => expect(jumps.at(-1)?.id).toBe(path.split("#")[1]));
   });
 });

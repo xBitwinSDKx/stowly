@@ -218,6 +218,17 @@ describe("BestBeforeField", () => {
     expect(screen.queryByRole("button", { name: "MHD leeren" })).not.toBeInTheDocument();
   });
 
+  it("leert das Feld auch mit der Tastatur: Der Fokus geht vom ✕ ins Feld, und was man danach tippt, kommt an", async () => {
+    render(<Example initial="2503" />);
+    await userEvent.click(screen.getByLabelText("MHD"));
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "MHD leeren" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.getByLabelText("MHD")).toHaveFocus();
+    await userEvent.keyboard("0327");
+    expect(screen.getByLabelText("MHD")).toHaveValue("0327");
+  });
+
   it("beschreibt nur gültige Daten", () => {
     expect(describeBestBefore({ kind: "empty" }, TODAY)).toBeNull();
     expect(describeBestBefore({ kind: "invalid" }, TODAY)).toBeNull();

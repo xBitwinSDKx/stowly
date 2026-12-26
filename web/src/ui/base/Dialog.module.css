@@ -43,6 +43,8 @@
 
 .title {
   min-width: 0;
+  /* Ein langes Wort im Namen eines Produkts liefe sonst unter das ✕. */
+  overflow-wrap: anywhere;
   font-size: var(--text-lg);
 }
 

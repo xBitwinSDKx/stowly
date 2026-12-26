@@ -1,4 +1,4 @@
-import type { ServiceCertificate, ServiceHealth } from "@/contract";
+import type { PiPairing, ServiceCertificate, ServiceHealth } from "@/contract";
 
 /**
  * Seit 0.8.0: was ein Pi beim letzten erfolgreichen Prüfen in dieser Sitzung über sein Zertifikat
@@ -107,8 +107,30 @@ export function certificatePaired(printerId: string, pairingId: string): void {
   }
 }
 
+let running: PiPairing | null = null;
+
+/**
+ * Seit 0.9.0: die Kopplung, bei der sich der Pi gerade einrichtet; null, wenn keine läuft. Geht der Dialog zu
+ * oder verlässt man die Seite, zeigt das nächste Öffnen sie wieder: Ein neuer Code bräche sie ab.
+ */
+export function rememberRunning(pairing: PiPairing | null): void {
+  running = pairing;
+}
+
+/**
+ * Die gemerkte Kopplung, solange ihr Code gilt. Mit `printerId` („Neu koppeln“ an diesem Drucker) nur seine: Zeigte
+ * der Dialog dort die eines anderen, gälte auch der nächste Code dem anderen.
+ */
+export function runningPairing(printerId: string | null): PiPairing | null {
+  if (running === null || Date.parse(running.expires_at) <= Date.now()) {
+    return null;
+  }
+  return printerId === null || printerId === running.printer_id ? running : null;
+}
+
 /** Vergisst alles Gemeldete und alle Kopplungen (Tests). */
 export function forgetCertificates(): void {
   reported.clear();
   pairings.clear();
+  running = null;
 }

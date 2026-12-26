@@ -96,6 +96,13 @@ describe("Grund und Aufrufe", () => {
     expect(removalPlan(entries, [fresh ?? ""])).toEqual([{ reason: "consumed", ids: [fresh] }]);
   });
 
+  it("nimmt einen vorgegebenen Grund für alle, ob abgelaufen oder nicht", () => {
+    const { entries } = setup();
+    const oats = idsOf(entries, "Haferflocken");
+    expect(oats).toHaveLength(2);
+    expect(removalPlan(entries, oats, "discarded")).toEqual([{ reason: "discarded", ids: oats }]);
+  });
+
   it("lässt weg, was nicht mehr im Bestand ist: Für eine entnommene Packung änderte remove nur den Grund", () => {
     const { core, entries } = setup();
     const removed = value(core.data.removedPackages)[0]?.id ?? "";
@@ -173,6 +180,14 @@ describe("removePackages", () => {
     expect(toast.shown).toHaveLength(1);
     expect(toast.shown[0]).toMatchObject({ message: "„Haferflocken“ gelöscht", action: { label: "Rückgängig" } });
     expect(value(core.data.packages).filter((pkg) => oats.includes(pkg.id))).toHaveLength(1);
+  });
+
+  it("bucht mit vorgegebenem Grund alles in einem Aufruf", async () => {
+    const { core, entries } = setup();
+    const remove = vi.spyOn(core.stock, "remove");
+    const oats = idsOf(entries, "Haferflocken");
+    await removePackages({ core, toast: fakeToast().api, entries, shopping: false }, oats, "take", "discarded");
+    expect(remove.mock.calls).toEqual([[oats, "discarded"]]);
   });
 
   it("tut nichts, wenn keine der Packungen mehr im Bestand ist", async () => {

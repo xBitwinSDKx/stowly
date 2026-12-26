@@ -10,7 +10,7 @@ import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { CoreError, cookPath, isOpenItem, ROUTES, type CookJob, type Live } from "@/contract";
+import { addDays, CoreError, cookPath, formatDate, isOpenItem, isPlaceholder, ROUTES, toLocalDate, type CookJob, type Live, type RecallLevel } from "@/contract";
 import { renderApp } from "@/app/render.test-setup";
 import { AI_KEY_LOST, sampleUuid, type MockCore, type MockScenario } from "@/mock";
 import { setTestViewport } from "@/ui/testing";
@@ -22,7 +22,9 @@ const IDS = {
   rice: sampleUuid(2, 1),
   spaghetti: sampleUuid(2, 2),
   tomatoes: sampleUuid(2, 3),
+  oats: sampleUuid(2, 5),
   flour: sampleUuid(2, 6),
+  salmon: sampleUuid(2, 8),
   butter: sampleUuid(2, 9),
 };
 
@@ -180,6 +182,89 @@ describe("Zutaten und Such-Links", () => {
     expect(link("Bei Cookidoo suchen").href).toContain("cookidoo.de");
     expect(await within(claude()).findByText(/gehen nur über den Stowly-Server, und der ist gerade nicht erreichbar/)).toBeInTheDocument();
     expect(within(claude()).queryByRole("button", { name: "Vorschläge von Claude" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Rückrufe", () => {
+  it("schickt zu den Rückrufen, wenn zu allem im Vorrat eine Meldung passt, statt „Nichts im Vorrat“ zu sagen", async () => {
+    const core = open(["recalls"]);
+    await ready();
+    recall(core, ["check", value(core.data.packages).map((pkg) => pkg.id)]);
+    expect(await screen.findByRole("heading", { name: "Erst die Rückrufe prüfen" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Zu den Rückrufen" })).toHaveAttribute("href", `${ROUTES.warnings}#rueckrufe`);
+    expect(screen.queryByRole("heading", { name: "Nichts im Vorrat" })).not.toBeInTheDocument();
+  });
+
+  it("spricht nicht von Rückrufen, wenn nur Produkte ohne Namen im Vorrat sind", async () => {
+    const core = open(["recalls"]);
+    await ready();
+    // Übrig bleibt das unbekannte Produkt: ein Barcode, zu dem noch kein Name da ist.
+    const unnamed = value(core.data.products).filter(isPlaceholder).map((product) => product.id);
+    const named = value(core.data.packages).filter((pkg) => !unnamed.includes(pkg.product_id));
+    await act(() => core.stock.remove(named.map((pkg) => pkg.id), "consumed"));
+    expect(value(core.data.packages).length).toBeGreaterThan(0);
+    expect(await screen.findByRole("heading", { name: "Nichts im Vorrat" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Erst die Rückrufe prüfen" })).not.toBeInTheDocument();
+    // Auch dann nicht, wenn zu ihm eine Meldung passt: „Nicht betroffen“ brächte keine Zutat zurück.
+    recall(core, ["check", value(core.data.packages).map((pkg) => pkg.id)]);
+    expect(screen.getByRole("heading", { name: "Nichts im Vorrat" })).toBeInTheDocument();
+  });
+
+  /** Die Packungen eines Produkts im Bestand, auf Wunsch nur die mit diesem MHD (Tage ab heute). */
+  function packageIds(core: MockCore, product: string, offset?: number): string[] {
+    const bestBefore = offset === undefined ? undefined : addDays(toLocalDate(new Date(NOW)), offset);
+    return value(core.data.packages)
+      .filter((pkg) => pkg.product_id === product && (bestBefore === undefined || pkg.best_before === bestBefore))
+      .map((pkg) => pkg.id);
+  }
+
+  /** Statt der Beispiel-Hinweise je einer für diese Packungen. */
+  function recall(core: MockCore, ...marked: [RecallLevel, string[]][]): void {
+    const recalls = value(core.data.recalls);
+    const hit = recalls?.hits[0];
+    if (!recalls || !hit) {
+      throw new Error("Die Attrappe hat keinen Hinweis");
+    }
+    act(() => core.control.setRecalls({ ...recalls, hits: marked.map(([level, ids], position) => ({ ...hit, key: `000000000000000${String(position)}`, level, package_ids: ids })) }));
+  }
+
+  it("sind keine Zutaten, weder von den Warnungen aus noch auf der Seite; andere Packungen des Produkts zählen weiter", async () => {
+    const core = open(["recalls"], ROUTES.warnings);
+    await screen.findByRole("heading", { name: "Warnungen", level: 1 });
+    const tomatoes = packageIds(core, IDS.tomatoes, 9);
+    // Eine von zweien mit demselben MHD: Die andere ist noch gut.
+    recall(core, ["check", tomatoes.slice(0, 1)]);
+    expect(link("Was koche ich daraus?")).toHaveAttribute("href", cookPath([IDS.butter, IDS.tomatoes, IDS.flour]));
+    // Das einzige Mehl und die Tomaten, die bald ablaufen; von diesen sind noch vier andere da.
+    recall(core, ["recall", packageIds(core, IDS.flour)], ["check", tomatoes]);
+    expect(link("Was koche ich daraus?")).toHaveAttribute("href", cookPath([IDS.butter, IDS.salmon, IDS.oats]));
+
+    await userEvent.click(within(screen.getByRole("navigation", { name: "Hauptnavigation" })).getByRole("link", { name: "Was koche ich?" }));
+    await ready();
+    expect(chips()).toEqual(["Butter", "Lachsfilet", "Haferflocken"]);
+    await userEvent.click(screen.getByRole("button", { name: "Zutat hinzufügen" }));
+    const picker = screen.getByRole("dialog", { name: "Zutat hinzufügen" });
+    const offered = within(within(picker).getByRole("list", { name: "Zutaten aus dem Vorrat" })).getAllByRole("button");
+    expect(offered.filter((option) => option.textContent.includes("Weizenmehl"))).toEqual([]);
+    expect(offered.find((option) => option.textContent.includes("Tomaten"))).toHaveTextContent(`MHD ${formatDate(addDays(toLocalDate(new Date(NOW)), 250))}`);
+  });
+
+  it("fallen aus der Wahl, wenn der Hinweis kommt, und kennzeichnen in den Vorschlägen das Produkt, das es betrifft", async () => {
+    const core = open(["ai-ready", "recalls"]);
+    await ready();
+    await ask();
+    const [card] = await within(claude()).findAllByRole("article");
+    const butter = within(card as HTMLElement).getByText("Butter").closest("li");
+    // Eine von zwei Packungen: Das Produkt bleibt, mit dem MHD der anderen.
+    recall(core, ["recall", packageIds(core, IDS.butter, 4)]);
+    expect(chips()).toEqual(["Butter", "Passierte Tomaten", "Weizenmehl"]);
+    expect(butter).toHaveTextContent(formatDate(addDays(toLocalDate(new Date(NOW)), 18)));
+    expect(butter).not.toHaveTextContent("Rückruf");
+    // Beide: Es ist noch da, aber nicht zum Kochen.
+    recall(core, ["recall", packageIds(core, IDS.butter)]);
+    expect(chips()).toEqual(["Passierte Tomaten", "Weizenmehl"]);
+    expect(butter).toHaveTextContent("Rückruf");
+    expect(butter).not.toHaveTextContent("nicht mehr im Bestand");
   });
 });
 

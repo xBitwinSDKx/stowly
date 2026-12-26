@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import { useState, type Ref } from "react";
+import { useId, useState, type Ref } from "react";
 
 import { daysBetween, formatDate, parseBestBefore } from "@/contract";
 
@@ -76,6 +76,7 @@ export function BestBeforeField({
   className,
   ref,
 }: BestBeforeFieldProps) {
+  const id = useId();
   const [left, setLeft] = useState(false);
   const input = readBestBefore(value, today);
   const understood = describeBestBefore(input, today);
@@ -95,6 +96,7 @@ export function BestBeforeField({
 
   return (
     <TextField
+      id={id}
       ref={ref}
       className={className}
       label={label}
@@ -116,8 +118,17 @@ export function BestBeforeField({
       onBlur={() => setLeft(true)}
       trailing={
         value !== "" && !disabled ? (
-          // Ohne preventDefault verlöre das Feld den Fokus, und am Handy schlösse sich die Tastatur.
-          <IconButton label="MHD leeren" size="sm" onMouseDown={(event) => event.preventDefault()} onClick={() => onChange("")}>
+          // Ohne preventDefault verlöre das Feld den Fokus, und am Handy schlösse sich die Tastatur. Kam der Fokus mit
+          // der Tastatur oder dem Screenreader auf das ✕, geht er zurück ins Feld: Das ✕ verschwindet mit dem Leeren.
+          <IconButton
+            label="MHD leeren"
+            size="sm"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              onChange("");
+              document.getElementById(id)?.focus();
+            }}
+          >
             <X />
           </IconButton>
         ) : undefined

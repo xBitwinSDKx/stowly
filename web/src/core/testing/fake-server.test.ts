@@ -4,14 +4,16 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { ENDPOINTS, ID_POOL_TARGET, PROTOCOL_VERSION, UPDATE_CHECK_MIN_GAP_S, type ErrorBody, type IntegrationStatus, type SyncResponse, type UpdateStatus } from "@/contract";
+import { ENDPOINTS, ID_POOL_TARGET, PROTOCOL_VERSION, UPDATE_CHECK_MIN_GAP_S, type ErrorBody, type IntegrationStatus, type RecallHit, type SyncResponse, type UpdateStatus } from "@/contract";
 
-import fakeApi, { createFakeNetwork, FAKE_PASSWORD, FakeServer, HA_OFF, validateCommand, type FakeRequest, type FakeResponse } from "./fake-api";
+import fakeApi, { createFakeNetwork, FAKE_PASSWORD, FAKE_RECALLS, FakeServer, HA_OFF, validateCommand, type FakeRequest, type FakeResponse } from "./fake-api";
 
 const AT = "2026-11-13T10:00:00.000Z";
 const ID = "3f2b8c1e-5a47-4d09-9b6e-0c1d2e3f4a5b";
 const PRODUCT = "20000000-0000-4000-8000-000000000001";
 const ZONE = "10000000-0000-4000-8000-000000000001";
+/** Der Schlüssel einer Meldung (`RecallHit.key`). */
+const REPORT = "a1b2c3d4e5f60718";
 
 function command(payload: Record<string, unknown>): Record<string, unknown> {
   return { id: ID, at: AT, ...payload };
@@ -32,6 +34,8 @@ describe("Prüfung der Befehle (wie server/stowly/contract/commands.py)", () => 
       { type: "printer.create", printer_id: ID, name: "Küche", connection: "server", server: { driver: "image", model: null, address: null, media: "62" } },
       { type: "print.request", job_id: ID, kind: "package", package_id: "A2B3C" },
       { type: "print.report", job_id: ID, state: "cancelled", printer_id: null, boot_id: null, error: null },
+      { type: "recall.dismiss", key: REPORT, package_ids: ["A2B3C"] },
+      { type: "recall.dismiss", key: REPORT, package_ids: ["A2B3C", "A2B3D"], dismissed: false },
     ];
     expect(valid.map((payload) => validateCommand(command(payload)))).toEqual(valid.map(() => null));
   });
@@ -56,6 +60,10 @@ describe("Prüfung der Befehle (wie server/stowly/contract/commands.py)", () => 
       { type: "printer.create", printer_id: ID, name: "Küche", connection: "server" },
       { type: "printer.create", printer_id: ID, name: "Küche", connection: "server", server: { driver: "image", media: "62" } },
       { type: "print.request", job_id: ID, kind: "package", zone_id: ZONE },
+      { type: "recall.dismiss", key: REPORT, package_ids: [] },
+      { type: "recall.dismiss", key: REPORT, package_ids: ["a2b3c"] },
+      { type: "recall.dismiss", key: REPORT.toUpperCase(), package_ids: ["A2B3C"] },
+      { type: "recall.dismiss", key: REPORT, package_ids: ["A2B3C"], dismissed: null },
       { type: "noch.unbekannt" },
     ];
     expect(invalid.map((payload) => validateCommand(command(payload)) === null)).toEqual(invalid.map(() => false));
@@ -234,6 +242,73 @@ describe("Sync", () => {
     const older = await report("3f2b8c1e-5a47-4d09-9b6e-0c1d2e3f4a03");
     expect(older.body.results).toMatchObject([{ status: "applied" }]);
     expect(older.body.changes.printer_status).toEqual([{ printer_id: ID, observed_at: AT, boot_id: "3f2b8c1e-5a47-4d09-9b6e-0c1d2e3f4a03", status: null, host: null }]);
+  });
+
+  it("nennt ab 0.9.0 Hinweise auf Rückrufe und nimmt recall.dismiss an; davor nicht", async () => {
+    const server = new FakeServer({ now: () => new Date(AT) });
+    const network = createFakeNetwork(server);
+    const token = await login(network);
+    const hit = (packageIds: string[]): RecallHit => ({
+      key: REPORT,
+      level: "recall",
+      basis: "barcode",
+      title: "Beispielkost ruft Haferflocken zurück",
+      url: "https://www.lebensmittelwarnung.de/DE/Meldungen/beispiel-haferflocken.html",
+      date: "2026-11-12",
+      reason: null,
+      manufacturer: null,
+      best_before: null,
+      lots: null,
+      package_ids: packageIds,
+      dismissed_ids: [],
+    });
+    let count = 0;
+    const send = async (command: Record<string, unknown>) => {
+      count += 1;
+      const id = `3f2b8c1e-5a47-4d09-9b6e-0c1d2e3f4b${String(count).padStart(2, "0")}`;
+      const answer = await sync(network, token, { protocol: PROTOCOL_VERSION, dataset_id: server.datasetId, cursor: server.rev, sent_at: AT, commands: [{ id, at: AT, ...command }], id_pool: { have: 300 } });
+      return answer.body;
+    };
+    const dismiss = (packageIds: string[], dismissed?: boolean, key = REPORT) => send({ type: "recall.dismiss", key, package_ids: packageIds, ...(dismissed === undefined ? {} : { dismissed }) });
+
+    // Vorgabe: eine Quelle, aber kein Treffer.
+    const empty = await dismiss(["A0001"]);
+    expect(empty.results).toMatchObject([{ status: "applied" }]);
+    expect(empty.recalls).toEqual({ checked_at: "2026-11-13T16:42:08.120Z", problem: null, reports: 233, compared: 210, hits: [], more: 0 });
+
+    // Dazu und heraus; die Antwort auf denselben Aufruf zeigt es schon. Fremde Packungen ändern nichts.
+    server.recalls = { ...FAKE_RECALLS, hits: [hit(["A0001", "A0002"])] };
+    expect((await dismiss(["A0002", "B0001"])).recalls?.hits[0]?.dismissed_ids).toEqual(["A0002"]);
+    expect((await dismiss(["A0001"], true)).recalls?.hits[0]?.dismissed_ids).toEqual(["A0001", "A0002"]);
+    expect((await dismiss(["A0002"], false)).recalls?.hits[0]?.dismissed_ids).toEqual(["A0001"]);
+    expect(await dismiss(["A0001"], true, "0f1e2d3c4b5a6978")).toMatchObject({ results: [{ status: "applied" }], recalls: { hits: [{ dismissed_ids: ["A0001"] }] } });
+    expect((await dismiss([], true)).results).toMatchObject([{ status: "rejected", code: "invalid" }]);
+    // Ein neuer Bestand (etwa eine zurückgespielte Sicherung) lässt die Hinweise stehen: Der Server vergleicht selbst.
+    server.load({});
+    expect(server.recalls.hits).toHaveLength(1);
+
+    // Ausgeschaltet: ein leerer Stand, nicht null; ohne Quelle null.
+    const off = await send({ type: "settings.update", changes: { recalls_enabled: false } });
+    expect(off.recalls).toEqual({ checked_at: null, problem: null, reports: 0, compared: 0, hits: [], more: 0 });
+    server.recalls = null;
+    expect((await send({ type: "settings.update", changes: { recalls_enabled: true } })).recalls).toBeNull();
+
+    for (const older of [() => (server.serverVersion = "0.8.0"), () => (server.before080 = true)]) {
+      server.serverVersion = "0.9.0";
+      server.before080 = false;
+      server.recalls = FAKE_RECALLS;
+      older();
+      const refused = await dismiss(["A0001"]);
+      expect(refused.results).toMatchObject([{ status: "rejected", code: "invalid", message: "Der Befehl entspricht nicht dem Vertrag: unbekannte oder fehlende Art ('type')." }]);
+      expect(refused).not.toHaveProperty("recalls");
+      server.putSettings({ warn_days: 9 });
+      const settings = await sync(network, token, { protocol: PROTOCOL_VERSION, dataset_id: server.datasetId, cursor: server.rev - 1, sent_at: AT, commands: [], id_pool: { have: 300 } });
+      expect(settings.body.changes.settings).toMatchObject({ warn_days: 9 });
+      expect(settings.body.changes.settings).not.toHaveProperty("recalls_enabled");
+      expect((await send({ type: "settings.update", changes: { recalls_enabled: false } })).results).toMatchObject([
+        { status: "rejected", code: "invalid", message: "Der Befehl entspricht nicht dem Vertrag: settings.update.changes.recalls_enabled (extra_forbidden)." },
+      ]);
+    }
   });
 
   it("weist falsche Anfragen mit dem Fehlerformat des Servers zurück", async () => {

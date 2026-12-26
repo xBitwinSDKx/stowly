@@ -4,7 +4,7 @@ import { useLocation } from "react-router";
 import { ROUTES } from "@/contract";
 import { useFeatures } from "@/app/features";
 import { Page, PageLoading } from "@/app/Page";
-import { groupByProduct } from "@/features/stock/model";
+import { groupByProduct, withoutRecalls } from "@/features/stock/model";
 import { useStock, type StockData } from "@/features/stock/useStock";
 import { EmptyState, Section } from "@/ui";
 import { ButtonLink } from "@/ui/base";
@@ -28,8 +28,12 @@ interface Choice {
 }
 
 function CookContent({ stock, search, ai }: { stock: StockData; search: string; ai: boolean }) {
-  const groups = useMemo(() => groupByProduct(stock.entries, stock.zones), [stock.entries, stock.zones]);
-  const byProduct = useMemo(() => new Map(groups.map((group) => [group.product_id, group])), [groups]);
+  const groups = useMemo(() => groupByProduct(withoutRecalls(stock.entries), stock.zones), [stock.entries, stock.zones]);
+  // In den Karten von Claude steht auch, was seit dem Auftrag nur noch mit Hinweis auf einen Rückruf da ist.
+  const byProduct = useMemo(
+    () => new Map([...groupByProduct(stock.entries, stock.zones), ...groups].map((group) => [group.product_id, group])),
+    [stock.entries, stock.zones, groups],
+  );
   const candidates = useMemo(() => cookCandidates(groups), [groups]);
   // Die Vorwahl gilt beim Öffnen; was danach im Bestand geschieht, ändert die Wahl nicht, nur was wegfällt.
   const [choices, setChoices] = useState<Choice[]>(() => preselect(candidates, requestedIds(search)).map((candidate) => ({ key: candidate.key, term: candidate.term })));
@@ -40,6 +44,23 @@ function CookContent({ stock, search, ai }: { stock: StockData; search: string; 
       return candidate ? [{ candidate, term: choice.term }] : [];
     });
   }, [candidates, choices]);
+
+  if (candidates.length === 0 && cookCandidates([...byProduct.values()]).length > 0) {
+    // Zutaten sind da, aber nur mit Hinweis auf einen Rückruf: „Nichts im Vorrat“ stimmte nicht.
+    return (
+      <EmptyState
+        icon={<ChefHatIcon size={26} />}
+        title="Erst die Rückrufe prüfen"
+        actions={
+          <ButtonLink to={{ pathname: ROUTES.warnings, hash: "#rueckrufe" }} variant="primary">
+            Zu den Rückrufen
+          </ButtonLink>
+        }
+      >
+        Zu allem mit Namen im Vorrat passt eine Meldung. Was dort „Nicht betroffen“ ist, schlägt diese Seite wieder vor.
+      </EmptyState>
+    );
+  }
 
   if (candidates.length === 0) {
     return (
@@ -82,6 +103,8 @@ function CookContent({ stock, search, ai }: { stock: StockData; search: string; 
  * Seit 0.8.0 lässt sich beides unter „Funktionen“ ausschalten (`useFeatures`): „Was koche ich?“ ganz,
  * dann zeigt die Adresse nur den Weg zum Schalter; oder nur die Vorschläge von Claude, dann bleiben
  * Zutaten und Such-Links.
+ *
+ * Seit 0.9.0 ist eine Packung mit offenem Hinweis auf einen Rückruf keine Zutat (`withoutRecalls`).
  */
 export function CookPage() {
   const features = useFeatures();

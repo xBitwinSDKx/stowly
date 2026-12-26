@@ -7,6 +7,7 @@
  */
 import type { HouseholdSettings, Printer } from "@/contract/api.gen";
 import type { DataApi } from "@/contract/core";
+import { shownRecalls } from "@/contract/recalls";
 import { compareShoppingItems } from "@/contract/shopping";
 
 import { barcodeOwner, resolveProduct } from "../commands/apply";
@@ -29,6 +30,7 @@ const DEFAULT_SETTINGS: HouseholdSettings = {
   ai_enabled: true,
   shopping_enabled: true,
   stats_enabled: true,
+  recalls_enabled: true,
   updated_at: "1970-01-01T00:00:00.000Z",
 };
 
@@ -109,6 +111,11 @@ export function createDataApi(store: Store, ready: Promise<void>): DataApi {
         const limit = retentionLimit(store.serverNowMs(), (s.view.settings ?? DEFAULT_SETTINGS).trash_retention_days);
         return [...s.view.shopping_items.values()].filter((item) => item.deleted_at === null && !isExpiredShoppingItem(item, limit)).sort(compareShoppingItems);
       },
+    ),
+    recalls: derived(
+      state,
+      (s) => [s.loaded, s.view.recalls, s.view.settings?.recalls_enabled],
+      (s) => (s.loaded ? shownRecalls(s.view.recalls, s.view.settings?.recalls_enabled) : undefined),
     ),
 
     async findPackage(id) {

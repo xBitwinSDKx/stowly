@@ -105,16 +105,22 @@
  * ("daily_limit", Tag in der Zeitzone des Servers); scheitert ein Auftrag an Anthropic, ohne dass es
  * etwas berechnet hätte, zählt er nicht.
  *
- * Seit 0.8.0 (docs/plan-0.8.md, Teile 1 und 4): Der Druckdienst des Pi ist 0.8.0. Beim Prüfen meldet
+ * Seit 0.8.0 (docs/plan-0.8.md, Teile 1 und 4): Der Druckdienst des Pi ist 0.9.0. Beim Prüfen meldet
  * er die Formate 1 bis 3, sein Zertifikat (von Stowly, Ablauf wie in `paired_printers`) und sein WLAN:
  * Er ist im eigenen WLAN „Stowly-Keller“. Jedes Format braucht einen Mindeststand des Druckdienstes
- * (2 ab 0.5.0, 3 ab 0.8.0); "pi-old" (0.7.1), "pi-outdated" (0.4.0) und `stowlyMock.setPiVersion`
+ * (2 ab 0.5.0, 3 ab 0.8.0); "pi-080", "pi-old" (0.7.1), "pi-outdated" (0.4.0) und `stowlyMock.setPiVersion`
  * geben einen älteren vor, der vor 0.8.0 weder Zertifikat noch WLAN meldet und nicht umschalten kann.
  * `printers.network` schaltet wie der Pi: Ein Wechsel des WLANs „läuft gerade“, bis er mit Wartezeit
  * nach drei Sekunden durch ist, ohne Wartezeit erst mit `stowlyMock.finishPiSwitch`. Danach ist der Pi
  * aus dem WLAN dieses Geräts verschwunden, bis `setPiReachable(true)`. `setPiNetworkConflict` lässt das
  * nächste Umschalten mit 409 scheitern, `setPiNetwork` setzt das WLAN (null: kann nicht umschalten).
  * `setPiProblem` kennt auch "certificate" und "mixed_content".
+ *
+ * Seit 0.9.0 (docs/plan-0.9.md, Teil 2): `printers.setUpNetwork` richtet das eigene WLAN des Pi ein, mit den
+ * Prüfungen des Kerns und den Antworten des Pi: im eigenen WLAN "own_active", während eines Wechsels "switching",
+ * vor 0.9.0 `not_supported`. Das Passwort merkt sich die Attrappe nicht. "pi-no-own-wlan" beginnt im Heim-WLAN
+ * ohne eigenes, "pi-http" und "pi-untrusted" zeigen einen Pi, den dieses Gerät nicht über https erreicht.
+ * `setPiSetupConflict` und `losePiSetupAnswer` lassen das nächste Einrichten scheitern.
  *
  * Seit 0.8.0 (docs/plan-0.8.md, Teile 5 und 6): Die Schalter der Funktionen gelten wie jede Einstellung
  * sofort. Ist die KI aus (`ai_enabled` oder `cook_enabled`), meldet `ai.load` sie wie der Server als
@@ -136,6 +142,11 @@
  * `setPiReachedAt` ändert das (null: noch nie). An `data.printerStatus` ändert erst „Verbindung prüfen“ oder
  * ein Druck etwas. `sync.status.update_version` nennt die neuere Version ("release-new",
  * "release-no-updater"), solange kein Update läuft.
+ *
+ * Rückrufe (seit 0.9.0; docs/integrationen.md, Abschnitt 15): Ohne Ausgangslage hat der Server gestern geprüft und
+ * nichts gefunden; "recalls…" zeigen die anderen Lagen (erfundene Meldungen aus src/mock/sample.ts, `sampleRecalls`),
+ * und `stowlyMock.setRecalls` setzt einen eigenen Stand. Verglichen wird hier nichts: Neu Eingelagertes trifft keine
+ * Meldung. „Nicht betroffen“ (`recalls.dismiss`) und der Schalter `recalls_enabled` gelten sofort wie im Kern.
  */
 import { x25519 } from "@noble/curves/ed25519.js";
 import { bech32 } from "@scure/base";
@@ -157,20 +168,24 @@ import {
   checkFeatureSwitch,
   checkPushContact,
   checkReadTokenCreate,
+  checkRecallDismiss,
   checkRetentionDays,
   checkServerConfig,
   checkShoppingQuantity,
   checkShoppingText,
   checkStoreCount,
   checkWarnDays,
+  checkWlanSetup,
   checkZoneColor,
   checkZoneIcon,
   cleanText,
   compareShoppingItems,
   DEFAULT_DEVICE_PREFS,
+  dismissRecall,
   FEATURE_SWITCHES,
   HA_MIRROR_DELAY_S,
   invalidInput,
+  isHttps,
   isOpenItem,
   isStoreInternalBarcode,
   isValidBarcode,
@@ -179,6 +194,7 @@ import {
   MAX_SYNC_PROBLEMS,
   missingStock,
   newUuid,
+  NO_RECALLS,
   optionalText,
   printerIdForJob,
   printerTrouble,
@@ -187,8 +203,10 @@ import {
   randomPackageId,
   READ_TOKEN_TEXTS,
   readTokensFull,
+  recallChanges,
   RESTORE_MAX_BYTES,
   requiredText,
+  shownRecalls,
   stockCount,
   toLocalDate,
   UPDATE_CHECK_MIN_GAP_S,
@@ -224,6 +242,7 @@ import {
   type NewZone,
   type Package,
   type PackageChanges,
+  type PiNetworkConflict,
   type PiPairing,
   type Printer,
   type PrinterChanges,
@@ -242,6 +261,7 @@ import {
   type PushTestStatus,
   type ReadToken,
   type ReadTokenKind,
+  type RecallState,
   type RemovalReason,
   type RestoreKind,
   type RestorePreview,
@@ -288,7 +308,7 @@ import {
 } from "./labels";
 import { derived, LiveValue } from "./live";
 import { PREVIEW_PNG_BASE64 } from "./preview";
-import { createEmptyData, createLargeData, createSampleData, createSingleZoneData, DEVICE_IDS, PRINTER_IDS, troubledPrinterStatus, type MockData } from "./sample";
+import { createEmptyData, createLargeData, createSampleData, createSingleZoneData, DEVICE_IDS, PRINTER_IDS, sampleRecalls, troubledPrinterStatus, type MockData } from "./sample";
 import { computeStats } from "./stats";
 
 /**
@@ -343,6 +363,13 @@ import { computeStats } from "./stats";
  *                  bleiben mit `outdated` ausstehend, bis er neu gekoppelt ist
  * - "pi-old":      der Pi hat Druckdienst 0.7.1 (seit 0.8.0): Formate 1 und 2, weder Zertifikat noch
  *                  WLAN beim Prüfen; „WLAN des Pi“ sagt, dass erst der neue Druckdienst umschaltet
+ * - "pi-080":      seit 0.9.0: der Pi hat Druckdienst 0.8.0: Er schaltet sein WLAN um, richtet aber keines ein
+ * - "pi-no-own-wlan": seit 0.9.0: der Pi ist im Heim-WLAN und hier erreichbar, ein eigenes WLAN ist noch nicht
+ *                  eingerichtet; mit "pi-080" kann es auch erst der neue Druckdienst einrichten
+ * - "pi-http":     seit 0.9.0: der Pi ist hier erreichbar, aber HTTPS ist an ihm aus: nur eine http-Adresse, kein
+ *                  Zertifikat; Neu koppeln schaltet es ein
+ * - "pi-untrusted": seit 0.9.0: der Pi ist hier nur über seine http-Adresse erreichbar, weil dieses Gerät seinem
+ *                  Zertifikat nicht vertraut. Beide lassen sich mit "pi-no-own-wlan" verbinden.
  * - "lookup-refresh": „Online abfragen" findet jeden Barcode, mit Angaben, die vom Produkt abweichen,
  *                  und einem Bild; derselbe Barcode in der Minute danach kommt gebremst (`throttled`)
  * - "ai-ready":    Vorschläge von Claude sind eingerichtet (Schlüssel aus der App); heute schon 3 von 20 Anfragen
@@ -351,12 +378,20 @@ import { computeStats } from "./stats";
  * - "ai-busy":     eingerichtet; Anthropic bremst (der Auftrag scheitert mit `busy`, später noch einmal)
  * - "ai-limit":    eingerichtet; die 20 Anfragen für heute sind verbraucht (Start: "rate_limited", `daily_limit`)
  * - "ai-slow":     eingerichtet; ein Auftrag braucht etwa 5 Sekunden, auch ohne Wartezeit
- * - "features-off": seit 0.8.0: „Was koche ich?“, Vorschläge von Claude, Einkaufsliste und Statistik sind aus
+ * - "features-off": seit 0.8.0: alle Funktionen sind aus: „Was koche ich?“, Vorschläge von Claude, Einkaufsliste,
+ *                  Statistik und (seit 0.9.0) Rückrufe
  * - "ai-off":      seit 0.8.0: Vorschläge von Claude sind aus, der Schlüssel bleibt eingerichtet
  * - "server-before-080": seit 0.8.0: Der Server ist noch 0.7.x (etwa nach dem Zurückgehen): keine Schalter
  *                  in den Einstellungen, ein Befehl mit Schalter wird abgelehnt und springt zurück, keine
- *                  Zugänge für andere Programme
+ *                  Zugänge für andere Programme, keine Rückrufe
  * - "read-tokens-full": seit 0.8.0: schon 20 Zugänge für andere Programme (die Höchstzahl)
+ * - "recalls":     seit 0.9.0: vier Meldungen passen zum Bestand: ein „Rückruf“ mit Charge (die abgelaufene Packung
+ *                  Haferflocken), „Rückruf prüfen“ über den Namen (Thunfisch) und über den Barcode, weil das MHD fehlt
+ *                  (Apfelmus), und ein ausgeblendeter Hinweis (Rote Linsen)
+ * - "recalls-first": der Server hat noch nie geprüft
+ * - "recalls-unreachable", "recalls-format": seit drei Tagen scheitert der Abruf: Das Portal ist nicht erreichbar,
+ *                  oder seine Liste sieht anders aus als erwartet; die Hinweise aus "recalls" bleiben stehen
+ * - "recalls-none": der Server prüft keine Rückrufe (`data.recalls` ist null): kein Schalter, kein Abschnitt
  */
 export type MockScenario =
   | "empty"
@@ -404,6 +439,10 @@ export type MockScenario =
   | "printer-off"
   | "pi-outdated"
   | "pi-old"
+  | "pi-080"
+  | "pi-no-own-wlan"
+  | "pi-http"
+  | "pi-untrusted"
   | "lookup-refresh"
   | "ai-ready"
   | "ai-key-missing"
@@ -414,7 +453,12 @@ export type MockScenario =
   | "features-off"
   | "ai-off"
   | "server-before-080"
-  | "read-tokens-full";
+  | "read-tokens-full"
+  | "recalls"
+  | "recalls-first"
+  | "recalls-unreachable"
+  | "recalls-format"
+  | "recalls-none";
 
 export const MOCK_SCENARIOS: readonly MockScenario[] = [
   "empty",
@@ -462,6 +506,10 @@ export const MOCK_SCENARIOS: readonly MockScenario[] = [
   "printer-off",
   "pi-outdated",
   "pi-old",
+  "pi-080",
+  "pi-no-own-wlan",
+  "pi-http",
+  "pi-untrusted",
   "lookup-refresh",
   "ai-ready",
   "ai-key-missing",
@@ -473,6 +521,11 @@ export const MOCK_SCENARIOS: readonly MockScenario[] = [
   "ai-off",
   "server-before-080",
   "read-tokens-full",
+  "recalls",
+  "recalls-first",
+  "recalls-unreachable",
+  "recalls-format",
+  "recalls-none",
 ];
 
 /** Wie ein nachgespielter Druck ausgeht. */
@@ -733,7 +786,7 @@ function mockHttps(off: boolean, seenAt: string | null, nowMs: number): HttpsSta
 const HOME_ADDRESS = /^(10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|[a-z0-9.-]+\.(local|lan|home|home\.arpa|internal|localdomain|fritz\.box))$/i;
 
 /** Der nachgespielte Pi: Hostname, Adresse, Drucker und Version des Druckdienstes, so wie er sich beim Koppeln meldet. */
-const MOCK_PI = { hostname: "stowly-pi", address: "192.168.1.20", model: "QL-570", version: "0.8.0" } as const;
+const MOCK_PI = { hostname: "stowly-pi", address: "192.168.1.20", model: "QL-570", version: "0.9.0" } as const;
 
 /** Das WLAN des nachgespielten Pi (seit 0.8.0): im eigenen WLAN, wie im Keller. */
 const MOCK_PI_NETWORK: ServiceNetwork = { mode: "own", address: MOCK_PI.address, own_ssid: "Stowly-Keller", power: "normal", switching: false, persistent: true, error: null };
@@ -769,11 +822,16 @@ function mockSchemas(version: string): number[] | null {
   return olderThan(version, 0, 8) ? [1, 2] : [1, 2, 3];
 }
 
-/** Die Sätze des Pi zu 409 `network_conflict` (seit 0.8.0). */
-const NETWORK_CONFLICTS: Record<"not_set_up" | "switching" | "unavailable", string> = {
+/** Die Sätze des Pi zu 409 `network_conflict` (seit 0.8.0); "https_required" sagt der Kern schon selbst. */
+const NETWORK_CONFLICTS: Record<PiNetworkConflict, string> = {
   not_set_up: "Das eigene WLAN ist nicht eingerichtet.",
   switching: "Der Pi wechselt gerade das WLAN.",
   unavailable: "Der Helfer für das WLAN antwortet nicht (Attrappe).",
+  https_required: "Einrichten und ändern geht nur über eine sichere Verbindung (https) zum Pi.",
+  own_active: "Der Pi ist gerade in seinem eigenen WLAN. Einrichten, ändern und entfernen geht nur im Heim-WLAN.",
+  takeover_unfinished: "Am Pi liegen noch Reste des eigenen WLANs aus 0.7.x. Dort erst install.sh laufen lassen; hilft das nicht, access-point.sh.",
+  setup_failed: "Der Pi konnte die Angaben nicht speichern. Es gilt, was vorher galt.",
+  no_answer: "Der Pi hat nicht rechtzeitig geantwortet. Vielleicht hat er trotzdem gespeichert; im Zweifel noch einmal versuchen.",
 };
 
 /** Warum der Pi nicht benutzbar ist, mit den Sätzen des Kerns; ein anderer Grund bekommt einen allgemeinen. */
@@ -854,14 +912,25 @@ export interface MockControl {
   /** Seit 0.9.0: wann dieses Gerät den Pi zuletzt erreicht hat (Vorgabe: vor zwei Stunden); null = noch nie. */
   setPiReachedAt(at: string | null): void;
   /**
-   * Seit 0.8.0: die Version des Druckdienstes am Pi (Vorgabe "0.8.0"). Davon hängen die Formate ab,
-   * die er rendert, und ob er Zertifikat und WLAN meldet und umschalten kann (erst ab 0.8.0).
+   * Seit 0.8.0: die Version des Druckdienstes am Pi (Vorgabe "0.9.0"). Davon hängen die Formate ab,
+   * die er rendert, ob er Zertifikat und WLAN meldet und umschalten kann (erst ab 0.8.0), und ob er ein
+   * eigenes WLAN einrichtet (erst ab 0.9.0).
    */
   setPiVersion(version: string): void;
-  /** Seit 0.8.0: das WLAN des Pi; null: Er kann nicht umschalten (der Helfer fehlt). */
+  /**
+   * Seit 0.8.0: das WLAN des Pi; null: Er kann nicht umschalten (der Helfer fehlt). `can_set_up` ergänzt die
+   * Attrappe nach der Version.
+   */
   setPiNetwork(network: ServiceNetwork | null): void;
   /** Seit 0.8.0: Das nächste Umschalten scheitert mit 409 `network_conflict` aus diesem Grund. */
   setPiNetworkConflict(reason: "not_set_up" | "switching" | "unavailable" | null): void;
+  /**
+   * Seit 0.9.0: Das nächste Einrichten des eigenen WLANs scheitert mit 409 `network_conflict` aus diesem Grund.
+   * `saved` zählt nur bei "no_answer": Hat der Pi trotzdem gespeichert (Vorgabe: ja)? Das zeigt danach `probe`.
+   */
+  setPiSetupConflict(reason: Exclude<PiNetworkConflict, "not_set_up"> | null, saved?: boolean): void;
+  /** Seit 0.9.0: Die Antwort auf das nächste Einrichten geht verloren (`offline` mit `details.lost`); `saved` wie oben. */
+  losePiSetupAnswer(saved?: boolean): void;
   /**
    * Seit 0.8.0: Der laufende Wechsel des WLANs ist durch; danach erreicht dieses Gerät den Pi nicht
    * mehr. Mit `error` misslang er, und der Pi bleibt, wo er war.
@@ -915,6 +984,8 @@ export interface MockControl {
   setAiCheckResult(state: AiCheckState): void;
   /** Wie die nächsten Aufträge für Vorschläge ausgehen: "done" (Vorgabe) oder der Grund, an dem sie scheitern. */
   setCookOutcome(outcome: "done" | CookFailure): void;
+  /** Seit 0.9.0: was der Server über Rückrufe weiß, wie es der nächste Abgleich brächte; null = er prüft nicht. */
+  setRecalls(recalls: RecallState | null): void;
   /** Aktueller Datenbestand der Attrappe. */
   snapshot(): MockData;
 }
@@ -974,14 +1045,26 @@ function backupRun(ms: number, direction: -1 | 1): number {
   return ms;
 }
 
+/** Die Hinweise auf Rückrufe der Ausgangslagen (seit 0.9.0); ein älterer Server nennt gar keine. */
+function withRecallScenarios(data: MockData, scenarios: ReadonlySet<MockScenario>, now: Date): MockData {
+  if (scenarios.has("recalls-none") || scenarios.has("server-before-080")) {
+    return { ...data, recalls: null };
+  }
+  if (scenarios.has("recalls-first")) {
+    return { ...data, recalls: NO_RECALLS };
+  }
+  const problem = scenarios.has("recalls-unreachable") ? "unreachable" : scenarios.has("recalls-format") ? "format" : null;
+  return problem !== null || scenarios.has("recalls") ? { ...data, recalls: sampleRecalls(data.packages, now, problem) } : data;
+}
+
 /** Die Schalter der Ausgangslagen (seit 0.8.0): "features-off", "ai-off", und vor 0.8.0 gar keine. */
 function withFeatureScenarios(data: MockData, scenarios: ReadonlySet<MockScenario>): MockData {
   if (scenarios.has("server-before-080")) {
-    const { cook_enabled: _cook, ai_enabled: _ai, shopping_enabled: _shopping, stats_enabled: _stats, ...settings } = data.settings;
+    const { cook_enabled: _cook, ai_enabled: _ai, shopping_enabled: _shopping, stats_enabled: _stats, recalls_enabled: _recalls, ...settings } = data.settings;
     return { ...data, settings };
   }
   if (scenarios.has("features-off")) {
-    return { ...data, settings: { ...data.settings, cook_enabled: false, ai_enabled: false, shopping_enabled: false, stats_enabled: false } };
+    return { ...data, settings: { ...data.settings, cook_enabled: false, ai_enabled: false, shopping_enabled: false, stats_enabled: false, recalls_enabled: false } };
   }
   if (scenarios.has("ai-off")) {
     return { ...data, settings: { ...data.settings, ai_enabled: false } };
@@ -1062,7 +1145,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         ),
       }
     : troubledData;
-  const state = new LiveValue<MockData>(withFeatureScenarios({ ...base, ...options.data }, scenarios));
+  const state = new LiveValue<MockData>(withRecallScenarios(withFeatureScenarios({ ...base, ...options.data }, scenarios), scenarios, clock()));
 
   /** Name, unter dem das Gerät der Attrappe angemeldet ist oder zuletzt war. */
   const currentName = () => state.get().devices.find((device) => device.current)?.name ?? null;
@@ -1282,20 +1365,32 @@ export function createMockCore(options: MockOptions = {}): MockCore {
 
   // Nachgespielter Druck (siehe Kopf der Datei).
   const piPrinterOff = scenarios.has("printer-off");
-  let piReachable = scenarios.has("at-pi") || piPrinterOff;
+  /** Seit 0.9.0: Der Pi hat HTTPS ("pi-http": nein), und dieses Gerät vertraut seinem Zertifikat ("pi-untrusted": nein). */
+  let piHttps = !scenarios.has("pi-http");
+  const piTrusted = !scenarios.has("pi-untrusted");
+  let piReachable = scenarios.has("at-pi") || piPrinterOff || scenarios.has("pi-no-own-wlan") || !piHttps || !piTrusted;
   /** Ein Grund, aus dem der Pi nicht benutzbar ist (`setPiProblem`); null = es gilt `piReachable`. */
   let piProblem: PrinterProblem | null = null;
   /**
    * Die Version des Druckdienstes am Pi: 0.4.0 mit "pi-outdated" (nur Format 1, ohne eingelegte Rolle),
-   * 0.7.1 mit "pi-old" (ohne Zertifikat und WLAN). Neu koppeln spielt den aktuellen ein.
+   * 0.7.1 mit "pi-old" (ohne Zertifikat und WLAN), 0.8.0 mit "pi-080" (richtet kein WLAN ein). Neu koppeln
+   * spielt den aktuellen ein.
    */
-  let piVersion: string = piOutdated ? "0.4.0" : scenarios.has("pi-old") ? "0.7.1" : MOCK_PI.version;
+  let piVersion: string = piOutdated ? "0.4.0" : scenarios.has("pi-old") ? "0.7.1" : scenarios.has("pi-080") ? "0.8.0" : MOCK_PI.version;
   /** Seit 0.8.0: das WLAN des Pi; null = er kann nicht umschalten. */
-  let piNetwork: ServiceNetwork | null = { ...MOCK_PI_NETWORK };
+  let piNetwork: ServiceNetwork | null = scenarios.has("pi-no-own-wlan") ? { ...MOCK_PI_NETWORK, mode: "home", own_ssid: null } : { ...MOCK_PI_NETWORK };
   /** Das WLAN, in das ein laufender Wechsel führt. */
   let piSwitchTo: ServiceNetwork["mode"] | null = null;
   /** Ein Grund, aus dem das nächste Umschalten scheitert (`setPiNetworkConflict`). */
-  let piNetworkConflict: keyof typeof NETWORK_CONFLICTS | null = null;
+  let piNetworkConflict: PiNetworkConflict | null = null;
+  /** Woran das nächste Einrichten des eigenen WLANs scheitert (`setPiSetupConflict`, `losePiSetupAnswer`), und ob der Pi trotzdem speichert. */
+  let piSetupFailure: { reason: PiNetworkConflict | "lost"; saved: boolean } | null = null;
+  if (!piHttps) {
+    state.update((data) => ({
+      ...data,
+      printers: data.printers.map((printer) => (printer.direct ? { ...printer, direct: { ...printer.direct, urls: printer.direct.urls.filter((url) => !isHttps(url)) } } : printer)),
+    }));
+  }
   let printOutcome: MockPrintOutcome = "printed";
   const troubled = scenarios.has("printer-trouble");
   const BOOT_IDS = { server: "5e77e700-0000-4000-8000-000000000001", pi: "c0ffee00-0000-4000-8000-000000000001" } as const;
@@ -1646,7 +1741,13 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     }
     const paired = piCertificates.get(PRINTER_IDS.cellar)?.not_after ?? new Date(clock().getTime() + 400 * 86_400_000).toISOString();
     const certificate: ServiceCertificate = { origin: "stowly", issuer: "Stowly CA 3F2A1C", not_after: paired };
-    return { version: piVersion, certificate, network: piNetwork === null ? null : { ...piNetwork } };
+    return { version: piVersion, certificate: piHttps ? certificate : null, network: piNetwork === null ? null : describeNetwork(piNetwork) };
+  }
+
+  /** Das WLAN, wie es der Pi nennt: `can_set_up` kennt er erst ab 0.9.0. */
+  function describeNetwork(network: ServiceNetwork): ServiceNetwork {
+    const { can_set_up: canSetUp = true, ...known } = network;
+    return olderThan(piVersion, 0, 9) ? known : { ...known, can_set_up: canSetUp };
   }
 
   /** Seit 0.8.0: Der Wechsel des WLANs ist durch (`finishPiSwitch`, mit Wartezeit von selbst). */
@@ -1842,7 +1943,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
 
   const contacts = new LiveValue<PrinterContact[]>([]);
   /** Wie der letzte Kontakt je Drucker ausging; ohne Eintrag: noch nicht gefragt. */
-  const contacted = new Map<string, Pick<PrinterContact, "state" | "problem" | "error" | "checked_at">>();
+  const contacted = new Map<string, Omit<PrinterContact, "printer_id" | "reached_at">>();
   /** Wann dieses Gerät den Druckdienst je Drucker zuletzt erreicht hat; ohne Eintrag: noch nie. */
   const reachedAt = new Map<string, string>();
 
@@ -1851,11 +1952,13 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     const obstacle = obstacleOf(printer);
     const answered = reachable(printer) || obstacle?.problem === "unknown_printer";
     const { status } = printerStatusFor(printer);
-    const prints = obstacle === null && status !== null && printerTrouble(status) === null;
+    const trouble = obstacle === null && status !== null ? printerTrouble(status) : null;
+    const prints = obstacle === null && (trouble === null || trouble === "busy");
     contacted.set(printer.id, {
       state: prints ? "ready" : answered || obstacle?.problem === "unavailable" ? "not_ready" : "unreachable",
       problem: obstacle?.problem ?? null,
       error: obstacle?.message ?? null,
+      trouble,
       checked_at: stamp(),
     });
     if (answered) {
@@ -1887,7 +1990,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   function showContacts(): void {
     const next = contactable().map(({ id }): PrinterContact => ({
       printer_id: id,
-      ...(contacted.get(id) ?? { state: null, problem: null, error: null, checked_at: null }),
+      ...(contacted.get(id) ?? { state: null, problem: null, error: null, trouble: null, checked_at: null }),
       reached_at: reachedAt.get(id) ?? null,
     }));
     if (JSON.stringify(next) !== JSON.stringify(contacts.get())) {
@@ -2344,7 +2447,9 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         ? data.printers.map((printer) => (printer.id === printerId ? { ...printer, direct, updated_at: now } : printer))
         : [...data.printers, { id: printerId, name: model, connection: "direct", server: null, direct, created_at: now, updated_at: now, deleted_at: null }];
       const printerStatus = data.printerStatus.map((entry) => (entry.printer_id === printerId ? { ...entry, version: MOCK_PI.version } : entry));
-      return { ...data, printers, printerStatus };
+      // Der erste Drucker wird Standarddrucker (seit 0.9.0), außer jemand hat einen vorhandenen gewählt.
+      const settings = !known && data.settings.default_printer_id === null ? { ...data.settings, default_printer_id: printerId, updated_at: now } : data.settings;
+      return { ...data, printers, printerStatus, settings };
     });
     const notAfter = new Date(clock().getTime() + 825 * 86_400_000).toISOString();
     pairings.set(id, { ...pairing, state: "paired", printer_id: printerId, pi: { hostname, addresses: [address], model, printer_found: true, version: MOCK_PI.version, not_after: notAfter } });
@@ -2352,6 +2457,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     piCertificates.set(printerId, { hostname, not_after: notAfter, version: MOCK_PI.version, model });
     if (printerId === PRINTER_IDS.cellar) {
       piVersion = MOCK_PI.version;
+      piHttps = true;
     }
     piReachable = true;
     look();
@@ -2627,6 +2733,11 @@ export function createMockCore(options: MockOptions = {}): MockCore {
           const limit = new Date(clock().getTime() - data.settings.trash_retention_days * 86_400_000).toISOString();
           return data.shoppingItems.filter((item) => item.deleted_at === null && (item.done_at === null || item.done_at >= limit)).sort(compareShoppingItems);
         },
+      ),
+      recalls: derived(
+        state,
+        (data) => [data.recalls, data.settings.recalls_enabled],
+        (data) => shownRecalls(data.recalls, data.settings.recalls_enabled),
       ),
       async findPackage(id) {
         return state.get().packages.find((pkg) => pkg.id === id);
@@ -3225,7 +3336,8 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         }
         deliverSoon();
         const obstacle = obstacleOf(printer);
-        return { reachable: true, url: printer.direct?.urls[0] ?? null, health, problem: obstacle?.problem ?? null, error: obstacle?.message ?? null };
+        const url = printer.direct?.urls.find((candidate) => piTrusted || !isHttps(candidate)) ?? null;
+        return { reachable: true, url, health, problem: obstacle?.problem ?? null, error: obstacle?.message ?? null };
       },
       // Seit 0.8.0: das WLAN des Pi umschalten, wie der Pi antwortet (siehe Kopf der Datei).
       async network(id, request) {
@@ -3255,7 +3367,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
           throw new CoreError("conflict", NETWORK_CONFLICTS[conflict], { reason: conflict });
         }
         if (!switches && (power === null || power === piNetwork.power)) {
-          return { outcome: "unchanged", network: { ...piNetwork } };
+          return { outcome: "unchanged", network: describeNetwork(piNetwork) };
         }
         piNetwork = { ...piNetwork, power: power ?? piNetwork.power, switching: switches, error: null };
         if (switches) {
@@ -3265,7 +3377,45 @@ export function createMockCore(options: MockOptions = {}): MockCore {
             setTimeout(() => finishPiSwitch(), latency * 5);
           }
         }
-        return { outcome: "accepted", network: { ...piNetwork } };
+        return { outcome: "accepted", network: describeNetwork(piNetwork) };
+      },
+      // Seit 0.9.0: das eigene WLAN des Pi einrichten, geprüft wie im Kern, beantwortet wie vom Pi (siehe Kopf der Datei).
+      async setUpNetwork(id, request) {
+        const printer = activePrinter(id);
+        if (!printer.direct) {
+          throw new CoreError("not_found", "Ein eigenes WLAN gibt es nur bei einem Pi, der direkt druckt.");
+        }
+        const checked = checkWlanSetup(request, true);
+        const conflict = (reason: PiNetworkConflict) => new CoreError("conflict", NETWORK_CONFLICTS[reason], { reason });
+        if (!printer.direct.urls.some(isHttps)) {
+          throw conflict("https_required");
+        }
+        // Der Pi antwortet erst, wenn die Angaben auf seiner Karte stehen.
+        await wait(5);
+        if (!reachable(printer) || !piTrusted) {
+          // `contacts` bleibt, wie es ist: Über http ist der Pi vielleicht trotzdem da.
+          const { problem, message } = reachable(printer) ? { problem: "certificate" as const, message: PI_PROBLEM_MESSAGES.certificate } : problemOf(printer);
+          throw new CoreError("offline", message, { problem });
+        }
+        meetOnRequest(printer);
+        const order = checkWlanSetup(checked, piNetwork?.own_ssid !== null);
+        if (olderThan(piVersion, 0, 9) || piNetwork === null) {
+          throw new CoreError("not_supported", "Der Druckdienst auf dem Pi kann das eigene WLAN nicht einrichten. Neu koppeln aktualisiert ihn.");
+        }
+        const failure = piSetupFailure;
+        piSetupFailure = null;
+        const obstacle = piNetwork.switching ? "switching" : piNetwork.mode === "home" ? null : piNetwork.own_ssid === null ? "takeover_unfinished" : "own_active";
+        const reason = failure?.reason ?? obstacle;
+        if (reason === null || ((reason === "no_answer" || reason === "lost") && failure?.saved)) {
+          piNetwork = { ...piNetwork, own_ssid: order.remove ? null : (order.ssid ?? piNetwork.own_ssid), error: null };
+        }
+        if (reason === "lost") {
+          throw new CoreError("offline", "Die Antwort des Pi kam nicht an. Ob er die Angaben übernommen hat, ist offen.", { problem: "unreachable", lost: true });
+        }
+        if (reason !== null) {
+          throw conflict(reason);
+        }
+        return describeNetwork(piNetwork);
       },
       // Einen Pi koppeln (Protokoll 11.8), nachgespielt; siehe Kopf der Datei.
       async pair(input) {
@@ -3805,6 +3955,16 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       async requestPersistence() {
         app.update((value) => ({ ...value, storage_persistent: true }));
         return true;
+      },
+    },
+
+    // Seit 0.9.0: „Nicht betroffen“ und zurück (docs/sync-protokoll.md 6.6), geprüft und angewendet wie im Kern.
+    recalls: {
+      async dismiss(key: string, packageIds: readonly string[], dismissed: boolean) {
+        const packages = recallChanges(state.get().recalls, key, checkRecallDismiss(key, packageIds), dismissed);
+        if (packages.length > 0) {
+          mutate((data) => ({ ...data, recalls: dismissRecall(data.recalls, key, packages, dismissed) }));
+        }
       },
     },
 
@@ -4420,6 +4580,12 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       setPiNetworkConflict(reason: "not_set_up" | "switching" | "unavailable" | null) {
         piNetworkConflict = reason;
       },
+      setPiSetupConflict(reason: Exclude<PiNetworkConflict, "not_set_up"> | null, saved = true) {
+        piSetupFailure = reason === null ? null : { reason, saved };
+      },
+      losePiSetupAnswer(saved = true) {
+        piSetupFailure = { reason: "lost", saved };
+      },
       finishPiSwitch(error?: string) {
         finishPiSwitch(error);
       },
@@ -4495,6 +4661,9 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       },
       setCookOutcome(outcome: "done" | CookFailure) {
         cookOutcome = outcome;
+      },
+      setRecalls(recalls: RecallState | null) {
+        state.update((data) => ({ ...data, recalls }));
       },
       snapshot() {
         return state.get();

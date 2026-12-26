@@ -393,6 +393,19 @@ describe("Benachrichtigungen (Push)", () => {
     expect(within(pushRow()).getByRole("button", { name: "Ausschalten" })).toBeInTheDocument();
   });
 
+  it("nennt auch die Nachricht zu einer neuen Version und, solange der Server Rückrufe prüft, die zu einem Rückruf", async () => {
+    const core = renderApp({}, ROUTES.settings);
+    await ready();
+    expect(pushRow()).toHaveTextContent("abgelaufen ist. Dazu eine, sobald ein neuer Rückruf zum Bestand passt, und eine je neuer Version von Stowly. Gilt nur für dieses Gerät.");
+    await act(() => core.settings.update({ recalls_enabled: false }));
+    expect(pushRow()).toHaveTextContent("abgelaufen ist. Dazu eine je neuer Version von Stowly. Gilt nur für dieses Gerät.");
+    cleanup();
+
+    renderApp({ scenarios: ["server-before-080"] }, ROUTES.settings);
+    await ready();
+    expect(pushRow()).toHaveTextContent("abgelaufen ist. Dazu eine je neuer Version von Stowly. Gilt nur für dieses Gerät.");
+  });
+
   it("sagt, wenn die Erlaubnis verweigert wird, und wie man sie wieder erteilt", async () => {
     const core = renderApp({}, ROUTES.settings);
     core.control.setPushPermission("denied");

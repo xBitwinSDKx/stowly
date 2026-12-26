@@ -21,8 +21,9 @@ await preloadPages();
 // Die Einrichtung holt `preloadPages` bewusst nicht vorab; in den Tests steht auch sie bereit.
 await Promise.all([SetupPage.preload(), FirstRunPage.preload()]);
 
-export function renderApp(options: MockOptions = {}, path: string = ROUTES.stock): MockCore {
-  window.history.replaceState(null, "", path);
+/** `state`: der Eintrag im Verlauf, wie ihn der Router nach einem Neuladen vorfindet. */
+export function renderApp(options: MockOptions = {}, path: string = ROUTES.stock, state: unknown = null): MockCore {
+  window.history.replaceState(state, "", path);
   const core = createMockCore({ latency: 0, ...options });
   render(createElement(App, { core, scanPage: MockScanPage }));
   return core;

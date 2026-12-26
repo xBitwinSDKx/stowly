@@ -190,6 +190,11 @@
   box-sizing: content-box;
 }
 
+/* An der Glocke: Eine Packung ist zurückgerufen. */
+.dotDanger {
+  background: var(--color-danger);
+}
+
 /* Punkt am Menü-Knopf (Handy): Es gibt eine neue Version. Nicht in Bernstein, das hieße Warnung. */
 .menuButton {
   position: relative;
@@ -281,7 +286,7 @@
   align-items: center;
 }
 
-/* Pillen der Kopfzeile: Sync- und Drucker-Anzeiger, MHD-Warnungen, Geräte-Menü */
+/* Pillen der Kopfzeile: Sync- und Drucker-Anzeiger, Warnungen, Geräte-Menü */
 .header .pill {
   display: inline-flex;
   align-items: center;

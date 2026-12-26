@@ -159,6 +159,12 @@ function subject(command: Command, lookup: ProblemLookup): string {
       const name = entry(command.item_id);
       return name ? `Der Eintrag ${name} wurde nicht von der Einkaufsliste gelöscht` : "Ein Eintrag der Einkaufsliste wurde nicht gelöscht";
     }
+    case "recall.dismiss": {
+      const owners = lookup.products.filter((candidate) => lookup.packages.some((entry) => entry.product_id === candidate.id && command.package_ids.includes(entry.id)));
+      const [only] = owners;
+      const what = only && owners.length === 1 ? `Der Hinweis auf einen Rückruf von ${quoted(productTitle(only))}` : "Ein Hinweis auf einen Rückruf";
+      return `${what} wurde nicht ${command.dismissed === false ? "wieder gezeigt" : "ausgeblendet"}`;
+    }
   }
 }
 
@@ -213,18 +219,26 @@ function reason(command: Command, code: RejectCode | null, message: string | nul
   }
 }
 
-/** Seit 0.8.0: Was hilft, wenn ein Server vor 0.8.0 die Schalter unter „Funktionen“ ablehnt. */
-const SWITCHES_NEED_SERVER_080 = "Erst den Server auf 0.8.0 aktualisieren; bis dahin bleibt alles an.";
-
 /**
- * Seit 0.8.0: Ein Server vor 0.8.0 kennt die Schalter unter „Funktionen“ nicht und lehnt einen
- * `settings.update` mit einem davon als ungültig ab (`extra_forbidden`), samt allem, was sonst darin
- * steht. Der allgemeine Satz („für ungültig hält“) ließe einen Fehler des Anwenders vermuten. Dieselbe
+ * Ein Server vor 0.8.0 kennt die Schalter unter „Funktionen“ nicht, einer vor 0.9.0 weder den für Rückrufe noch
+ * `recall.dismiss`. Er lehnt den Befehl als ungültig ab, einen `settings.update` samt allem, was sonst darin steht.
+ * Der allgemeine Satz („für ungültig hält“) ließe einen Fehler des Anwenders vermuten. Bei den Schaltern dieselbe
  * Bedingung wie `refusedSwitches` (features/settings/FeaturesSection.tsx). null für alles andere.
  */
-function refusedByOlderServer(problem: SyncProblem): ProblemText | null {
+function refusedByOlderServer(problem: SyncProblem, lookup: ProblemLookup): ProblemText | null {
   const { command } = problem;
-  if (problem.status !== "rejected" || problem.code !== "invalid" || command.type !== "settings.update") {
+  const olderServer = (what: string, unknown: string): ProblemText => ({
+    text: `${what}: Der Server ist älter als die App und kennt ${unknown} noch nicht.`,
+    advice: "Erst den Server aktualisieren, dann noch einmal versuchen.",
+    inHistory: false,
+  });
+  if (problem.status !== "rejected" || problem.code !== "invalid") {
+    return null;
+  }
+  if (command.type === "recall.dismiss") {
+    return olderServer(subject(command, lookup), "Rückrufe");
+  }
+  if (command.type !== "settings.update") {
     return null;
   }
   const changes = Object.entries(command.changes).filter(([, value]) => value !== undefined);
@@ -234,17 +248,16 @@ function refusedByOlderServer(problem: SyncProblem): ProblemText | null {
   }
   // Die Seite schickt jeden Schalter für sich; stand doch mehr darin, ging auch das nicht durch.
   const others = changes.some(([key]) => !switches.includes(key));
-  const text = others
-    ? "Die Änderung an den Einstellungen des Haushalts wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt die Schalter unter „Funktionen“ nicht."
-    : "Das Umlegen der Schalter unter „Funktionen“ wurde nicht übernommen: Der Server ist älter als 0.8.0 und kennt sie nicht.";
-  return { text, advice: SWITCHES_NEED_SERVER_080, inHistory: false };
+  return others
+    ? olderServer(subject(command, lookup), "einen der Schalter unter „Funktionen“")
+    : olderServer("Das Umlegen eines Schalters unter „Funktionen“ wurde nicht übernommen", "ihn");
 }
 
 /**
  * Beschreibt ein Sync-Problem in einem deutschen Satz.
  *
- * - "rejected": Der Server hat die Änderung abgelehnt; sie ist verworfen. Seit 0.8.0 mit eigenem
- *   Satz, wenn ein Server vor 0.8.0 die Schalter unter „Funktionen“ nicht kennt.
+ * - "rejected": Der Server hat die Änderung abgelehnt; sie ist verworfen. Mit eigenem Satz, wenn ein
+ *   älterer Server die Schalter unter „Funktionen“ oder Rückrufe noch nicht kennt.
  * - "displaced": Die Bearbeitung traf eine schon entnommene Packung (Löschen gewinnt).
  *   Sie liegt in der Lösch-Historie und lässt sich beim Wiederherstellen übernehmen.
  */
@@ -262,7 +275,7 @@ export function describeProblem(problem: SyncProblem, lookup: ProblemLookup): Pr
     };
   }
 
-  const older = refusedByOlderServer(problem);
+  const older = refusedByOlderServer(problem, lookup);
   if (older) {
     return older;
   }

@@ -10,17 +10,19 @@
  * Die Geräte gleichen nur ab, wenn der Test es sagt, und stellen nur über `print.flush` zu
  * (`autoSync: false`, wie alle Tests hier). Das Nachfragen nach dem Einreichen läuft im Kern im
  * Hintergrund weiter; darauf wartet der Test mit `until`.
+ *
+ * Dazu, was ein Gerät von seiner Verbindung zu einem Drucker weiß, ohne zu drucken (`printers.contacts`, seit 0.9.0).
  */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import type { PrintJob, ServiceJob } from "@/contract";
+import type { PrinterContact, PrintJob, ServiceJob } from "@/contract";
 import { SYNC_FIRST_MAX_WAIT_MS } from "@/core/api/runtime";
 
 import { firstZone } from "./support/data";
-import { Device, disposeDevices, expectCoreError, signedIn, until, value } from "./support/device";
+import { Device, disposeDevices, expectCoreError, MINUTE, signedIn, until, value } from "./support/device";
 import { printedIn, serverImageDir, simulateIn, startPrintService, type PrintServiceHandle } from "./support/print";
 import { expectSameAsServer, RawClient } from "./support/raw";
 import { freePort, startServer, type ServerHandle } from "./support/server";
@@ -293,6 +295,37 @@ describe("Zustand des Pi im Keller", () => {
     const snapshot = await raw.snapshot();
     expect(snapshot.printer_status.find((status) => status.printer_id === printer.id)).toMatchObject({ boot_id: boot, host: expect.any(Object) });
     await expectSameAsServer(kitchen, raw);
+  });
+});
+
+describe("Kontakt zum Drucker", () => {
+  it("sagt, ob der Pi zuletzt geantwortet hat, und merkt sich, wann er zuletzt da war", async () => {
+    const kitchen = await signedIn(server.url, "Küche");
+    const { id } = await directPrinter(kitchen);
+    const contact = (): PrinterContact => {
+      const found = value(kitchen.core.printers.contacts).find((entry) => entry.printer_id === id);
+      if (!found) {
+        throw new Error("Zu diesem Drucker gibt es keinen Kontakt.");
+      }
+      return found;
+    };
+    expect(contact()).toEqual({ printer_id: id, state: null, problem: null, error: null, trouble: null, checked_at: null, reached_at: null });
+
+    await kitchen.core.printers.probe(id);
+    expect(contact()).toEqual({ printer_id: id, state: "ready", problem: null, error: null, trouble: null, checked_at: expect.any(String), reached_at: expect.any(String) });
+    const { reached_at: reachedAt } = contact();
+
+    // Die leise Nachfrage lässt aus, wer in der letzten Minute geantwortet hat.
+    kitchen.clock.shift(2 * MINUTE);
+    await pi.stop();
+    await kitchen.core.printers.refresh();
+    expect(contact()).toMatchObject({ state: "unreachable", problem: "unreachable", trouble: null, reached_at: reachedAt });
+    expect(contact().checked_at).not.toBe(reachedAt);
+
+    await pi.start();
+    await kitchen.core.printers.refresh();
+    expect(contact()).toMatchObject({ state: "ready", problem: null, error: null });
+    expect(contact().reached_at).not.toBe(reachedAt);
   });
 });
 

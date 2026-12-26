@@ -17,10 +17,11 @@
  *   web/dist gebaut ist.
  * - Umgebung: nichts von dem, was beim Entwickler mit STOWLY_ beginnt; dazu die Log-Stufe warning und,
  *   was ein Test nennt (`env`).
- * - Open Food Facts ist ausgeschaltet (STOWLY_OFF_ENABLED=0). Nur wer mit `offUrl` einen Ersatz unter
- *   127.0.0.1 nennt (`--off-url`, lookup.e2e.test.ts), behält die Vorgabe des Servers: an. Statt der
- *   Anthropic-API fragt der Server ebenso nur eine Nachbildung (`anthropicUrl`, cook.e2e.test.ts). Kein
- *   Test ruft einen fremden Dienst auf.
+ * - Open Food Facts und die Rückrufe sind ausgeschaltet (STOWLY_OFF_ENABLED=0). Nur wer einen Ersatz unter
+ *   127.0.0.1 nennt, behält die Vorgabe des Servers, an: mit `offUrl` für das Nachschlagen (`--off-url`,
+ *   lookup.e2e.test.ts), mit `recallUrl` für die Liste der Rückrufe (`--recall-url`, recalls.e2e.test.ts).
+ *   Statt der Anthropic-API fragt der Server ebenso nur eine Nachbildung (`anthropicUrl`, cook.e2e.test.ts).
+ *   Kein Test ruft einen fremden Dienst auf.
  * - Passwort: Mit `--dev` legt der erste Start „stowly“ als Hash an (`PASSWORD` in device.ts), wie jedes
  *   andere Passwort in der Datenbank. Ohne (`dev: false`) gibt es keins, bis die App das erste setzt.
  *
@@ -47,6 +48,8 @@ const STOP_TIMEOUT_MS = 10_000;
 const RESERVED_PORTS = new Set([8010, 8011, 8012, 8013]);
 /** Ein Ersatz für einen fremden Dienst: nur auf diesem Rechner. So verlangt es auch der Server. */
 const LOCAL_URL = /^http:\/\/127\.0\.0\.1:\d+$/;
+/** Hier antwortet niemand. */
+const NOWHERE = "http://127.0.0.1:1";
 
 export interface ServerOptions {
   /** Zusätzliche Umgebungsvariablen für den Server. */
@@ -60,6 +63,11 @@ export interface ServerOptions {
    * bleibt das Nachschlagen an; ohne ist es aus (STOWLY_OFF_ENABLED=0).
    */
   offUrl?: string;
+  /**
+   * Ein Ersatz für das Portal der Rückrufe, `http://127.0.0.1:<port>` (`--recall-url`, nur mit `--dev`). Nur damit
+   * prüft der Server Rückrufe. Derselbe Schalter gilt für das Nachschlagen; ohne `offUrl` geht das ins Leere.
+   */
+  recallUrl?: string;
   /** Eine Nachbildung der Anthropic-API, `http://127.0.0.1:<port>` (`--anthropic-url`, nur mit `--dev`). */
   anthropicUrl?: string;
   /** Läuft vor dem ersten Start mit dem leeren Datenverzeichnis (etwa, um eine Störung vorzubereiten). */
@@ -203,6 +211,9 @@ function serverArgs(options: ServerOptions, port: number, dataDir: string, webDi
   if (options.offUrl !== undefined) {
     args.push("--off-url", options.offUrl);
   }
+  if (options.recallUrl !== undefined) {
+    args.push("--recall-url", options.recallUrl);
+  }
   if (options.anthropicUrl !== undefined) {
     args.push("--anthropic-url", options.anthropicUrl);
   }
@@ -222,11 +233,15 @@ interface Home {
 
 let serverCount = 0;
 
-async function prepare(options: ServerOptions): Promise<Home> {
+async function prepare(wanted: ServerOptions): Promise<Home> {
+  const options = wanted.recallUrl === undefined ? wanted : { offUrl: NOWHERE, ...wanted };
   const env = serverEnv(options);
-  // Sicherung: Ein Test darf das Nachschlagen nur gegen einen Ersatz auf diesem Rechner einschalten.
+  // Sicherung: Ein Test darf das Nachschlagen und die Rückrufe nur gegen einen Ersatz auf diesem Rechner einschalten.
   if (env.STOWLY_OFF_ENABLED !== "0" && !LOCAL_URL.test(options.offUrl ?? "")) {
     throw new Error("Open Food Facts darf in Tests nur mit einem Ersatz unter http://127.0.0.1:<port> eingeschaltet werden (offUrl, also --off-url).");
+  }
+  if (options.recallUrl !== undefined && !LOCAL_URL.test(options.recallUrl)) {
+    throw new Error("Rückrufe darf ein Test nur mit einem Ersatz unter http://127.0.0.1:<port> prüfen (recallUrl, also --recall-url).");
   }
   serverCount += 1;
   const dir = mkdtempSync(join(inject("runDir"), `server-${process.pid}-${serverCount}-`));

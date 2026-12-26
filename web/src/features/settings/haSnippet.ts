@@ -27,6 +27,7 @@ const SUMMARY_SENSOR = [
   "        json_attributes:",
   "          - today",
   "          - expired",
+  "          - recalled",
   "          - total",
   "          - next",
   "          - shopping",

@@ -5,11 +5,12 @@
  * nichts: Jeder Aufruf fragt den Server. Nur den Hinweis auf eine neuere Version (seit 0.9.0) bringt
  * der Abgleich, und den merkt sich der Kern.
  */
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { ENDPOINTS, UPDATE_CHECK_MIN_GAP_S, type ErrorBody } from "@/contract";
+import { APP_VERSION, ENDPOINTS, UPDATE_CHECK_MIN_GAP_S, type ErrorBody } from "@/contract";
 
 import type { FakeRelease } from "./testing/fake-api";
+import { FAKE_PASSWORD } from "./testing/fake-api";
 import { disposeAll, expectCoreError, signedIn, start, value, type Harness } from "./testing/harness";
 
 afterEach(disposeAll);
@@ -205,33 +206,73 @@ describe("Hinweis auf eine neuere Version (`sync.status.update_version`)", () =>
       expect(hintOf(harness), String(change)).toBeNull();
     }
   });
+
+  it("folgt dem eigenen Handgriff unter „Aktualisierung“ gleich, nicht erst mit dem nächsten Abgleich", async () => {
+    const harness = await withUpdates();
+    const { core, server, network } = harness;
+    const syncs = () => network.calls.filter((call) => call.path === ENDPOINTS.sync.path).length;
+    const steps: [name: string, step: () => Promise<unknown>, hint: string | null][] = [
+      ["suchen", () => core.update.check(), "0.2.0"],
+      ["ausschalten", () => core.serverConfig.update({ update_enabled: false }), null],
+      ["einschalten", () => core.serverConfig.update({ update_enabled: true }), "0.2.0"],
+      ["installieren", () => core.update.install("0.2.0"), null],
+    ];
+    for (const [name, step, hint] of steps) {
+      // Was der Server im Abgleich danach nennt.
+      server.updateVersion = hint;
+      await step();
+      await vi.waitFor(() => expect(hintOf(harness), name).toBe(hint));
+    }
+    // Andere Einstellungen des Servers ändern daran nichts.
+    await vi.waitFor(() => expect(value(core.sync.status).phase).toBe("idle"));
+    const before = syncs();
+    await core.serverConfig.update({ push_contact: "haus@example.org" });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(syncs()).toBe(before);
+  });
 });
 
 describe("Der Server läuft mit einer anderen Version", () => {
-  it("lässt die App sofort nach ihren neuen Dateien suchen; der erste Kontakt nicht", async () => {
-    let checks = 0;
-    const harness = await signedIn({ core: { checkForUpdate: () => (checks += 1) } });
-    const { core, server, network, clock } = harness;
+  /** Angemeldet bei einem Server mit dieser Version; `checks` zählt, wie oft die App nach ihren neuen Dateien suchte. */
+  async function counted(serverVersion: string) {
+    const count = { checks: 0 };
+    const harness = await start({ core: { checkForUpdate: () => (count.checks += 1) } });
+    harness.server.serverVersion = serverVersion;
+    await harness.core.session.login(FAKE_PASSWORD, "Testgerät");
     // Der Abgleich fragt den Server erst nach einer Weile wieder, wer er ist.
     const syncLater = async () => {
-      clock.advance(60_000);
-      await core.sync.now();
+      harness.clock.advance(60_000);
+      await harness.core.sync.now();
     };
+    return { ...harness, count, syncLater };
+  }
+
+  it("lässt die App beim ersten Kontakt suchen, wenn es nicht ihre eigene ist, und nur einmal", async () => {
+    // Die App wurde geöffnet, während der Server für sein Update neu startete: Ihre Suche beim Start ging ins Leere.
+    const { count, syncLater } = await counted("0.9.1");
     await syncLater();
-    expect(value(core.sync.status).server_version).toBe("0.9.0");
-    expect(checks).toBe(0);
+    expect(count.checks).toBe(1);
+    await syncLater();
+    expect(count.checks).toBe(1);
+  });
+
+  it("lässt die App sofort nach ihren neuen Dateien suchen; der erste Kontakt mit derselben Version nicht", async () => {
+    const { core, server, network, count, syncLater } = await counted(APP_VERSION);
+    await syncLater();
+    expect(value(core.sync.status).server_version).toBe(APP_VERSION);
+    expect(count.checks).toBe(0);
 
     // Das Update: Der Server ist kurz weg und kommt mit einer neuen Version wieder.
     network.offline = true;
     await syncLater();
-    expect(checks).toBe(0);
+    expect(count.checks).toBe(0);
     server.serverVersion = "0.9.1";
     network.offline = false;
     await syncLater();
     expect(value(core.sync.status).server_version).toBe("0.9.1");
-    expect(checks).toBe(1);
+    expect(count.checks).toBe(1);
     await syncLater();
-    expect(checks).toBe(1);
+    expect(count.checks).toBe(1);
   });
 });
 

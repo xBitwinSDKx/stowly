@@ -48,7 +48,8 @@ export interface PairPiProps {
  * Einen Raspberry Pi koppeln (docs/sync-protokoll.md, 11.8): SD-Karte vorbereiten, Code erzeugen,
  * den Befehl auf dem Pi ausführen. Die App fragt dann alle 3 Sekunden nach (nur bei sichtbarer
  * Seite), bis der Pi gekoppelt ist; der Drucker kommt mit dem Abgleich. Gibt es noch keinen
- * Standarddrucker, wird es der neue. Danach „Verbindung prüfen"; über http geht das nicht.
+ * Standarddrucker, macht der Server ihn dazu (seit 0.9.0; vorher die App, und nur bei offenem
+ * Dialog). Danach „Verbindung prüfen"; über http geht das nicht.
  */
 export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard = true }: PairPiProps) {
   const core = useCore();
@@ -58,13 +59,13 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [probe, setProbe] = useState<ProbeState | null>(null);
-  const [madeDefault, setMadeDefault] = useState(false);
   const paper = useHouseholdPaper();
   const state = pairing?.state;
   const waiting = state === "waiting" || state === "installing";
   const secondsLeft = useSecondsLeft(waiting && pairing ? Date.parse(pairing.expires_at) : 0);
   const iphone = typeof navigator !== "undefined" && isAppleMobile(navigator);
   const printer: Printer | undefined = state === "paired" && pairing?.printer_id ? printers?.find((candidate) => candidate.id === pairing.printer_id) : undefined;
+  const isDefault = printerId === null && printer !== undefined && settings?.default_printer_id === printer.id;
 
   const current = useRef(pairing);
   useEffect(() => {
@@ -111,19 +112,6 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
     }
     onPaired?.(pairing);
   }, [pairing, onPaired]);
-
-  // Ein neuer Drucker wird Standarddrucker, wenn es keinen gibt; erst, wenn er hier angekommen ist.
-  const defaulted = useRef(false);
-  useEffect(() => {
-    if (!printer || printerId !== null || !settings || settings.default_printer_id !== null || defaulted.current) {
-      return;
-    }
-    defaulted.current = true;
-    core.settings.update({ default_printer_id: printer.id }).then(
-      () => setMadeDefault(true),
-      () => undefined,
-    );
-  }, [printer, printerId, settings, core]);
 
   async function create() {
     setCreating(true);
@@ -212,7 +200,7 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
         {pairing && state === "paired" ? (
           <>
             <Notice tone="success" role="status" icon={<CircleCheckIcon />} title={pairing.pi ? pairedText(pairing.pi) : "Gekoppelt"}>
-              {madeDefault ? <p>Ist jetzt Standarddrucker.</p> : null}
+              {isDefault ? <p>Ist der Standarddrucker.</p> : null}
               {pairing.pi && !pairing.pi.printer_found ? <p>{NO_PRINTER_TEXT}</p> : null}
             </Notice>
             {!printer ? (

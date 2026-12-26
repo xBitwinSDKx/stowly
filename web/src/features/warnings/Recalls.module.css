@@ -1,0 +1,129 @@
+/* Hinweise auf Rückrufe: je Hinweis eine Karte, am Ende der Seite der Stand der Prüfung */
+
+.cards {
+  display: grid;
+  gap: var(--space-4);
+}
+
+.card {
+  --card-color: var(--color-warn);
+
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(0, 1fr);
+  padding: var(--space-4);
+  border: var(--border-width) solid color-mix(in oklch, var(--card-color) 45%, transparent);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+}
+
+.recall {
+  --card-color: var(--color-danger);
+}
+
+.head {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.mark {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+}
+
+.date {
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.title {
+  font-size: var(--text-md);
+  overflow-wrap: anywhere;
+}
+
+.report {
+  display: grid;
+  gap: var(--space-1);
+  font-size: var(--text-sm);
+}
+
+.caption {
+  color: var(--color-text-muted);
+  font-weight: var(--weight-medium);
+}
+
+/* Beschriftung und Text nebeneinander: So steht am Regal untereinander, was zu vergleichen ist. */
+.facts {
+  display: grid;
+  gap: var(--space-1) var(--space-3);
+  grid-template-columns: max-content minmax(0, 1fr);
+  margin: 0;
+}
+
+.facts > dt {
+  color: var(--color-text-muted);
+}
+
+/* Portaltexte: lange Aufzählungen von Chargen, auch ganz ohne Leerzeichen */
+.facts > dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+/* Am Handy steht der Verweis über den Schaltflächen, und sie teilen sich die Breite. */
+.link {
+  display: inline-flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--touch-target);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+}
+
+.actions > :global(button) {
+  flex: 1;
+}
+
+.foot {
+  display: grid;
+  gap: var(--space-2);
+  max-width: 44rem;
+  color: var(--color-text-muted);
+  font-size: var(--text-sm);
+}
+
+.dismissed {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+}
+
+@media (min-width: 48rem) {
+  .card {
+    padding: var(--space-4) var(--space-5);
+  }
+
+  .link {
+    flex: none;
+    margin-right: auto;
+  }
+
+  .actions {
+    justify-content: flex-end;
+  }
+
+  .actions > :global(button) {
+    flex: none;
+  }
+}

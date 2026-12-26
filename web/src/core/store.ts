@@ -36,6 +36,7 @@ import {
   type StoredSession,
   type SyncMeta,
 } from "./db";
+import { readRecalls } from "./http";
 import { Signal } from "./live";
 import { nothingPurged, purge, type PurgeResult } from "./sync/retention";
 import { deepEqual, Draft, EMPTY_TABLES, keyOf, reconcile, TABLE_NAMES, tableFrom, type MutableTables, type TableName, type TableRows, type Tables } from "./tables";
@@ -402,6 +403,7 @@ export class Store {
     const values = new Map<string, unknown>(kv.map((entry) => [entry.key, entry.value]));
     const previous = this.snapshot;
     const session = (values.get("session") as StoredSession | undefined) ?? null;
+    const meta: SyncMeta = { ...INITIAL_SYNC_META, ...(values.get("sync") as Partial<SyncMeta> | undefined) };
     const base = reconcile(previous.base, {
       products: tableFrom("products", products),
       packages: tableFrom("packages", packages),
@@ -412,10 +414,10 @@ export class Store {
       label_templates: tableFrom("label_templates", labelTemplates),
       shopping_items: tableFrom("shopping_items", shoppingItems),
       settings: (values.get("settings") as Tables["settings"] | undefined) ?? null,
+      recalls: readRecalls(meta.recalls),
     });
     outbox.sort((a, b) => a.seq - b.seq);
     pool.sort((a, b) => a.n - b.n);
-    const meta: SyncMeta = { ...INITIAL_SYNC_META, ...(values.get("sync") as Partial<SyncMeta> | undefined) };
     return {
       loaded: true,
       seq: (values.get("seq") as number | undefined) ?? 0,
@@ -777,6 +779,7 @@ export class Store {
           lookup_enabled: typeof last.lookup_enabled === "boolean" ? last.lookup_enabled : current.meta.lookup_enabled,
           // Fehlt das Feld, ist der Server älter und nennt keine: Ein Hinweis von früher gilt dann nicht mehr.
           update_version: typeof last.update_version === "string" && last.update_version !== "" ? last.update_version : null,
+          recalls: base.recalls,
         };
       }
 
@@ -1059,14 +1062,14 @@ export class Store {
   }
 
   /**
-   * Merkt, dass der Druckdienst dieses Druckers eben geantwortet hat. Geschrieben wird nur, wenn das Gemerkte über
-   * eine Stunde alt ist oder eine andere Adresse nennt; Einträge gelöschter Drucker fallen dabei weg.
+   * Merkt, dass der Druckdienst dieses Druckers um `at` geantwortet hat (derselbe Zeitpunkt wie am Kontakt).
+   * Geschrieben wird nur, wenn das Gemerkte über eine Stunde alt ist oder eine andere Adresse nennt; Einträge
+   * gelöschter Drucker fallen dabei weg.
    */
-  async markPrinterReached(printerId: string, url: string | null): Promise<void> {
-    const now = this.now();
+  async markPrinterReached(printerId: string, url: string | null, at: string): Promise<void> {
     const isKnown = ({ printerReached }: StoreState): boolean => {
       const last = printerReached[printerId];
-      return last !== undefined && last.url === url && Math.abs(now.getTime() - Date.parse(last.at)) <= PRINTER_REACHED_INTERVAL_MS;
+      return last !== undefined && last.url === url && Math.abs(Date.parse(at) - Date.parse(last.at)) <= PRINTER_REACHED_INTERVAL_MS;
     };
     if (isKnown(this.snapshot)) {
       return;
@@ -1077,7 +1080,7 @@ export class Store {
         return { next: null, value: undefined };
       }
       const kept = Object.entries(current.printerReached).filter(([id]) => exists(id));
-      const printerReached = { ...Object.fromEntries(kept), [printerId]: { at: now.toISOString(), url } };
+      const printerReached = { ...Object.fromEntries(kept), [printerId]: { at, url } };
       await this.db.writeKv("printer_reached", printerReached);
       return { next: { ...current, printerReached }, value: undefined };
     });
@@ -1159,7 +1162,8 @@ function mergePages(start: Tables, pages: readonly SyncResponse[]): MergedPages 
       settingsTouched = true;
     }
   }
-  const tables: MutableTables = { ...start, settings };
+  // Die Rückrufe nennt jede Seite ganz: Es gilt die letzte, und ohne das Feld (ein älterer Server) gibt es keine.
+  const tables: MutableTables = { ...start, settings, recalls: readRecalls(pages.at(-1)?.recalls) };
   for (const table of TABLE_NAMES) {
     const rows = touched[table] as Map<string, unknown>;
     if (rows.size > 0) {

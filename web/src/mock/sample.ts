@@ -15,10 +15,15 @@
  * entsorgt, in allen vier Zonen, mit zwei Versehen. Am häufigsten entsorgt sind H-Milch und der
  * Platzhalter im Kühlschrank (ohne Namen), dann Butter. Alle diese Packungen sind vor mehr als
  * 30 Tagen entnommen worden: Die Lösch-Historie zeigt sie nicht, die Statistik zählt sie.
+ *
+ * Rückrufe (seit 0.9.0): Der Server hat gestern Abend geprüft, und keine Meldung passt. Hinweise gibt es
+ * erst mit den Ausgangslagen "recalls…" (`sampleRecalls`).
  */
 import {
   addDays,
+  formatDate,
   gtinCheckDigit,
+  NO_RECALLS,
   PACKAGE_ID_ALPHABET,
   PACKAGE_ID_LENGTH,
   toLocalDate,
@@ -29,6 +34,9 @@ import {
   type PrinterStatus,
   type PrintJob,
   type Product,
+  type RecallHit,
+  type RecallProblem,
+  type RecallState,
   type RemovalReason,
   type ShoppingItem,
   type Zone,
@@ -48,6 +56,8 @@ export interface MockData {
   devices: Device[];
   /** Alle Einträge der Einkaufsliste, auch erledigte und gelöschte. */
   shoppingItems: ShoppingItem[];
+  /** Was der Server über Rückrufe weiß, auch bei ausgeschaltetem Schalter; null = er prüft nicht. */
+  recalls: RecallState | null;
 }
 
 const DAY_MS = 86_400_000;
@@ -411,10 +421,89 @@ export function createSampleData(now: Date = new Date()): MockData {
     ai_enabled: true,
     shopping_enabled: true,
     stats_enabled: true,
+    recalls_enabled: true,
     updated_at: created,
   };
 
-  return { products, packages, zones, settings, printers, printerStatus, printJobs, devices, shoppingItems: sampleShoppingItems(now) };
+  const recalls: RecallState = { checked_at: at(0.7), problem: null, reports: 233, compared: 210, hits: [], more: 0 };
+
+  return { products, packages, zones, settings, printers, printerStatus, printJobs, devices, shoppingItems: sampleShoppingItems(now), recalls };
+}
+
+/**
+ * Erfundene Meldungen zu den Beispieldaten, in der Reihenfolge des Servers: „Rückruf“ mit Charge zur abgelaufenen
+ * Packung Haferflocken (die andere ist nicht betroffen), „Rückruf prüfen“ über den Namen (vier Packungen Thunfisch) und
+ * über den Barcode, weil auf dem Apfelmus kein MHD steht, und ein ausgeblendeter Hinweis zu den Linsen. Fehlen die
+ * Packungen in den Daten, fehlt auch der Hinweis. Mit `problem` ist der letzte gelungene Abruf drei Tage her.
+ */
+export function sampleRecalls(packages: readonly Package[], now: Date, problem: RecallProblem | null): RecallState {
+  const today = toLocalDate(now);
+  const day = (offset: number) => formatDate(addDays(today, offset));
+  /** Die Packungen eines Produkts im Bestand mit diesem MHD (null = ohne), in Tagen ab heute. */
+  const stock = (product: number, offset: number | null) => {
+    const bestBefore = offset === null ? null : addDays(today, offset);
+    return packages
+      .filter((pkg) => pkg.product_id === sampleUuid(2, product) && pkg.best_before === bestBefore && pkg.removed_at === null)
+      .map((pkg) => pkg.id)
+      .sort();
+  };
+  const hit = (key: string, page: string, daysAgo: number, packageIds: string[], fields: Pick<RecallHit, "level" | "basis" | "title"> & Partial<RecallHit>): RecallHit => ({
+    key,
+    url: `https://www.lebensmittelwarnung.de/DE/Meldungen/beispiel-${page}.html`,
+    date: addDays(today, -daysAgo),
+    reason: null,
+    manufacturer: null,
+    best_before: null,
+    lots: null,
+    package_ids: packageIds,
+    dismissed_ids: [],
+    ...fields,
+  });
+  const lentils = stock(12, 365);
+  const hits = [
+    hit("3f9c1a7e5b2d4860", "haferflocken", 2, stock(5, -3), {
+      level: "recall",
+      basis: "barcode",
+      title: "Mühlenglück Haferflocken, 500 g",
+      reason: "Nachweis von Schimmelpilzgiften (Ochratoxin A)",
+      manufacturer: "Beispielkost GmbH, Musterstadt",
+      best_before: day(-3),
+      lots: "L 2618 A",
+    }),
+    hit("c04e8b71d29f6a35", "thunfisch", 3, stock(13, 900), {
+      level: "check",
+      basis: "name",
+      title: "Nordkap Thunfisch in Öl, 150 g",
+      reason: "Erhöhter Gehalt an Histamin",
+      manufacturer: "Musterhof KG, Beispielhausen",
+      best_before: `${day(890)} bis ${day(920)}`,
+      lots: "TH-0914-2, TH-0914-3, TH-0915-1, TH-0915-2 (Aufdruck am Rand des Deckels)",
+    }),
+    hit("7a15d3e09c8b4f62", "apfelmus", 6, stock(11, null), {
+      level: "check",
+      basis: "barcode",
+      title: "Obstwiese Apfelmus, 700 g",
+      reason: "Glassplitter im Produkt nicht auszuschließen",
+      best_before: `${day(120)}, ${day(127)}`,
+    }),
+    hit("e8b2f4061d7c93a5", "linsen", 12, lentils, {
+      level: "check",
+      basis: "name",
+      title: "Kornhaus Rote Linsen, 500 g",
+      reason: "Nicht deklariertes Allergen (Senf)",
+      manufacturer: "Beispielkost GmbH, Musterstadt",
+      best_before: day(365),
+      dismissed_ids: lentils,
+    }),
+  ];
+  return {
+    checked_at: new Date(now.getTime() - (problem === null ? 0.7 : 3) * DAY_MS).toISOString(),
+    problem,
+    reports: 233,
+    compared: 210,
+    hits: hits.filter((entry) => entry.package_ids.length > 0),
+    more: 0,
+  };
 }
 
 /** Kennungen der Beispiel-Produkte mit Einträgen auf der Einkaufsliste. */
@@ -482,6 +571,7 @@ export function createEmptyData(now: Date = new Date()): MockData {
       ai_enabled: true,
       shopping_enabled: true,
       stats_enabled: true,
+      recalls_enabled: true,
       updated_at: stamp,
     },
     printers: [],
@@ -489,6 +579,8 @@ export function createEmptyData(now: Date = new Date()): MockData {
     printJobs: [],
     devices: [{ id: DEVICE_IDS.current, name: "Dieses Gerät", created_at: stamp, last_seen_at: stamp, revoked_at: null, current: true }],
     shoppingItems: [],
+    // Ohne Bestand lädt der Server die Liste nicht.
+    recalls: NO_RECALLS,
   };
 }
 

@@ -8,7 +8,7 @@ import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 
-import { compareFifo, CoreProvider, formatDate, gtinCheckDigit, isOpenItem, nextPackage, ROUTES, zoneQr, type Live, type Product } from "@/contract";
+import { compareFifo, CoreProvider, formatDate, gtinCheckDigit, isOpenItem, nextPackage, ROUTES, zoneQr, type Live, type Product, type RecallLevel } from "@/contract";
 import { createMockCore, createSampleData, sampleBarcode, ZONE_IDS, type MockCore, type MockOptions } from "@/mock";
 import { ToastProvider } from "@/ui/base";
 // Die Prüfungen toBeUnavailable() und toBeAvailable() für Schaltflächen.
@@ -471,6 +471,33 @@ describe("Nach dem Entnehmen", () => {
     await waitFor(() => expect(stockOf(core, rice.id).some((pkg) => pkg.id === oldest?.id)).toBe(false));
     // Die übrigen Packungen sind nicht älter (gleiches MHD zählt nicht): kein Hinweis.
     expect(screen.queryByText(/^Älter:/)).not.toBeInTheDocument();
+  });
+
+  it.each<RecallLevel>(["recall", "check"])("schickt mit „Älter: …“ nicht zu einer Packung mit Hinweis auf einen Rückruf (%s)", async (level) => {
+    const { user, core } = setup({ scenarios: ["recalls"] });
+    const rice = productNamed(core, "Basmati Reis");
+    const packages = [...stockOf(core, rice.id)].sort(compareFifo);
+    const newest = packages.at(-1);
+    const older = packages.filter((pkg) => pkg.best_before !== newest?.best_before);
+    const recalls = value(core.data.recalls);
+    const hit = recalls?.hits[0];
+    if (!recalls || !hit || !newest || older.length === 0) {
+      throw new Error("Beispieldaten fehlen");
+    }
+    const recall = (dismissed: boolean) =>
+      act(() => core.control.setRecalls({ ...recalls, hits: [{ ...hit, level, package_ids: older.map((pkg) => pkg.id), dismissed_ids: dismissed ? older.map((pkg) => pkg.id) : [] }] }));
+    recall(false);
+    await enter(user, newest.id);
+    await waitFor(() => expect(toasts()).toHaveTextContent("entnommen"));
+    expect(screen.queryByText(/^Älter:/)).not.toBeInTheDocument();
+    // Sie ist trotzdem noch da: kein Angebot für die Einkaufsliste wie nach der letzten Packung.
+    expect(screen.queryByRole("button", { name: "Auf die Einkaufsliste" })).not.toBeInTheDocument();
+
+    await user.click(within(toasts()).getByRole("button", { name: "Rückgängig" }));
+    await waitFor(() => expect(stockOf(core, rice.id).some((pkg) => pkg.id === newest.id)).toBe(true));
+    recall(true); // „Nicht betroffen“
+    await enter(user, newest.id);
+    expect(await screen.findByText(new RegExp(`^Älter: ${older[0]?.id ?? ""} `))).toBeInTheDocument();
   });
 
   it("nennt die Zone nur bei mehr als einer und schweigt nach dem Entsorgen", async () => {

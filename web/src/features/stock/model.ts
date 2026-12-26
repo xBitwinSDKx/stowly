@@ -4,10 +4,13 @@
  * Jede Packung ist ein eigener Datensatz (Plan, Entscheidung 1). Gruppierung nach Produkt,
  * Chargen nach MHD und Zone, Gesamtmenge, kritischstes MHD, Warnstufen, Suche, Filter und
  * der Füllstand der Zonen entstehen hier. Bestand, Warnungen und die Pille der Kopfzeile
- * benutzen dieselben Funktionen und zählen deshalb dasselbe.
+ * benutzen dieselben Funktionen; deshalb passen ihre Zahlen zusammen.
  *
  * Seit Stufe 2 auch der Mindestbestand (`missingStock`) und die Charge, die als Nächstes dran
  * ist (FIFO, `compareFifo`). Beides rechnet die App selbst, sofort und auch offline.
+ *
+ * Seit 0.9.0 trägt jede Packung die Stufe ihres Hinweises auf einen Rückruf (`StockEntry.recall`).
+ * Verglichen hat der Server; hier steht nur, was daraus für Zeilen, Chargen und Zahlen folgt.
  */
 import {
   compareFifo,
@@ -21,6 +24,7 @@ import {
   type HouseholdSettings,
   type Package,
   type Product,
+  type RecallLevel,
   type Zone,
 } from "@/contract";
 
@@ -38,11 +42,19 @@ export interface StockEntry {
   state: ExpiryState;
   /** Tage bis zum MHD: 0 = heute, negativ = abgelaufen, null = kein MHD. */
   days: number | null;
+  /**
+   * Seit 0.9.0: höchste Stufe der offenen Hinweise auf einen Rückruf; null = keiner. Steht neben `state`, denn
+   * ein Rückruf ist keine Ablaufstufe: Warnungen, Kennzahl und Filter „Läuft bald ab“ ändert er nicht.
+   */
+  recall: RecallLevel | null;
 }
+
+const NO_RECALL_LEVELS: ReadonlyMap<string, RecallLevel> = new Map();
 
 /**
  * Verbindet die Packungen mit ihren Produkten und Zonen und bestimmt die Warnstufen.
  * Verweise ins Leere sind erlaubt: Produkt oder Zone ist dann undefined.
+ * @param recalls Stufe je Packung mit offenem Hinweis auf einen Rückruf (`recallLevels`)
  */
 export function buildEntries(
   packages: readonly Package[],
@@ -50,6 +62,7 @@ export function buildEntries(
   zones: readonly Zone[],
   settings: Pick<HouseholdSettings, "warn_days">,
   today: string,
+  recalls: ReadonlyMap<string, RecallLevel> = NO_RECALL_LEVELS,
 ): StockEntry[] {
   const productById = new Map(products.map((product) => [product.id, product]));
   const zoneById = new Map(zones.map((zone) => [zone.id, zone]));
@@ -61,6 +74,7 @@ export function buildEntries(
       zone: zoneById.get(pkg.zone_id),
       state: expiryState(pkg.best_before, warnDaysFor(product, settings), today),
       days: daysUntil(pkg.best_before, today),
+      recall: recalls.get(pkg.id) ?? null,
     };
   });
 }
@@ -77,7 +91,7 @@ export interface WarningCount {
   soon: number;
 }
 
-/** Zählt die Packungen mit Warnung. Diese Zahl steht in der Kopfzeile, auf der Kennzahl-Karte und über der Warnliste. */
+/** Zählt die Packungen mit Warnung. Diese Zahl steht auf der Kennzahl-Karte und über der Warnliste. */
 export function countWarnings(entries: readonly StockEntry[]): WarningCount {
   let expired = 0;
   let soon = 0;
@@ -89,6 +103,43 @@ export function countWarnings(entries: readonly StockEntry[]): WarningCount {
     }
   }
   return { total: expired + soon, expired, soon };
+}
+
+/** Die höchste Stufe der Hinweise auf Rückrufe an diesen Packungen: „recall“ vor „check“; null = keiner. */
+export function highestRecall(entries: readonly Pick<StockEntry, "recall">[]): RecallLevel | null {
+  let highest: RecallLevel | null = null;
+  for (const { recall } of entries) {
+    if (recall === "recall") {
+      return recall;
+    }
+    highest ??= recall;
+  }
+  return highest;
+}
+
+/** Packungen, um die sich jemand kümmern sollte: mit Warnung oder offenem Hinweis auf einen Rückruf. */
+export interface AttentionCount {
+  /** Jede Packung einmal, auch wenn sie abgelaufen und zurückgerufen ist. */
+  total: number;
+  /** Davon mit offenem Hinweis auf einen Rückruf. */
+  recalled: number;
+  /** Die höchste Stufe dieser Hinweise; null = keiner. */
+  recall: RecallLevel | null;
+}
+
+/** Zählt für die Pille der Kopfzeile und das Menü. Ohne Hinweise ist es die Zahl aus `countWarnings`. */
+export function countAttention(entries: readonly StockEntry[]): AttentionCount {
+  const recalled = entries.filter((entry) => entry.recall !== null);
+  return {
+    total: entries.filter((entry) => entry.recall !== null || isWarning(entry)).length,
+    recalled: recalled.length,
+    recall: highestRecall(recalled),
+  };
+}
+
+/** Was sich verkochen lässt: Eine Packung mit offenem Hinweis auf einen Rückruf ist keine Zutat, gleich welcher Stufe. */
+export function withoutRecalls(entries: readonly StockEntry[]): StockEntry[] {
+  return entries.filter((entry) => entry.recall === null);
 }
 
 // ------------------------------------------------------------------------------------
@@ -162,6 +213,8 @@ export interface Batch {
   days: number | null;
   /** Hier liegt die Packung, die als Nächstes dran ist (FIFO über den ganzen Bestand des Produkts). */
   next: boolean;
+  /** Höchste Stufe der Hinweise auf Rückrufe an diesen Packungen; null = keiner. */
+  recall: RecallLevel | null;
 }
 
 /** Eine Zeile der Bestandsliste: ein Produkt mit allem, was davon da ist. */
@@ -198,6 +251,8 @@ export interface ProductGroup {
   missing: number;
   /** ID der Packung, die als Nächstes dran ist, über den ganzen Bestand; null ohne Bestand. */
   next_id: string | null;
+  /** Höchste Stufe der Hinweise auf Rückrufe an den gezeigten Packungen; null = keiner. */
+  recall: RecallLevel | null;
 }
 
 function buildBatches(entries: readonly StockEntry[], order: (zoneId: string) => number, nextId: string | null): Batch[] {
@@ -230,6 +285,7 @@ function buildBatches(entries: readonly StockEntry[], order: (zoneId: string) =>
       state: first.state,
       days: first.days,
       next: nextId !== null && ids.includes(nextId),
+      recall: highestRecall(list),
     });
   }
   return batches.sort((a, b) => compareDates(a.best_before, b.best_before) || order(a.zone_id) - order(b.zone_id));
@@ -283,6 +339,7 @@ export function groupByProduct(entries: readonly StockEntry[], zones: readonly Z
       stock,
       missing: missingStock(product, stock),
       next_id: nextId,
+      recall: highestRecall(list),
     });
   }
   return groups.sort((a, b) => collator.compare(a.title, b.title) || (a.product_id < b.product_id ? -1 : 1));
@@ -321,6 +378,7 @@ export function emptyGroups(products: readonly Product[], counts: ReadonlyMap<st
       stock: 0,
       missing,
       next_id: null,
+      recall: null,
     });
   }
   return groups.sort((a, b) => collator.compare(a.title, b.title) || (a.product_id < b.product_id ? -1 : 1));
@@ -368,9 +426,10 @@ function sameGroup(a: ProductGroup, b: ProductGroup): boolean {
  * Filtern und Suchen bauen die Gruppen jedes Mal neu, obwohl sich an den meisten nichts
  * ändert. Bleibt das Objekt dasselbe, zeichnet die Ansicht die Zeile nicht neu: Bei einem
  * großen Bestand entscheidet das darüber, ob das Tippen im Suchfeld flüssig bleibt.
- * Gleich heißt: dasselbe Produkt, dieselben Packungen (als Einträge des Bestands) in
- * derselben Folge, dieselben Zonen in derselben Folge, und über den ganzen Bestand derselbe
- * Fehlbestand und dieselbe nächste Packung (ein Filter zeigt davon nur einen Teil).
+ * Gleich heißt: dasselbe Produkt, dieselben Packungen (als Einträge des Bestands, also samt
+ * Warnstufe und Rückruf) in derselben Folge, dieselben Zonen in derselben Folge, und über den
+ * ganzen Bestand derselbe Fehlbestand und dieselbe nächste Packung (ein Filter zeigt davon nur
+ * einen Teil).
  */
 export function reuseGroups(previous: ReadonlyMap<string, ProductGroup>, next: readonly ProductGroup[]): ProductGroup[] {
   return next.map((group) => {
@@ -597,17 +656,18 @@ export function zoneFill(entries: readonly StockEntry[], zones: readonly Zone[])
 // Warnungen: je Produkt und MHD
 // ------------------------------------------------------------------------------------
 
-/** Alle Packungen eines Produkts mit demselben MHD, die abgelaufen sind oder bald ablaufen. */
-export interface WarningGroup {
+/** Packungen eines Produkts mit demselben MHD, wie die Seite Warnungen sie zeigt. */
+export interface PackageGroup {
   key: string;
   product_id: string;
   product: Product | undefined;
   title: string;
   subtitle: string;
-  best_before: string;
-  state: "soon" | "expired";
+  /** null = ohne MHD: Das gibt es nur bei einem Rückruf, den der Barcode trifft. */
+  best_before: string | null;
+  state: ExpiryState;
   /** Tage bis zum MHD; negativ = abgelaufen. */
-  days: number;
+  days: number | null;
   entries: StockEntry[];
   ids: string[];
   count: number;
@@ -615,18 +675,19 @@ export interface WarningGroup {
   zones: { zone_id: string; zone: Zone | undefined; ids: string[] }[];
 }
 
-/**
- * Die Warnliste: abgelaufene und bald ablaufende Packungen, zusammengefasst je Produkt und
- * MHD, das Dringendste zuerst.
- */
-export function warningGroups(entries: readonly StockEntry[], zones: readonly Zone[]): WarningGroup[] {
+/** Alle Packungen eines Produkts mit demselben MHD, die abgelaufen sind oder bald ablaufen. */
+export interface WarningGroup extends PackageGroup {
+  best_before: string;
+  state: "soon" | "expired";
+  days: number;
+}
+
+/** Fasst Packungen je Produkt und MHD zusammen, das früheste MHD zuerst, ohne MHD zuletzt. */
+export function packageGroups(entries: readonly StockEntry[], zones: readonly Zone[]): PackageGroup[] {
   const order = zoneOrder(zones);
   const byKey = new Map<string, StockEntry[]>();
   for (const entry of entries) {
-    if (!isWarning(entry) || entry.pkg.best_before === null) {
-      continue;
-    }
-    const key = `${entry.pkg.product_id}|${entry.pkg.best_before}`;
+    const key = `${entry.pkg.product_id}|${entry.pkg.best_before ?? ""}`;
     const list = byKey.get(key);
     if (list) {
       list.push(entry);
@@ -635,10 +696,10 @@ export function warningGroups(entries: readonly StockEntry[], zones: readonly Zo
     }
   }
 
-  const groups: WarningGroup[] = [];
+  const groups: PackageGroup[] = [];
   for (const [key, list] of byKey) {
     const first = list[0];
-    if (!first || first.pkg.best_before === null || first.days === null) {
+    if (!first) {
       continue;
     }
     list.sort((a, b) => order(a.pkg.zone_id) - order(b.pkg.zone_id) || (a.pkg.id < b.pkg.id ? -1 : 1));
@@ -658,7 +719,7 @@ export function warningGroups(entries: readonly StockEntry[], zones: readonly Zo
       title: productTitle(first.product),
       subtitle: productSubtitle(first.product),
       best_before: first.pkg.best_before,
-      state: first.state === "expired" ? "expired" : "soon",
+      state: first.state,
       days: first.days,
       entries: list,
       ids: list.map((entry) => entry.pkg.id),
@@ -666,5 +727,17 @@ export function warningGroups(entries: readonly StockEntry[], zones: readonly Zo
       zones: [...byZone.values()],
     });
   }
-  return groups.sort((a, b) => a.days - b.days || collator.compare(a.title, b.title) || (a.key < b.key ? -1 : 1));
+  return groups.sort((a, b) => compareDates(a.best_before, b.best_before) || collator.compare(a.title, b.title) || (a.key < b.key ? -1 : 1));
+}
+
+function isWarningGroup(group: PackageGroup): group is WarningGroup {
+  return isWarning(group) && group.best_before !== null && group.days !== null;
+}
+
+/**
+ * Die Warnliste: abgelaufene und bald ablaufende Packungen, zusammengefasst je Produkt und
+ * MHD, das Dringendste zuerst.
+ */
+export function warningGroups(entries: readonly StockEntry[], zones: readonly Zone[]): WarningGroup[] {
+  return packageGroups(entries.filter(isWarning), zones).filter(isWarningGroup);
 }
