@@ -49,7 +49,7 @@ export const HA_SYNC_INTERVAL_S = 120;
 /** Höchstens eine Testnachricht je Gerät in so vielen Sekunden. */
 export const PUSH_TEST_INTERVAL_S = 10;
 /** Wohin eine Push-Nachricht führt; der Server setzt den Ursprung der App davor. */
-export const PUSH_PATHS = {"daily": "/warnungen", "test": "/einstellungen", "update": "/einstellungen"};
+export const PUSH_PATHS = {"daily": "/warnungen", "test": "/einstellungen", "update": "/einstellungen#aktualisierung"};
 /** KI-Vorschläge: Frist eines Auftrags am Server; die App wartet etwas länger. */
 export const COOK_DEADLINE_S = 90;
 /** KI-Vorschläge: Ein Gerät startet höchstens alle so viele Sekunden einen Auftrag. */
@@ -516,6 +516,8 @@ export interface CmdPrinterReport {
   boot_id?: string | null;
   status?: DriverStatus | null;
   host?: HostHealth | null;
+  /** Seit 0.9.0: Version des Druckdienstes, wie er sie eben gemeldet hat (`ServiceHealth.version`). */
+  version?: string | null;
 }
 
 export interface CmdPrinterUpdate {
@@ -1399,7 +1401,7 @@ export interface PairedPrinter {
   hostname: string;
   /** Ablauf des Zertifikats; die App warnt PI_CERT_WARN_DAYS Tage vorher. */
   not_after: string;
-  /** Version des Druckdienstes bei der Kopplung; null = nicht gemeldet. Daran sieht die App ohne Abfrage, ob der Pi ein Papier im Format 2 drucken kann (docs/etiketten.md, 3.4). */
+  /** Version des Druckdienstes bei der Kopplung oder, seit 0.9.0, bei einer Sichtung danach (printer.report); null = nicht gemeldet. Daran sieht die App ohne Abfrage, ob der Pi ein Papier im Format 2 drucken kann (docs/etiketten.md, 3.4). */
   version: string | null;
   /** Druckermodell bei der Kopplung, etwa QL-570; null = keins erkannt. */
   model: string | null;
@@ -1595,6 +1597,10 @@ export interface PrinterStatus {
   status: DriverStatus | null;
   /** Zustand des Rechners (Pi); null bei Druckern am Server. */
   host: HostHealth | null;
+  /** Seit 0.9.0: Name des Geräts, das den Druckdienst gesehen hat, wie er jetzt heißt; null = der Server selbst, oder das Gerät ist unbekannt (nach dem Zurückspielen einer Sicherung). */
+  device_name?: string | null;
+  /** Seit 0.9.0: Version des Druckdienstes, wie sie zuletzt bekannt wurde (beim Koppeln oder mit einer Sichtung danach); null = unbekannt, auch beim Drucker am Server und ohne Kopplung. */
+  version?: string | null;
 }
 
 export interface Product {
@@ -2211,6 +2217,8 @@ export interface SyncResponse {
   id_pool: IdPoolGrant;
   /** Schlägt der Server unbekannte Barcodes bei Open Food Facts nach? false = abgeschaltet (STOWLY_OFF_ENABLED=0). */
   lookup_enabled: boolean;
+  /** Seit 0.9.0: die neuere Version von Stowly, die auf GitHub bereitsteht (docs/integrationen.md, 10.2). null = keine, die Suche ist aus, ein Update läuft gerade, oder der Server konnte es nicht feststellen. */
+  update_version?: string | null;
 }
 
 export interface UpdateConfig {

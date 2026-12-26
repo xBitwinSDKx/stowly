@@ -16,8 +16,7 @@
  * Warum der Pi nicht benutzbar ist, lässt sich mit `stowlyMock.setPiProblem("permission")`
  * (oder einem anderen `PrinterProblem`) vorgeben. Wie im Kern ändert ein Zwischenstand kein
  * Etikett mit Ausgang, `print.flush` erfüllt sich nach dem Einreichen, nicht erst mit dem
- * Ergebnis, und eine neue Meldung zum Zustand eines direkten Druckers ersetzt eine ältere, noch
- * ungesendete: Ohne Server zählt sie in `sync.status.pending` nur einmal.
+ * Ergebnis, und die Meldung zum Zustand eines direkten Druckers zählt in `sync.status.pending` nicht.
  *
  * Die Einkaufsliste (Stufe 2) gilt sofort wie jede Änderung. Was der Server selbst schreibt
  * (docs/sync-protokoll.md, 7.6), spielt die Attrappe beim nachgespielten Abgleich nach, also
@@ -126,6 +125,17 @@
  * `sync.problems` sagt es) und kennt keine Zugänge für andere Programme. Zugänge (`readTokens`) gibt es
  * ohne Ausgangslage vier, angelegt von den Beispielgeräten, auch einer vom gesperrten Tablet;
  * "read-tokens-full" hat schon die Höchstzahl. Den Schlüssel gibt es nur in der Antwort auf `create`.
+ *
+ * Seit 0.9.0: `printers.contacts` folgt dem, was die Attrappe über die Drucker schon weiß; gefragt wird
+ * beim Start (mit Wartezeit), bei jedem Eingriff, der daran etwas ändert, und mit `printers.refresh`.
+ * "ready" ist der Drucker am Server und mit "at-pi" oder `stowlyMock.setPiReachable(true)` der Pi;
+ * "not_ready" der Pi mit "printer-off", nach `setPiProblem("unknown_printer")` oder, wenn er erreichbar ist,
+ * mit "printer-trouble", "labels-die-cut" oder "pi-outdated"; "unreachable" der Pi ohne Ausgangslage und
+ * der Drucker am Server mit "offline"; null (noch nicht gefragt) der Pi nach
+ * `setLocalNetworkPermission("prompt")`. Zuletzt erreicht hat dieses Gerät den Pi vor zwei Stunden,
+ * `setPiReachedAt` ändert das (null: noch nie). An `data.printerStatus` ändert erst „Verbindung prüfen“ oder
+ * ein Druck etwas. `sync.status.update_version` nennt die neuere Version ("release-new",
+ * "release-no-updater"), solange kein Update läuft.
  */
 import { x25519 } from "@noble/curves/ed25519.js";
 import { bech32 } from "@scure/base";
@@ -171,6 +181,7 @@ import {
   newUuid,
   optionalText,
   printerIdForJob,
+  printerTrouble,
   progressAfterOutcome,
   PUSH_TEST_INTERVAL_S,
   randomPackageId,
@@ -216,6 +227,7 @@ import {
   type PiPairing,
   type Printer,
   type PrinterChanges,
+  type PrinterContact,
   type PrinterProbe,
   type PrinterProblem,
   type PrinterStatus,
@@ -836,9 +848,11 @@ export interface MockControl {
   /**
    * Warum der direkte Drucker gerade nicht benutzbar ist, wie es der echte Kern meldet
    * ("permission", "blocked", "not_verified", "unknown_printer", "insecure_context", …), oder
-   * null: dann gilt `setPiReachable`. Wirkt auf `printers.probe` und `print.flush`.
+   * null: dann gilt `setPiReachable`. Wirkt auf `printers.probe`, `printers.contacts` und `print.flush`.
    */
   setPiProblem(problem: PrinterProblem | null): void;
+  /** Seit 0.9.0: wann dieses Gerät den Pi zuletzt erreicht hat (Vorgabe: vor zwei Stunden); null = noch nie. */
+  setPiReachedAt(at: string | null): void;
   /**
    * Seit 0.8.0: die Version des Druckdienstes am Pi (Vorgabe "0.8.0"). Davon hängen die Formate ab,
    * die er rendert, und ob er Zertifikat und WLAN meldet und umschalten kann (erst ab 0.8.0).
@@ -867,7 +881,8 @@ export interface MockControl {
    * Ersetzt Teile des Zustands der Integrationen (`integrations.load`): `backup`, `ha`, `push`,
    * `update` oder `timezone`, jeweils als Ganzes. null kehrt zu den Beispielen der Ausgangslage
    * zurück, auch beim Zustand von Home Assistant und der Updates. Die Zeitzone gilt auch für die
-   * Monate der Statistik; mit `update` arbeiten `update.check` und `update.install` weiter.
+   * Monate der Statistik; mit `update` arbeiten `update.check` und `update.install` weiter, und
+   * `sync.status.update_version` folgt ihm.
    */
   setIntegrations(changes: Partial<IntegrationStatus> | null): void;
   /**
@@ -882,7 +897,9 @@ export interface MockControl {
    * Seit 0.8.0: die Erlaubnis für das lokale Netzwerk, soweit es die Prüfung der Einrichtung angeht
    * (Vorgabe "unknown"). Bei "prompt" meldet `setup.secureCheckMayPrompt` true, bis eine Prüfung eine
    * Antwort bekam: Dann fragt der Browser dort nicht, wie es der Kern lernt. Bei "denied" scheitert
-   * `setup.reachesSecurely`. Auf den Direktdruck wirkt das nicht; dafür gibt es `setPiProblem`.
+   * `setup.reachesSecurely`. Vom Direktdruck hängt daran nur die leise Nachfrage: Bei "prompt" hat die App
+   * den Pi noch nicht gefragt (`printers.contacts`, `state` null), bis „Verbindung prüfen“ ihn erreicht. Für
+   * alles andere gibt es `setPiProblem`.
    */
   setLocalNetworkPermission(permission: MockNetworkPermission): void;
   /** Hat der Server ein Haushalts-Passwort (`sync.status.server_configured`)? true etwa, wenn ein anderes Gerät es eben festgelegt hat. */
@@ -908,6 +925,11 @@ export interface MockCore extends Core {
 
 function sortZones(zones: Zone[]): Zone[] {
   return [...zones].sort((a, b) => a.sort - b.sort || a.name.localeCompare(b.name, "de"));
+}
+
+/** Die nicht gelöschten Drucker in der Reihenfolge der Anzeige. */
+function shownPrinters(printers: Printer[]): Printer[] {
+  return printers.filter((printer) => printer.deleted_at === null).sort((a, b) => a.name.localeCompare(b.name, "de"));
 }
 
 // Uhr des Servers der Attrappe (`IntegrationStatus.timezone`), für die Beispiele der Sicherung.
@@ -1063,6 +1085,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     server_version: MOCK_SERVER_VERSION,
     lookup_enabled: !scenarios.has("no-lookup"),
     server_configured: !unconfigured,
+    update_version: null,
   });
 
   /** Alle Sync-Probleme, wie sie eingetroffen sind; was die Oberfläche sieht, ist `visibleProblems`. */
@@ -1100,6 +1123,20 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   /** Updates über GitHub (siehe Kopf der Datei); `setIntegrations({ update })` ersetzt den Zustand. */
   const initialUpdates = () => sampleUpdate(RELEASE_SCENARIOS.find(([scenario]) => scenarios.has(scenario))?.[1] ?? (setupOpen ? "off" : "current"), clock().getTime());
   let updates: UpdateStatus = initialUpdates();
+  /** Seit 0.9.0: die neuere Version, die der Abgleich nennt; wie am Server keine, solange ein Update ohne Störung läuft. */
+  function announceUpdate(): void {
+    const running = (updates.state === "requested" || updates.state === "installing") && updates.state_message === null;
+    const version = session.get().status === "signed_in" && updates.configured && updates.available && !running ? updates.latest : null;
+    if (syncStatus.get().update_version !== version) {
+      syncStatus.update((status) => ({ ...status, update_version: version }));
+    }
+  }
+  function setUpdates(next: UpdateStatus): void {
+    updates = next;
+    announceUpdate();
+  }
+  announceUpdate();
+  session.subscribe(announceUpdate);
   /** Zeitpunkt der letzten Suche auf Knopfdruck in Millisekunden (Uhr der Attrappe) oder null. */
   let lastUpdateCheck: number | null = null;
 
@@ -1133,12 +1170,18 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   const piOutdated = scenarios.has("pi-outdated");
   if (scenarios.has("pi-cert-expiring") || piOutdated) {
     const days = scenarios.has("pi-cert-expiring") ? 20.5 : 400;
+    const version = piOutdated ? "0.4.0" : MOCK_PI.version;
     piCertificates.set(PRINTER_IDS.cellar, {
       hostname: "stowly-pi",
       not_after: new Date(clock().getTime() + days * 86_400_000).toISOString(),
-      version: piOutdated ? "0.4.0" : MOCK_PI.version,
+      version,
       model: MOCK_PI.model,
     });
+    // Der Server nennt sie auch am Zustand des Druckers (seit 0.9.0).
+    state.update((data) => ({
+      ...data,
+      printerStatus: data.printerStatus.map((entry) => (entry.printer_id === PRINTER_IDS.cellar ? { ...entry, version: entry.version ?? version } : entry)),
+    }));
   }
 
   // Etiketten gestalten (seit 0.5.0, siehe Kopf der Datei). `labelTemplates` ist, was der Sync zuletzt gebracht hat.
@@ -1273,16 +1316,10 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   }
 
   let syncScheduled = false;
-  /**
-   * Direkte Drucker, deren Zustand noch ungesendet wartet. Wie im Kern ersetzt eine neue Meldung
-   * die ältere (Sync-Protokoll 9.1): Sie zählt nicht noch einmal.
-   */
-  const unsentPrinterReports = new Set<string>();
 
   function finishSync(): void {
     syncScheduled = false;
     if (syncStatus.get().online && session.get().status === "signed_in") {
-      unsentPrinterReports.clear();
       // Die Vorlagen zur Gestaltung des Haushalts kommen mit dem Abgleich (docs/plan-0.5.md, 1).
       labelTemplates = templatesOf(labelDesign, labelDesignAt === null);
       // Der Server hat die Befehle verarbeitet: Was er dabei selbst schreibt, kommt jetzt (7.6).
@@ -1590,9 +1627,16 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     return { problem, message: PI_PROBLEM_MESSAGES[problem] ?? "Der Druckdienst ist nicht benutzbar (Attrappe)." };
   }
 
-  /** Rendert der Druckdienst am Pi das Format der Vorlagen des Haushalts? */
-  function piRenders(): boolean {
-    return (mockSchemas(piVersion) ?? [1]).includes(labelTemplates.schema);
+  /**
+   * Warum ein Drucker jetzt keine Etiketten bekommt; null = er bekommt sie. Wie im Kern gehört dazu ein
+   * Druckdienst, der das Format der Vorlagen des Haushalts nicht rendert: Er ist zu alt für das Papier.
+   */
+  function obstacleOf(printer: Printer): { problem: PrinterProblem; message: string } | null {
+    if (!reachable(printer)) {
+      return problemOf(printer);
+    }
+    const renders = printer.connection === "server" || (mockSchemas(piVersion) ?? [1]).includes(labelTemplates.schema);
+    return renders ? null : { problem: "outdated", message: outdatedMessage(labelTemplates.schema, piVersion) };
   }
 
   /** Seit 0.8.0: Was der Pi beim Prüfen über sich meldet; vor 0.8.0 nur die Version. */
@@ -1619,6 +1663,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     piNetwork = { ...piNetwork, mode: target, switching: false, error: null };
     // Der Pi ist jetzt in einem anderen WLAN als dieses Gerät.
     piReachable = false;
+    look();
   }
 
   function ownDeviceId(): string | null {
@@ -1678,10 +1723,17 @@ export function createMockCore(options: MockOptions = {}): MockCore {
             memory_available_mb: 298,
           })
         : null,
+      device_name: direct ? currentName() : null,
+      // Wie am Server gehört die Version zur Kopplung: Ohne eine bleibt sie unbekannt.
+      version: direct && piCertificates.has(printer.id) ? piVersion : null,
     };
   }
 
   function rememberStatus(status: PrinterStatus): void {
+    const paired = piCertificates.get(status.printer_id);
+    if (paired) {
+      piCertificates.set(status.printer_id, { ...paired, version: status.version ?? paired.version });
+    }
     state.update((data) => ({
       ...data,
       printerStatus: [...data.printerStatus.filter((candidate) => candidate.printer_id !== status.printer_id), status],
@@ -1698,26 +1750,16 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     const seen = new Set<string | null>();
     for (const job of ownPending()) {
       const printer = printerFor(job);
-      if (printer && reachable(printer) && !(printer.connection === "direct" && !piRenders())) {
+      const obstacle = printer ? obstacleOf(printer) : { problem: "no_printer" as const, message: "Dem Etikett ist kein Drucker zugeordnet." };
+      if (printer && obstacle === null) {
         accepted.push({ job, printer });
-        continue;
-      }
-      if (printer && reachable(printer)) {
-        // Wie im Kern: Ein zu alter Druckdienst bekommt das Etikett nicht; es bleibt ausstehend.
-        report.pending += 1;
-        if (!seen.has(printer.id)) {
-          seen.add(printer.id);
-          report.problems.push({ printer_id: printer.id, problem: "outdated", message: outdatedMessage(labelTemplates.schema, piVersion) });
-        }
         continue;
       }
       report.pending += 1;
       const key = printer?.id ?? null;
-      if (!seen.has(key)) {
+      if (obstacle !== null && !seen.has(key)) {
         seen.add(key);
-        report.problems.push(
-          !printer ? { printer_id: null, problem: "no_printer", message: "Dem Etikett ist kein Drucker zugeordnet." } : { printer_id: printer.id, ...problemOf(printer) },
-        );
+        report.problems.push({ printer_id: key, ...obstacle });
       }
     }
     report.delivered = accepted.length;
@@ -1726,7 +1768,9 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     }
     for (const printer of new Set(accepted.map((entry) => entry.printer))) {
       rememberStatus(printerStatusFor(printer));
+      meet(printer);
     }
+    showContacts();
     for (const { job, printer } of accepted) {
       const bootId = printer.connection === "direct" ? BOOT_IDS.pi : BOOT_IDS.server;
       setJobState(job.id, "queued", null, { printer_id: printer.id, boot_id: bootId });
@@ -1793,6 +1837,85 @@ export function createMockCore(options: MockOptions = {}): MockCore {
   refreshProblems();
   problems.subscribe(refreshProblems);
   state.subscribe(refreshProblems);
+
+  // ---------------------------------------------------------------- Kontakt zum Drucker (seit 0.9.0)
+
+  const contacts = new LiveValue<PrinterContact[]>([]);
+  /** Wie der letzte Kontakt je Drucker ausging; ohne Eintrag: noch nicht gefragt. */
+  const contacted = new Map<string, Pick<PrinterContact, "state" | "problem" | "error" | "checked_at">>();
+  /** Wann dieses Gerät den Druckdienst je Drucker zuletzt erreicht hat; ohne Eintrag: noch nie. */
+  const reachedAt = new Map<string, string>();
+
+  /** Ein Kontakt zu diesem Drucker, wie er jetzt ausgeht; gewertet wie im Kern. */
+  function meet(printer: Printer): void {
+    const obstacle = obstacleOf(printer);
+    const answered = reachable(printer) || obstacle?.problem === "unknown_printer";
+    const { status } = printerStatusFor(printer);
+    const prints = obstacle === null && status !== null && printerTrouble(status) === null;
+    contacted.set(printer.id, {
+      state: prints ? "ready" : answered || obstacle?.problem === "unavailable" ? "not_ready" : "unreachable",
+      problem: obstacle?.problem ?? null,
+      error: obstacle?.message ?? null,
+      checked_at: stamp(),
+    });
+    if (answered) {
+      reachedAt.set(printer.id, stamp());
+    }
+  }
+
+  /** Ein Kontakt auf Wunsch des Anwenders: Hat er geantwortet, fragt der Browser danach nicht mehr. */
+  function meetOnRequest(printer: Printer): void {
+    meet(printer);
+    networkPromptFree ||= networkPermission === "prompt" && printer.connection === "direct" && reachable(printer);
+    showContacts();
+  }
+
+  /** Die leise Nachfrage: jeder Drucker, außer der Browser müsste dafür erst fragen. */
+  function look(): void {
+    for (const printer of contactable()) {
+      if (printer.connection === "server" || networkPermission !== "prompt" || networkPromptFree) {
+        meet(printer);
+      }
+    }
+    showContacts();
+  }
+
+  function contactable(): Printer[] {
+    return session.get().status === "signed_in" ? shownPrinters(state.get().printers) : [];
+  }
+
+  function showContacts(): void {
+    const next = contactable().map(({ id }): PrinterContact => ({
+      printer_id: id,
+      ...(contacted.get(id) ?? { state: null, problem: null, error: null, checked_at: null }),
+      reached_at: reachedAt.get(id) ?? null,
+    }));
+    if (JSON.stringify(next) !== JSON.stringify(contacts.get())) {
+      contacts.set(next);
+    }
+  }
+
+  if (session.get().status === "signed_in") {
+    for (const printer of state.get().printers) {
+      const lastSynced = syncStatus.get().last_synced_at;
+      reachedAt.set(printer.id, printer.connection === "server" && lastSynced !== null ? lastSynced : new Date(clock().getTime() - 2 * 3_600_000).toISOString());
+    }
+  }
+  /** Wovon die Kontakte außer dem Pi abhängen; ändert sich etwas davon, fragt die App wie im Kern gleich nach. */
+  const occasion = () => [session.get().status, syncStatus.get().online, state.get().printers];
+  let lastOccasion = occasion();
+  const watchOccasions = () => {
+    const before = lastOccasion;
+    lastOccasion = occasion();
+    if (lastOccasion.some((value, index) => value !== before[index])) {
+      look();
+    }
+  };
+  session.subscribe(watchOccasions);
+  syncStatus.subscribe(watchOccasions);
+  state.subscribe(watchOccasions);
+  showContacts();
+  later(look);
 
   function previewImage(): Blob {
     const bytes = Uint8Array.from(atob(PREVIEW_PNG_BASE64), (char) => char.charCodeAt(0));
@@ -2053,7 +2176,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     const still = (state: UpdateStatus["state"]) => updates.state === state && updates.state_version === version;
     later(() => {
       if (still("requested")) {
-        updates = { ...updates, state: "installing", state_at: stamp(), state_message: null };
+        setUpdates({ ...updates, state: "installing", state_at: stamp(), state_message: null });
       }
     }, 8);
     later(() => {
@@ -2063,7 +2186,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     }, 16);
     later(() => {
       if (still("installing")) {
-        updates = { ...updates, current: version, available: false, state: "done", state_at: stamp() };
+        setUpdates({ ...updates, current: version, available: false, state: "done", state_at: stamp() });
         syncStatus.update((status) => ({ ...status, server_version: version }));
         core.control.setOnline(true);
       }
@@ -2220,7 +2343,8 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       const printers: Printer[] = known
         ? data.printers.map((printer) => (printer.id === printerId ? { ...printer, direct, updated_at: now } : printer))
         : [...data.printers, { id: printerId, name: model, connection: "direct", server: null, direct, created_at: now, updated_at: now, deleted_at: null }];
-      return { ...data, printers };
+      const printerStatus = data.printerStatus.map((entry) => (entry.printer_id === printerId ? { ...entry, version: MOCK_PI.version } : entry));
+      return { ...data, printers, printerStatus };
     });
     const notAfter = new Date(clock().getTime() + 825 * 86_400_000).toISOString();
     pairings.set(id, { ...pairing, state: "paired", printer_id: printerId, pi: { hostname, addresses: [address], model, printer_found: true, version: MOCK_PI.version, not_after: notAfter } });
@@ -2230,6 +2354,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       piVersion = MOCK_PI.version;
     }
     piReachable = true;
+    look();
   }
 
   /** Mit Wartezeit (im Browser) meldet sich der Pi nach einer Weile von selbst und koppelt. */
@@ -2412,7 +2537,6 @@ export function createMockCore(options: MockOptions = {}): MockCore {
           throw new CoreError("pending_changes", "Es gibt ungesendete Änderungen.", { pending });
         }
         syncStatus.update((status) => ({ ...status, pending: 0 }));
-        unsentPrinterReports.clear();
         // Verworfene Befehle erreichen den Server nie: Er schreibt dazu auch nichts und lehnt nichts ab.
         serverEffects.length = 0;
         refusedSettings.length = 0;
@@ -2421,6 +2545,8 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         if (pushState.get() === "on") {
           pushState.set("off");
         }
+        contacted.clear();
+        reachedAt.clear();
         // Der Name bleibt als Vorschlag für die nächste Anmeldung.
         session.set({ status: "signed_out", reason: "logout", last_device_name: currentName() });
       },
@@ -2481,7 +2607,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       printers: derived(
         state,
         (data) => [data.printers],
-        (data) => data.printers.filter((printer) => printer.deleted_at === null).sort((a, b) => a.name.localeCompare(b.name, "de")),
+        (data) => shownPrinters(data.printers),
       ),
       printerStatus: derived(
         state,
@@ -3013,6 +3139,11 @@ export function createMockCore(options: MockOptions = {}): MockCore {
     },
 
     printers: {
+      contacts,
+      async refresh() {
+        await wait(0.5);
+        look();
+      },
       async create(input: NewPrinter) {
         const name = requiredText(input.name, LIMITS.printer_name, "Der Drucker");
         if (input.connection === "server") {
@@ -3079,6 +3210,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       async probe(id: string): Promise<PrinterProbe> {
         const printer = activePrinter(id);
         await wait();
+        meetOnRequest(printer);
         if (!reachable(printer)) {
           const { problem, message } = problemOf(printer);
           // Wie im Kern: „unknown_printer" heißt, der Dienst antwortet, kennt den Drucker aber nicht.
@@ -3087,23 +3219,13 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         const status = printerStatusFor(printer);
         rememberStatus(status);
         const health = sampleHealth(printer, status, printer.connection === "direct" ? piService() : null);
-        // Ein direkter Drucker bringt seinen Zustand mit dem nächsten Abgleich zum Server
-        // (`printer.report`). Wartet von ihm noch eine ungesendete Meldung, ersetzt die neue sie.
+        // Ein direkter Drucker bringt seinen Zustand mit dem nächsten Abgleich zum Server (`printer.report`).
         if (printer.connection === "direct") {
-          const replaces = unsentPrinterReports.has(printer.id);
-          unsentPrinterReports.add(printer.id);
-          changed(replaces ? 0 : 1);
+          changed(0);
         }
         deliverSoon();
-        // Wie im Kern: Kennt der Dienst das Format der Vorlagen nicht, ist er zu alt für das Papier.
-        const tooOld = printer.connection === "direct" && !piRenders();
-        return {
-          reachable: true,
-          url: printer.direct?.urls[0] ?? null,
-          health,
-          problem: tooOld ? "outdated" : null,
-          error: tooOld ? outdatedMessage(labelTemplates.schema, piVersion) : null,
-        };
+        const obstacle = obstacleOf(printer);
+        return { reachable: true, url: printer.direct?.urls[0] ?? null, health, problem: obstacle?.problem ?? null, error: obstacle?.message ?? null };
       },
       // Seit 0.8.0: das WLAN des Pi umschalten, wie der Pi antwortet (siehe Kopf der Datei).
       async network(id, request) {
@@ -3117,6 +3239,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
           throw new CoreError("invalid", "Es ist weder ein WLAN noch eine Reichweite gewählt.");
         }
         await wait();
+        meetOnRequest(printer);
         if (!reachable(printer)) {
           const { problem, message } = problemOf(printer);
           throw new CoreError("offline", message, { problem });
@@ -3898,7 +4021,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         }
         lastUpdateCheck = nowMs;
         // GitHub kennt nichts Neueres, als der Server schon gesehen hat.
-        updates = { ...updates, checked_at: stamp(), check_error: null };
+        setUpdates({ ...updates, checked_at: stamp(), check_error: null });
         return { ...updates };
       },
       async install(version) {
@@ -3923,7 +4046,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         if (!updates.available) {
           throw new CoreError("conflict", "Diese Version ist schon installiert.");
         }
-        updates = { ...updates, state: "requested", state_version: version, state_at: stamp(), state_message: null };
+        setUpdates({ ...updates, state: "requested", state_version: version, state_at: stamp(), state_message: null });
         simulateUpdater(version);
         return { ...updates };
       },
@@ -4050,7 +4173,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         }
         if (changes.update_enabled !== undefined) {
           updateSource = "app";
-          updates = { ...updates, configured: changes.update_enabled, repo: changes.update_enabled ? UPDATE_REPO : null };
+          setUpdates({ ...updates, configured: changes.update_enabled, repo: changes.update_enabled ? UPDATE_REPO : null });
         }
         return currentServerConfig();
       },
@@ -4264,18 +4387,31 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       },
       setPiReachable(next: boolean) {
         piReachable = next;
+        look();
         if (next) {
           deliverSoon();
         }
       },
       setPiProblem(problem: PrinterProblem | null) {
         piProblem = problem;
+        look();
         if (problem === null && piReachable) {
           deliverSoon();
         }
       },
+      setPiReachedAt(at: string | null) {
+        for (const { id } of state.get().printers.filter((printer) => printer.connection === "direct")) {
+          if (at === null) {
+            reachedAt.delete(id);
+          } else {
+            reachedAt.set(id, at);
+          }
+        }
+        showContacts();
+      },
       setPiVersion(version: string) {
         piVersion = version;
+        look();
       },
       setPiNetwork(network: ServiceNetwork | null) {
         piNetwork = network === null ? null : { ...network };
@@ -4312,7 +4448,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         if (changes === null) {
           integrationChanges = {};
           haSetup = initialHa;
-          updates = initialUpdates();
+          setUpdates(initialUpdates());
           updateSource = updates.configured ? "app" : "default";
           lastUpdateCheck = null;
           return;
@@ -4320,7 +4456,7 @@ export function createMockCore(options: MockOptions = {}): MockCore {
         // Updates sind ein Zustand, mit dem `update.check` und `update.install` weiterarbeiten.
         const { update, ...rest } = changes;
         if (update !== undefined) {
-          updates = { ...update };
+          setUpdates({ ...update });
         }
         integrationChanges = { ...integrationChanges, ...rest };
       },
@@ -4334,6 +4470,10 @@ export function createMockCore(options: MockOptions = {}): MockCore {
       },
       setLocalNetworkPermission(permission: MockNetworkPermission) {
         networkPermission = permission;
+        for (const { id } of state.get().printers.filter((printer) => printer.connection === "direct")) {
+          contacted.delete(id);
+        }
+        look();
       },
       setServerConfigured(configured: boolean) {
         syncStatus.update((status) => ({ ...status, server_configured: configured }));

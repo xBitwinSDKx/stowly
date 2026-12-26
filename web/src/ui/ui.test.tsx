@@ -11,23 +11,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CoreError } from "@/contract";
 
 import {
-  BestBeforeField,
   Checkbox,
   ConfirmDialog,
-  describeBestBefore,
   EmptyState,
   errorText,
   ExpiryLabel,
   expiryText,
   FilterCard,
   formatBytes,
+  List,
   LIST_FIRST,
   LIST_STEP,
+  ListButton,
   Menu,
   PackageIds,
   packagesText,
   plural,
-  readBestBefore,
   relativeDays,
   Select,
   StatCard,
@@ -36,9 +35,11 @@ import {
   timeAgo,
   useMediaQuery,
   useProgressiveCount,
+  useUiChoice,
   useUiFlag,
   ZoneLabel,
 } from ".";
+import { BestBeforeField, describeBestBefore, readBestBefore } from "./base";
 import { setTestViewport } from "./testing";
 
 const TODAY = "2026-11-13";
@@ -153,11 +154,28 @@ describe("BestBeforeField", () => {
     render(<Example />);
     const field = screen.getByLabelText("MHD");
     expect(field).toHaveAccessibleDescription("Leer lassen = kein MHD");
-    expect(field).toHaveAttribute("inputmode", "numeric");
+    expect(field).toHaveAttribute("inputmode", "decimal");
+    expect(field).toHaveAttribute("placeholder", "TTMMJJ oder MMJJ");
 
     await userEvent.type(field, "250327");
     expect(field).toHaveAccessibleDescription("Verstanden: 25.03.2027 · in etwa 4 Monaten");
     expect(screen.getByRole("status")).toHaveTextContent('{"kind":"date","date":"2027-03-25","precision":"day"}');
+  });
+
+  it("nimmt das Komma der Zahlentastatur wie einen Punkt", async () => {
+    render(<Example />);
+    const field = screen.getByLabelText("MHD");
+    await userEvent.type(field, "25,03,27");
+    expect(field).toHaveValue("25,03,27");
+    expect(field).toHaveAccessibleDescription("Verstanden: 25.03.2027 · in etwa 4 Monaten");
+  });
+
+  it("zeigt den Hinweis über dem Feld, wo ihn die Bildschirmtastatur nicht verdeckt", async () => {
+    render(<Example />);
+    const field = screen.getByLabelText("MHD");
+    await userEvent.type(field, "250327");
+    const message = screen.getByText(/^Verstanden: /);
+    expect(message.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   it("versteht Monatsangaben als letzten Tag des Monats und sagt das dazu", async () => {
@@ -178,11 +196,11 @@ describe("BestBeforeField", () => {
     const field = screen.getByLabelText("MHD");
     await userEvent.type(field, "25.");
     expect(field).not.toBeInvalid();
-    expect(field).toHaveAccessibleDescription(/Noch kein Datum erkannt/);
+    expect(field).toHaveAccessibleDescription("Noch kein Datum. Beispiele: 250327 oder 0327");
 
     await userEvent.tab();
     expect(field).toBeInvalid();
-    expect(screen.getByRole("alert")).toHaveTextContent("Kein Datum erkannt. Beispiele: 25.03.27, 2503 oder 03/27");
+    expect(screen.getByRole("alert")).toHaveTextContent("Kein Datum erkannt. Beispiele: 250327 oder 0327");
 
     // Weitertippen nimmt den Fehler zurück.
     await userEvent.type(field, "03.27");
@@ -190,9 +208,11 @@ describe("BestBeforeField", () => {
     expect(field).toHaveAccessibleDescription(/Verstanden: 25\.03\.2027/);
   });
 
-  it("leert das Feld über das Kreuz", async () => {
+  it("leert das Feld über das Kreuz und behält dabei den Fokus, damit die Tastatur offen bleibt", async () => {
     render(<Example initial="25.03.2027" />);
+    await userEvent.click(screen.getByLabelText("MHD"));
     await userEvent.click(screen.getByRole("button", { name: "MHD leeren" }));
+    expect(screen.getByLabelText("MHD")).toHaveFocus();
     expect(screen.getByLabelText("MHD")).toHaveValue("");
     expect(screen.getByRole("status")).toHaveTextContent('{"kind":"empty"}');
     expect(screen.queryByRole("button", { name: "MHD leeren" })).not.toBeInTheDocument();
@@ -201,7 +221,7 @@ describe("BestBeforeField", () => {
   it("beschreibt nur gültige Daten", () => {
     expect(describeBestBefore({ kind: "empty" }, TODAY)).toBeNull();
     expect(describeBestBefore({ kind: "invalid" }, TODAY)).toBeNull();
-    expect(describeBestBefore({ kind: "date", date: "2026-11-10", precision: "day" }, TODAY)).toBe("Verstanden: 10.11.2026 · vor 3 Tagen");
+    expect(describeBestBefore({ kind: "date", date: "2026-11-10", precision: "day" }, TODAY)).toBe("Verstanden: 10.11.2026 · seit 3 Tagen abgelaufen");
     expect(readBestBefore("  ", TODAY)).toEqual({ kind: "empty" });
     expect(readBestBefore("31.02.2027", TODAY)).toEqual({ kind: "invalid" });
   });
@@ -286,6 +306,15 @@ describe("Select und Checkbox", () => {
     rerender(<Select label="Zone" value="a" onChange={onChange} options={options} error="Bitte wählen" />);
     expect(screen.getByLabelText("Zone")).toBeInvalid();
     expect(screen.getByRole("alert")).toHaveTextContent("Bitte wählen");
+  });
+
+  it("Select macht mit leading links Platz für ein Symbol, ohne dass es zum Namen gehört", () => {
+    const options = [{ value: "a", label: "Produkt: A bis Z" }];
+    const { rerender } = render(<Select label="Sortieren nach" hideLabel leading={<svg data-testid="symbol" />} value="a" onChange={vi.fn()} options={options} />);
+    expect(screen.getByRole("combobox", { name: "Sortieren nach" })).toHaveClass("withLeading");
+    expect(screen.getByTestId("symbol").parentElement).toHaveAttribute("aria-hidden", "true");
+    rerender(<Select label="Sortieren nach" hideLabel value="a" onChange={vi.fn()} options={options} />);
+    expect(screen.getByRole("combobox", { name: "Sortieren nach" })).not.toHaveClass("withLeading");
   });
 
   it("Checkbox kennt „einige, nicht alle“", async () => {
@@ -467,6 +496,37 @@ describe("Karten und Marken", () => {
     expect(container).toHaveTextContent("ohne MHD");
   });
 
+  it("ExpiryLabel schreibt das Jahr mit short zweistellig", () => {
+    const { rerender, container } = render(<ExpiryLabel date="2027-03-25" state="ok" days={132} short />);
+    expect(container).toHaveTextContent(/^25\.03\.27$/);
+    rerender(<ExpiryLabel date="2026-11-10" state="expired" days={-3} short />);
+    expect(container).toHaveTextContent("10.11.26abgelaufen");
+  });
+
+  it("ZoneLabel zeigt mit iconOnly nur das Symbol, der Name bleibt für Screenreader", () => {
+    const { container, rerender } = render(<ZoneLabel zone={{ name: "Keller", icon: "cellar", color: "blue" }} iconOnly />);
+    expect(container.querySelector("svg")).toBeInTheDocument();
+    expect(screen.getByText("Keller")).toHaveClass("sr-only");
+    // Eine Zone, die es nicht (mehr) gibt: ebenso schmal
+    rerender(<ZoneLabel zone={undefined} iconOnly />);
+    expect(container.querySelector("svg")).toBeInTheDocument();
+    expect(screen.getByText("Unbekannte Zone")).toHaveClass("sr-only");
+  });
+
+  it("ListButton löst als ganze Zeile etwas aus", async () => {
+    const onClick = vi.fn();
+    render(
+      <List>
+        <ListButton icon={<svg data-testid="symbol" />} label="Löschen" tone="danger" onClick={onClick} />
+      </List>,
+    );
+    const row = screen.getByRole("button", { name: "Löschen" });
+    expect(row).toHaveClass("danger");
+    expect(row).toContainElement(screen.getByTestId("symbol"));
+    await userEvent.click(row);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
+
   it("ZoneLabel und PackageIds kommen mit Lücken zurecht", () => {
     const { container, rerender } = render(<ZoneLabel zone={undefined} />);
     expect(container).toHaveTextContent("Unbekannte Zone");
@@ -527,6 +587,23 @@ describe("Hooks", () => {
 
     const again = renderHook(() => useUiFlag("test.flag", false));
     expect(again.result.current[0]).toBe(true);
+  });
+
+  it("useUiChoice merkt sich eine Auswahl und nimmt bei Unbekanntem die Vorgabe", () => {
+    const choices = ["a", "b"] as const;
+    const hook = () => renderHook(() => useUiChoice("test.choice", choices, "a"));
+    const first = hook();
+    expect(first.result.current[0]).toBe("a");
+    expect(localStorage.getItem("stowly.ui.test.choice")).toBeNull();
+    act(() => first.result.current[1]("b"));
+    expect(first.result.current[0]).toBe("b");
+    first.unmount();
+    expect(hook().result.current[0]).toBe("b");
+
+    // Aus einer neueren Fassung oder beschädigt: Vorgabe, und der Wert bleibt bis zur nächsten Wahl stehen.
+    localStorage.setItem("stowly.ui.test.choice", "c");
+    expect(hook().result.current[0]).toBe("a");
+    expect(localStorage.getItem("stowly.ui.test.choice")).toBe("c");
   });
 
   it("useProgressiveCount zeichnet lange Listen in Abschnitten und beginnt bei neuem Schlüssel wieder vorn", async () => {

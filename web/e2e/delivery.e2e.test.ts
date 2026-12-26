@@ -140,9 +140,9 @@ describe("Drucker am Server mit Bild-Treiber", () => {
     await kitchen.sync();
     await cellar.sync();
     expect(jobOf(cellar, id)).toMatchObject({ state: "printed", printer_id: printer.id, error: null, device_id: kitchen.session.id });
-    // Den Zustand seines Druckers schreibt der Server selbst; kein Gerät meldet ihn.
+    // Den Zustand seines Druckers schreibt der Server selbst; kein Gerät meldet ihn, also nennt er auch keins.
     expect(value(cellar.core.data.printerStatus)).toContainEqual(
-      expect.objectContaining({ printer_id: printer.id, host: null, status: { reachable: true, ready: true, media_detected: true, errors: [] } }),
+      expect.objectContaining({ printer_id: printer.id, host: null, device_name: null, version: null, status: { reachable: true, ready: true, media_detected: true, errors: [] } }),
     );
     expect(kitchen.net.syncs.flatMap((exchange) => exchange.request.commands).some((command) => command.type === "printer.report")).toBe(false);
     await expectSameAsServer(kitchen, raw);
@@ -215,14 +215,12 @@ describe("Direkter Drucker (eigenständiger Druckdienst)", () => {
     for (const id of ids) {
       expect(snapshot.print_jobs.find((job) => job.id === id)).toMatchObject({ state: "printed", printer_id: printer.id, boot_id: boot, error: null });
     }
-    // printer.report: Zustand des Druckers und des Rechners, gesehen vom Handy.
-    expect(snapshot.printer_status.find((status) => status.printer_id === printer.id)).toMatchObject({
-      boot_id: boot,
-      status: { reachable: true, ready: true, media_detected: true, errors: [] },
-      host: expect.any(Object),
-    });
+    // printer.report: Zustand des Druckers und des Rechners, und welches Gerät ihn sah. Die Version hält der Server
+    // an der Kopplung fest; diesen Drucker hat niemand gekoppelt.
+    const seen = { boot_id: boot, status: { reachable: true, ready: true, media_detected: true, errors: [] }, host: expect.any(Object), device_name: "Küche", version: null };
+    expect(snapshot.printer_status.find((status) => status.printer_id === printer.id)).toMatchObject(seen);
     await cellar.sync();
-    expect(value(cellar.core.data.printerStatus).find((status) => status.printer_id === printer.id)?.boot_id).toBe(boot);
+    expect(value(cellar.core.data.printerStatus).find((status) => status.printer_id === printer.id)).toMatchObject(seen);
     for (const id of ids) {
       expect(jobOf(cellar, id).state).toBe("printed");
     }
@@ -282,7 +280,8 @@ describe("Zustand des Pi im Keller", () => {
     await pi.start();
     const boot = (await pi.health()).boot_id;
     expect(await kitchen.core.printers.probe(printer.id)).toMatchObject({ reachable: true, health: { boot_id: boot } });
-    expect(kitchen.status.pending).toBe(1);
+    // Eine Meldung über den Drucker hat niemand eingegeben: Als ungesendet zählt sie nicht.
+    expect(kitchen.status.pending).toBe(0);
     expect(value(kitchen.core.data.printerStatus).find((status) => status.printer_id === printer.id)?.boot_id).toBe(boot);
 
     kitchen.net.online = true;
@@ -290,7 +289,7 @@ describe("Zustand des Pi im Keller", () => {
     await kitchen.sync();
     const reports = kitchen.net.syncs.slice(from).flatMap((exchange) => exchange.request.commands.filter((command) => command.type === "printer.report"));
     expect(reports).toHaveLength(1);
-    expect(reports[0]).toMatchObject({ printer_id: printer.id, boot_id: boot });
+    expect(reports[0]).toMatchObject({ printer_id: printer.id, boot_id: boot, version: (await pi.health()).version });
     const snapshot = await raw.snapshot();
     expect(snapshot.printer_status.find((status) => status.printer_id === printer.id)).toMatchObject({ boot_id: boot, host: expect.any(Object) });
     await expectSameAsServer(kitchen, raw);

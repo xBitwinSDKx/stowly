@@ -103,3 +103,10 @@ class SyncResponse(Model):
     lookup_enabled: bool = Field(
         description="Schlägt der Server unbekannte Barcodes bei Open Food Facts nach? false = abgeschaltet (STOWLY_OFF_ENABLED=0)."
     )
+    update_version: str | None = Field(
+        default=None,
+        description=(
+            "Seit 0.9.0: die neuere Version von Stowly, die auf GitHub bereitsteht (docs/integrationen.md, 10.2). "
+            "null = keine, die Suche ist aus, ein Update läuft gerade, oder der Server konnte es nicht feststellen."
+        ),
+    )

@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from stowly import db, records
+from stowly import db, records, wizard
 from stowly.contract import MAX_CHANGES_PER_SYNC
 from stowly.contract.timeutil import format_timestamp
 
@@ -72,6 +72,21 @@ def _revs(reset: bool) -> str:
     ]
     parts.append("SELECT value AS rev FROM counters WHERE name = 'settings_rev' AND value > :since")
     return " UNION ALL ".join(parts)
+
+
+def _printer_status(con: sqlite3.Connection, rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    """Der Zustand der Drucker. Seit 0.9.0 gehören dazu der jetzige Name des Geräts, das den Druckdienst zuletzt
+    sah, und die Version des Druckdienstes, dieselbe wie in ``GET /api/setup``."""
+    if not rows:
+        return []
+    names = {device["id"]: device["name"] for device in con.execute("SELECT id, name FROM devices")}
+    versions = {printer["printer_id"]: printer["version"] for printer in wizard.paired_printers(con)}
+    return [
+        records.printer_status(
+            row, device_name=names.get(row["device_id"]), version=versions.get(row["printer_id"])
+        )
+        for row in rows
+    ]
 
 
 def collect(con: sqlite3.Connection, *, cursor: int, reset: bool, now: datetime) -> Page:
@@ -132,7 +147,7 @@ def collect(con: sqlite3.Connection, *, cursor: int, reset: bool, now: datetime)
         "zones": [records.zone(row) for row in rows["zones"]],
         "packages": [records.package(row) for row in rows["packages"]],
         "printers": [records.printer(row) for row in rows["printers"]],
-        "printer_status": [records.printer_status(row) for row in rows["printer_status"]],
+        "printer_status": _printer_status(con, rows["printer_status"]),
         "print_jobs": [records.print_job(row) for row in rows["print_jobs"]],
         "label_templates": [records.label_template(row) for row in rows["label_templates"]],
         "shopping_items": [records.shopping_item(row) for row in rows["shopping_items"]],

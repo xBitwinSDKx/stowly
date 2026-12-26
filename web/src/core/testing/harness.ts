@@ -6,9 +6,10 @@
  */
 import Dexie from "dexie";
 
-import { CoreError, type Live } from "@/contract";
+import { CoreError, type Command, type Live } from "@/contract";
 
 import { createCore, type CoreOptions, type StowlyCore } from "..";
+import { StowlyDb } from "../db";
 import { createFakeNetwork, FAKE_PASSWORD, FakeServer, type FakeNetwork, type FakeServerOptions } from "./fake-api";
 
 export const START = new Date("2026-11-13T10:00:00.000Z");
@@ -129,6 +130,16 @@ export async function expectCoreError(action: Promise<unknown>, code: CoreError[
 /** Die Befehle einer Sync-Anfrage. */
 export function commandsOf(request: Record<string, unknown> | undefined): Record<string, unknown>[] {
   return (request?.commands as Record<string, unknown>[] | undefined) ?? [];
+}
+
+/** Die Befehle dieses Geräts, die noch auf den Server warten; auch die Meldungen über Drucker, die `pending` nicht mitzählt. */
+export async function waitingCommands(harness: Pick<Harness, "dbName">): Promise<Command[]> {
+  const db = new StowlyDb(harness.dbName);
+  try {
+    return (await db.outbox.orderBy("seq").toArray()).map((entry) => entry.command);
+  } finally {
+    db.close();
+  }
 }
 
 /** Die erste (und im Anfangsbestand einzige) Zone. */

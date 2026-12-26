@@ -18,8 +18,8 @@
  *                 beim Server zu Hause). Hat eine Anfrage auf Wunsch des Anwenders einmal eine
  *                 Antwort bekommen und steht die Erlaubnis danach immer noch auf „offen", merkt
  *                 sich das Gerät das (`promptFree`), und von da an läuft es auch von selbst.
- *   erteilt oder  die Anfrage läuft
- *   unbekannt
+ *   erteilt oder  die Anfrage läuft; die leise Nachfrage (`ConnectOptions.quiet`, seit 0.9.0)
+ *   unbekannt     geht ohne Auskunft des Browsers nur mit `askUnknown` hinaus
  *
  * Seit 0.8.0 sagt ein sofortiger Fehlschlag mehr (`immediateReason`). Den Grund selbst nennt
  * kein Browser; die Regeln nehmen deshalb nur, was naheliegt:
@@ -67,6 +67,21 @@ export const PERMISSION_PROMPT_TIMEOUT_MS = 15_000;
  * vorgesehenen Adressen (HTTPS, dann HTTP) brauchen so zusammen höchstens 20 s.
  */
 export const PERMISSION_PROMPT_BUDGET_MS = 20_000;
+
+/**
+ * Seit 0.9.0: die Zeitgrenze der leisen Nachfrage (`ConnectOptions.quiet`), je Drucker für alle Adressen zusammen.
+ * Es wartet niemand darauf, und die Statusabfrage am Drucker kann 2 s dauern: Mit den üblichen 1,5 s hieße ein
+ * erreichbarer Pi dann „nicht erreichbar".
+ */
+export const QUIET_BUDGET_MS = 4_000;
+/** So viel davon bekommt die erste von mehreren Adressen höchstens, damit auch die nächste noch an die Reihe kommt. */
+export const QUIET_FIRST_MS = 2_500;
+
+/** Was der nächsten Adresse einer leisen Nachfrage bleibt; 0 oder weniger: Die Zeit ist um. */
+function quietTimeout(firstOfSeveral: boolean, startedAtMs: number, nowMs: number): number {
+  const left = startedAtMs + QUIET_BUDGET_MS - nowMs;
+  return firstOfSeveral ? Math.min(QUIET_FIRST_MS, left) : left;
+}
 
 /**
  * Die Zeitgrenze einer Abfrage des Zustands. `mayPrompt`: Die Anfrage kann die Nachfrage des
@@ -123,6 +138,17 @@ export interface ConnectOptions {
    * eine http-Adresse als gemischten Inhalt sperren. Vorgabe false.
    */
   httpsPage?: boolean;
+  /**
+   * Seit 0.9.0: Die App fragt von selbst nach, ohne dass etwas zu drucken ist (`DeliveryEngine.look`). Dann zählt
+   * nur, ob der Druckdienst antwortet: Es gelten `QUIET_BUDGET_MS`, kein zweiter Versuch ohne CORS und keine
+   * Schlüsse auf Zertifikat oder gemischte Inhalte. Nur ohne `manual`.
+   */
+  quiet?: {
+    /** Die Adresse des letzten Erfolgs: Sie kommt zuerst, solange der Drucker sie noch hat. */
+    first: string | null;
+    /** Auch fragen, wenn der Browser über die Erlaubnis keine Auskunft gibt? Die Anfrage könnte seine Nachfrage auslösen. */
+    askUnknown: boolean;
+  };
 }
 
 /**
@@ -169,7 +195,7 @@ export function immediateReason(base: string, permission: PermissionReading, htt
 
 async function connectServer(printer: Printer, options: ConnectOptions): Promise<ConnectResult> {
   const endpoint: ServiceEndpoint = { kind: "server", token: options.deviceToken };
-  const reply = await options.client.health(endpoint, null, undefined, options.media);
+  const reply = await options.client.health(endpoint, null, options.quiet ? QUIET_BUDGET_MS : undefined, options.media);
   if (!reply.ok) {
     if (!reply.reached) {
       return { ok: false, problem: "offline" };
@@ -207,8 +233,13 @@ async function connectDirect(printer: Printer, options: ConnectOptions): Promise
   let silent = false;
   const inferable = !deviceOffline();
   const startedAt = Date.now();
-  for (const raw of direct.urls) {
-    const base = baseOf(raw);
+  const { quiet } = options;
+  const bases = direct.urls.map(baseOf);
+  if (quiet) {
+    // Zuerst die Adresse des letzten Erfolgs, dann die übrigen in ihrer Reihenfolge.
+    bases.sort((a, b) => Number(b === quiet.first) - Number(a === quiet.first));
+  }
+  for (const [index, base] of bases.entries()) {
     const space = addressSpaceOf(base);
     const permission = await options.readPermission(space);
     if (permission === "denied") {
@@ -216,14 +247,18 @@ async function connectDirect(printer: Printer, options: ConnectOptions): Promise
       continue;
     }
     const mayPrompt = permission === "prompt" && !options.promptFree(space);
-    if (mayPrompt && !options.manual) {
+    if ((mayPrompt && !options.manual) || (permission === "unknown" && quiet && !quiet.askUnknown)) {
       waiting = true;
       continue;
     }
+    // Kann diese Anfrage die Nachfrage des Browsers auslösen, bekommt der Anwender Zeit für seine Antwort.
+    const timeout = quiet ? quietTimeout(index === 0 && bases.length > 1, startedAt, Date.now()) : healthTimeout(mayPrompt, startedAt, Date.now());
+    if (timeout <= 0) {
+      break;
+    }
     const endpoint: ServiceEndpoint = { kind: "direct", base, token: direct.token };
     const nonce = newNonce();
-    // Kann diese Anfrage die Nachfrage des Browsers auslösen, bekommt der Anwender Zeit für seine Antwort.
-    const reply = await options.client.health(endpoint, nonce, healthTimeout(mayPrompt, startedAt, Date.now()), options.media);
+    const reply = await options.client.health(endpoint, nonce, timeout, options.media);
     if (permission === "prompt" && (reply.ok || reply.reached) && (await options.readPermission(space)) === "prompt") {
       // Beantwortet, ohne dass der Browser gefragt hätte: In diesem Adressraum fragt er nicht.
       options.learnPromptFree(space);
@@ -253,6 +288,9 @@ async function connectDirect(printer: Printer, options: ConnectOptions): Promise
     // Keine Antwort. Hat der Anwender die Nachfrage eben abgelehnt?
     if ((await options.readPermission(space)) === "denied") {
       denied = true;
+      continue;
+    }
+    if (quiet) {
       continue;
     }
     if (reply.timedOut) {

@@ -116,19 +116,33 @@ describe("Warnungen", () => {
     expect(screen.getByText("2 Packungen „Passierte Tomaten“ entnommen")).toBeInTheDocument();
   });
 
-  it("korrigiert das MHD; der Eintrag verschwindet dann von selbst", async () => {
+  it("korrigiert das MHD; der Eintrag verschwindet dann von selbst. Leer gelassen bleibt es", async () => {
     const core = renderApp({}, ROUTES.warnings);
     await ready();
     const flour = value(core.data.products).find((product) => product.name === "Weizenmehl Type 405");
-    await userEvent.click(screen.getByRole("button", { name: "MHD korrigieren: Weizenmehl Type 405" }));
-    const dialog = screen.getByRole("dialog", { name: "Packung bearbeiten" });
-    const field = within(dialog).getByLabelText("MHD");
-    await userEvent.clear(field);
-    await userEvent.type(field, "25.11.2028");
-    await userEvent.click(within(dialog).getByRole("button", { name: "Speichern" }));
+    const bestBefore = () => value(core.data.packages).find((pkg) => pkg.product_id === flour?.id)?.best_before ?? null;
+    const before = bestBefore();
+    /** Öffnet den Dialog, gibt etwas ein (oder nichts) und speichert. */
+    async function correct(text: string) {
+      await userEvent.click(screen.getByRole("button", { name: "MHD korrigieren: Weizenmehl Type 405" }));
+      const dialog = screen.getByRole("dialog", { name: "Packung bearbeiten" });
+      const field = within(dialog).getByLabelText("MHD");
+      expect(field).toHaveValue("");
+      expect(field).toHaveAccessibleDescription(`Bisher ${formatDate(before ?? "")}. Leer lassen = bleibt so.`);
+      if (text !== "") {
+        await userEvent.type(field, text);
+      }
+      await userEvent.click(within(dialog).getByRole("button", { name: "Speichern" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    }
 
+    await correct("");
+    expect(bestBefore()).toBe(before);
+    expect(listed()).toContain("Weizenmehl Type 405");
+
+    await correct("25.11.2028");
     await waitFor(() => expect(listed()).not.toContain("Weizenmehl Type 405"));
-    expect(value(core.data.packages).find((pkg) => pkg.product_id === flour?.id)?.best_before).toBe("2028-11-25");
+    expect(bestBefore()).toBe("2028-11-25");
   });
 
   it("sagt, wenn nichts abläuft, und nennt die Vorlaufzeit", async () => {

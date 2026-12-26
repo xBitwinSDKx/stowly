@@ -1,14 +1,15 @@
+import { X } from "lucide-react";
 import { useState, type Ref } from "react";
 
 import { daysBetween, formatDate, parseBestBefore } from "@/contract";
 
-import { IconButton, TextField } from "./base";
-import { relativeDays } from "./format";
-import { CloseIcon } from "./icons";
+import { IconButton } from "./Button";
+import { expiryText, relativeDays } from "./days";
+import { TextField } from "./TextField";
 
 /** Was in einem MHD-Feld steht. */
 export type BestBeforeInput =
-  /** Leer: kein MHD. */
+  /** Leer: beim Einlagern kein MHD, beim Bearbeiten bleibt das bisherige. */
   | { kind: "empty" }
   /** Als Datum verstanden. */
   | { kind: "date"; date: string; precision: "day" | "month" }
@@ -26,7 +27,7 @@ export function readBestBefore(text: string, today: string): BestBeforeInput {
   return parsed ? { kind: "date", date: parsed.date, precision: parsed.precision } : { kind: "invalid" };
 }
 
-/** Der Satz unter dem Feld: welches Datum verstanden wurde. */
+/** Der Satz über dem Feld: welches Datum verstanden wurde. Ein vergangenes heißt „abgelaufen“, damit ein Vertipper beim Jahr auffällt. */
 export function describeBestBefore(input: BestBeforeInput, today: string): string | null {
   if (input.kind !== "date") {
     return null;
@@ -34,10 +35,10 @@ export function describeBestBefore(input: BestBeforeInput, today: string): strin
   const days = daysBetween(today, input.date);
   const month = MONTHS[Number(input.date.slice(5, 7)) - 1] ?? "";
   const when = input.precision === "month" ? `${formatDate(input.date)} (Ende ${month} ${input.date.slice(0, 4)})` : formatDate(input.date);
-  return `Verstanden: ${when} · ${relativeDays(days)}`;
+  return `Verstanden: ${when} · ${days < 0 ? expiryText("expired", days) : relativeDays(days)}`;
 }
 
-export const BEST_BEFORE_EXAMPLES = "25.03.27, 2503 oder 03/27";
+export const BEST_BEFORE_EXAMPLES = "250327 oder 0327";
 
 export interface BestBeforeFieldProps {
   /** Vorgabe „MHD". */
@@ -59,7 +60,9 @@ export interface BestBeforeFieldProps {
 
 /**
  * Schnelle Eingabe des MHD. Zeigt beim Tippen, welches Datum verstanden wurde:
- * „0327" wird zu „31.03.2027 (Ende März 2027)". Am Handy erscheint der Ziffernblock.
+ * „0327" wird zu „31.03.2027 (Ende März 2027)". Ziffern genügen; Punkt, Komma und Schrägstrich
+ * gehen auch. Am Handy erscheint die Zahlentastatur (am iPhone auf Deutsch mit Komma statt Punkt).
+ * Der Hinweis steht über dem Feld, damit ihn die Bildschirmtastatur nicht verdeckt.
  */
 export function BestBeforeField({
   label = "MHD",
@@ -84,7 +87,7 @@ export function BestBeforeField({
   } else if (understood !== null) {
     hint = understood;
   } else {
-    hint = `Noch kein Datum erkannt. Beispiele: ${BEST_BEFORE_EXAMPLES}`;
+    hint = `Noch kein Datum. Beispiele: ${BEST_BEFORE_EXAMPLES}`;
     if (left || showError) {
       error = `Kein Datum erkannt. Beispiele: ${BEST_BEFORE_EXAMPLES}`;
     }
@@ -96,13 +99,14 @@ export function BestBeforeField({
       className={className}
       label={label}
       value={value}
-      inputMode="numeric"
+      inputMode="decimal"
       autoComplete="off"
       enterKeyHint="done"
-      placeholder="TT.MM.JJ oder MM.JJ"
+      placeholder="TTMMJJ oder MMJJ"
       maxLength={24}
       autoFocus={autoFocus}
       disabled={disabled}
+      messageAbove
       hint={hint}
       error={error}
       onChange={(event) => {
@@ -112,8 +116,9 @@ export function BestBeforeField({
       onBlur={() => setLeft(true)}
       trailing={
         value !== "" && !disabled ? (
-          <IconButton label="MHD leeren" size="sm" onClick={() => onChange("")}>
-            <CloseIcon />
+          // Ohne preventDefault verlöre das Feld den Fokus, und am Handy schlösse sich die Tastatur.
+          <IconButton label="MHD leeren" size="sm" onMouseDown={(event) => event.preventDefault()} onClick={() => onChange("")}>
+            <X />
           </IconButton>
         ) : undefined
       }

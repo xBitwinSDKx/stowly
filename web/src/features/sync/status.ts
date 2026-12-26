@@ -49,6 +49,15 @@ export function syncErrorText(error: { code: CoreErrorCode; message: string }): 
   }
 }
 
+/**
+ * Die neuere Version des Servers, auf die der Rahmen der App hinweist (seit 0.9.0), sonst null. Ohne Server
+ * gibt es nichts zu installieren; und gleich nach dem Update nennt `update_version` noch die Version, die der
+ * Server inzwischen hat.
+ */
+export function availableUpdate(status: SyncStatus | undefined): string | null {
+  return status?.online === true && status.update_version !== status.server_version ? status.update_version : null;
+}
+
 export function summarizeSync(status: SyncStatus | undefined): SyncSummary {
   if (!status) {
     return { tone: "unknown", label: "Sync", detail: "Der Zustand wird geladen.", pending: 0 };

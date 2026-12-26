@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { DEFAULT_DEVICE_PREFS, LIMITS, PROTOCOL_VERSION, type Command, type HouseholdSettings, type Product, type SyncRequest, type Zone } from "@/contract";
 
 import { createCore, type StowlyCore } from ".";
-import { DB_VERSION, type KvEntry } from "./db";
+import { DB_VERSION, type KvEntry, type SyncMeta } from "./db";
 import { createFakeNetwork, FAKE_PASSWORD, FakeServer, validateCommand } from "./testing/fake-api";
 import { commandsOf, createClock, DAY, disposeAll, expectCoreError, firstZoneId, signedIn, value, type Harness } from "./testing/harness";
 
@@ -252,7 +252,7 @@ describe("Umstieg der App-Datenbank auf Version 3", () => {
     const kv: KvEntry[] = [
       { key: "seq", value: 7 },
       { key: "session", value: { status: "signed_in", token, device: { id: device.id, name: device.name } } },
-      { key: "sync", value: { dataset_id: server.datasetId, cursor: server.rev, last_synced_at: clock.now().toISOString(), clock_offset_ms: 0, full_resync: false, lookup_enabled: true } },
+      { key: "sync", value: { dataset_id: server.datasetId, cursor: server.rev, last_synced_at: clock.now().toISOString(), clock_offset_ms: 0, full_resync: false, lookup_enabled: true } as SyncMeta },
       { key: "settings", value: oldSettings as HouseholdSettings },
       { key: "prefs", value: { ...DEFAULT_DEVICE_PREFS, scan_sound: false } },
     ];
@@ -265,7 +265,7 @@ describe("Umstieg der App-Datenbank auf Version 3", () => {
       await core.ready;
       expect(value(core.session.state)).toEqual({ status: "signed_in", device: { id: device.id, name: device.name } });
       expect(value(core.prefs.value).scan_sound).toBe(false);
-      expect(value(core.sync.status).pending).toBe(1);
+      expect(value(core.sync.status)).toMatchObject({ pending: 1, update_version: null });
       // Bis zum Abgleich tragen die alten Datensätze die Vorgaben des Protokolls.
       expect(value(core.data.products).find((product) => product.id === milkId)?.min_stock).toBeNull();
       expect(value(core.data.settings).notify_time).toBe("17:00");

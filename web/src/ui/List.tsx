@@ -98,3 +98,28 @@ export function ListLink({ to, label, hint, value, icon, onClick, className }: L
     </Link>
   );
 }
+
+export interface ListButtonProps {
+  label: ReactNode;
+  /** Symbol links. */
+  icon?: ReactNode;
+  /** "danger" für Löschen. */
+  tone?: "default" | "danger";
+  onClick: () => void;
+}
+
+/** Zeile, die als Ganzes etwas auslöst: ein Eintrag in einem Blatt mit Aktionen. */
+export function ListButton({ label, icon, tone = "default", onClick }: ListButtonProps) {
+  return (
+    <button type="button" className={cx(styles.row, styles.rowLink, styles.rowButton, tone === "danger" && styles.danger)} onClick={onClick}>
+      {icon ? (
+        <span className={styles.rowIcon} aria-hidden="true">
+          {icon}
+        </span>
+      ) : null}
+      <span className={styles.rowText}>
+        <span className={styles.rowLabel}>{label}</span>
+      </span>
+    </button>
+  );
+}

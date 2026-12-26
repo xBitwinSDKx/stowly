@@ -75,14 +75,15 @@ import {
 } from "./print/address";
 import { PrintServiceClient } from "./print/client";
 import { PERMISSION_PROMPT_TIMEOUT_MS } from "./print/connect";
-import { DeliveryEngine, PRINT_LOCK_NAME } from "./print/engine";
+import { askablePrinters, contactKey, DeliveryEngine, PRINT_LOCK_NAME } from "./print/engine";
 import { DeliveryScheduler } from "./print/scheduler";
+import { PrinterWatch } from "./print/watch";
 import { PushController, type PushEnvironment } from "./push/device";
 import { browserPushEnvironment, NO_PUSH, watchNotificationPermission } from "./push/environment";
 import { InstallPrompt } from "./pwa/install";
 import { registerServiceWorker } from "./pwa/register";
 import { serverIsNewer, type AppUpdates } from "./pwa/updates";
-import { Store, type StoreState } from "./store";
+import { Store, unsent, type StoreState } from "./store";
 import { ContactChannel } from "./sync/contact";
 import { SyncEngine, type SyncOutcome, type SyncRunOptions } from "./sync/engine";
 import { SYNC_LOCK_NAME } from "./sync/lock";
@@ -97,10 +98,11 @@ export interface CoreOptions {
   dbName?: string;
   /**
    * false: Der Kern gleicht nie von selbst ab (kein Start-Abgleich, keine Zeitgeber, keine
-   * Ereignisse des Browsers), sondern nur über `sync.now()` und `session.login()`. Für Tests.
+   * Ereignisse des Browsers), sondern nur über `sync.now()` und `session.login()`; nach den Druckern
+   * sieht er nur über `printers.refresh()`. Für Tests.
    */
   autoSync?: boolean;
-  /** Eigene Zeitgeber für die Wartezeiten des Abgleichs und des Zustellens. Für Tests. */
+  /** Eigene Zeitgeber für die Wartezeiten des Abgleichs, des Zustellens und der leisen Nachfrage bei den Druckern. Für Tests. */
   timers?: SchedulerTimers;
   /**
    * Liest den Stand der Erlaubnis des Browsers für das lokale Netzwerk (Direktdruck).
@@ -108,8 +110,8 @@ export interface CoreOptions {
    */
   permissions?: PermissionReader;
   /**
-   * Meldet Änderungen dieser Erlaubnis; danach stellt der Kern von selbst zu (nur mit
-   * `autoSync`). Vorgabe: die Permissions API. Für Tests.
+   * Meldet Änderungen dieser Erlaubnis; danach stellt der Kern von selbst zu und sieht nach den
+   * Druckern (nur mit `autoSync`). Vorgabe: die Permissions API. Für Tests.
    */
   watchPermissions?: PermissionWatcher;
   /** Gilt die Umgebung als sicherer Kontext? Vorgabe: `isSecureContext` des Browsers. Für Tests. */
@@ -127,8 +129,8 @@ export interface CoreOptions {
    */
   blockedTimeoutMs?: number;
   /**
-   * Sucht sofort nach einer neuen Version der App, weil der Server ein neueres Protokoll spricht.
-   * Vorgabe: über den Service Worker (`AppUpdates.checkNow`). Für Tests.
+   * Sucht sofort nach einer neuen Version der App, weil der Server ein neueres Protokoll spricht oder
+   * inzwischen mit einer anderen Version läuft. Vorgabe: über den Service Worker (`AppUpdates.checkNow`). Für Tests.
    */
   checkForUpdate?: () => void;
   /**
@@ -213,6 +215,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       patchApp({ update_required: true });
       scheduler.stop();
       deliveries.stop();
+      printerWatch.stop();
       delivery.stop();
       contacts.close();
     },
@@ -269,6 +272,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
     server_version: null,
     lookup_enabled: null,
     server_configured: null,
+    update_version: null,
   });
 
   function patchStatus(changes: Partial<SyncStatus>): void {
@@ -282,14 +286,15 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
         next.server_version === current.server_version &&
         next.lookup_enabled === current.lookup_enabled &&
         next.server_configured === current.server_configured &&
+        next.update_version === current.update_version &&
         sameError(next.last_error, current.last_error);
       return same ? current : next;
     });
   }
 
   const unsubscribeStore = store.state.subscribe(() => {
-    const state = store.snapshot;
-    patchStatus({ pending: state.outbox.length, last_synced_at: state.meta.last_synced_at, lookup_enabled: state.meta.lookup_enabled });
+    const { outbox, meta } = store.snapshot;
+    patchStatus({ pending: unsent(outbox), last_synced_at: meta.last_synced_at, lookup_enabled: meta.lookup_enabled, update_version: meta.update_version });
   });
 
   const engine = new SyncEngine({
@@ -300,25 +305,32 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
     lockName: dbName === DEFAULT_DB_NAME ? SYNC_LOCK_NAME : `${SYNC_LOCK_NAME}:${dbName}`,
     appVersion: APP_VERSION,
     onHealth: (health) => {
+      const previous = status.get().server_version;
       // Auch abgemeldet: Ohne Passwort beim Server zeigt die Anmeldeschranke die Einrichtung.
       patchStatus(health ? { online: true, server_version: health.version, server_configured: health.configured !== false } : { online: false });
       if (health) {
+        if (previous !== null && previous !== health.version) {
+          // Der Server ist aktualisiert, und er bringt die App mit: nicht bis zur nächsten Suche warten.
+          checkForApp();
+        }
         void flushRevocations();
       }
     },
   });
 
-  /**
-   * 409 `protocol_mismatch` mit einer höheren Version des Servers: Nur eine neue Version der App
-   * kann wieder abgleichen, also gleich danach suchen statt erst nach der Stunde (6.5).
-   */
+  /** Sucht sofort nach neuen Dateien der App statt erst nach der Stunde. */
+  function checkForApp(): void {
+    if (options.checkForUpdate) {
+      options.checkForUpdate();
+    } else {
+      updates?.checkNow();
+    }
+  }
+
+  /** 409 `protocol_mismatch` mit einer höheren Version des Servers: Nur eine neue Version der App kann wieder abgleichen (6.5). */
   function checkProtocol(error: CoreError): void {
     if (error.code === "protocol_mismatch" && serverIsNewer(error.details, PROTOCOL_VERSION)) {
-      if (options.checkForUpdate) {
-        options.checkForUpdate();
-      } else {
-        updates?.checkNow();
-      }
+      checkForApp();
     }
   }
 
@@ -394,9 +406,10 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
     return true;
   }
 
+  const isVisible = () => !hasWindow || document.visibilityState !== "hidden";
   const scheduler = new SyncScheduler({
     run: () => runSync(),
-    isVisible: () => !hasWindow || document.visibilityState !== "hidden",
+    isVisible,
     pendingLookups: () => {
       const result: string[] = [];
       for (const product of store.snapshot.view.products.values()) {
@@ -447,6 +460,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
     isSecureContext: () => app.get()?.secure_context !== false,
     isHttpsPage: () => options.httpsPage ?? (typeof location !== "undefined" && location.protocol === "https:"),
     readPermission: readNetwork,
+    isInstalled: () => app.get()?.installed === true,
     onChange: () => scheduler.notifyChange(),
     onUnauthorized: (token) => store.markRevoked(token).catch(() => undefined),
     requestSync: () => {
@@ -464,7 +478,14 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       }
       return delivery.run(runOptions);
     },
-    isVisible: () => !hasWindow || document.visibilityState !== "hidden",
+    isVisible,
+    timers: options.timers,
+    auto: autoSync && hasWindow,
+  });
+  // Ebenso die leise Nachfrage, ob dieses Gerät die Drucker erreicht.
+  const printerWatch = new PrinterWatch({
+    look: (kind) => (disposed || !storageAvailable ? Promise.resolve(false) : delivery.look(kind)),
+    isVisible,
     timers: options.timers,
     auto: autoSync && hasWindow,
   });
@@ -477,6 +498,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
         void deliveries.flush();
       }
     },
+    refresh: () => printerWatch.refresh(),
     syncFirst: async () => {
       // Ein langsamer Server hält „Jetzt drucken" und „Verbindung prüfen" höchstens 10 Sekunden
       // auf. Der Abgleich läuft danach weiter; was er noch nicht gebracht hat, bleibt ausstehend
@@ -484,6 +506,31 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       await waitAtMost(scheduler.request(), SYNC_FIRST_MAX_WAIT_MS);
     },
   };
+
+  /** Ein Drucker ist neu oder über andere Angaben erreichbar, etwa nach der Anmeldung oder dem Koppeln: ein Anlass nachzufragen. */
+  function watchPrinters(): () => void {
+    const keys = () => askablePrinters(store.snapshot).map((printer) => contactKey(store.snapshot, printer));
+    let known = keys();
+    return store.state.subscribe(() => {
+      const before = known;
+      known = keys();
+      if (known.some((key) => !before.includes(key))) {
+        printerWatch.kick();
+      }
+    });
+  }
+
+  /** Der Server wird erreichbar oder fällt weg: Oft ist das Gerät dann in einem anderen WLAN. */
+  function watchOnline(): () => void {
+    let known = status.get().online;
+    return status.subscribe(() => {
+      const before = known;
+      known = status.get().online;
+      if (before !== null && known !== before) {
+        printerWatch.kick();
+      }
+    });
+  }
 
   /** Wartet auf `work`, aber höchstens `ms` Millisekunden; es läuft danach weiter. Wirft nicht. */
   function waitAtMost(work: Promise<unknown>, ms: number): Promise<void> {
@@ -574,6 +621,8 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
     if (autoSync) {
       void scheduler.request();
       deliveries.kick("start");
+      printerWatch.kick();
+      cleanups.push(watchPrinters());
     }
     // Push: Zustand erkennen, Schlüssel des Servers vergleichen, Abo bei Bedarf neu anmelden.
     if (autoSync || options.push) {
@@ -639,6 +688,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       const visible = document.visibilityState !== "hidden";
       scheduler.notifyVisibility(visible);
       deliveries.notifyVisibility(visible);
+      printerWatch.notifyVisibility(visible);
       if (!visible && store.snapshot.outbox.length > 0) {
         registerBackgroundSync();
       }
@@ -651,7 +701,13 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
     // Die Erlaubnis für das lokale Netzwerk hat sich geändert: Meist hat der Anwender eben die
     // Nachfrage des Browsers beantwortet, oft erst nach der Zeitgrenze der Anfrage, die sie
     // ausgelöst hat. Mit Erlaubnis geht jetzt von selbst hinaus, was aussteht.
-    cleanups.push((options.watchPermissions ?? watchPermissions)(() => deliveries.kick("permission")));
+    cleanups.push(
+      (options.watchPermissions ?? watchPermissions)(() => {
+        deliveries.kick("permission");
+        printerWatch.kick();
+      }),
+      watchOnline(),
+    );
   }
 
   // ---------------------------------------------------------------- Lebenslauf der App
@@ -1217,6 +1273,7 @@ export function createCore(options: CoreOptions = {}): StowlyCore {
       disposed = true;
       scheduler.stop();
       deliveries.stop();
+      printerWatch.stop();
       delivery.stop();
       contacts.close();
       for (const cleanup of cleanups) {

@@ -30,6 +30,7 @@ import {
   StowlyDb,
   type DeliveryEntry,
   type OutboxEntry,
+  type PrinterReached,
   type SendingMark,
   type StoredProblem,
   type StoredSession,
@@ -67,6 +68,8 @@ export interface StoreState {
   deliveries: ReadonlyMap<string, DeliveryEntry>;
   /** Adressräume, in denen der Browser für Anfragen an einen Druckdienst nicht nachfragt (`KvValues.open_networks`). */
   openNetworks: readonly string[];
+  /** Wann dieses Gerät den Druckdienst jedes Druckers zuletzt erreicht hat (`KvValues.printer_reached`). */
+  printerReached: Readonly<Record<string, PrinterReached>>;
 }
 
 const INITIAL_STATE: StoreState = {
@@ -83,9 +86,18 @@ const INITIAL_STATE: StoreState = {
   revocations: [],
   deliveries: NO_DELIVERIES,
   openNetworks: [],
+  printerReached: {},
 };
 
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+
+/**
+ * So viele Änderungen des Anwenders warten in der Outbox. Der Zustand eines Druckers (`printer.report`) ist keine:
+ * Er geht von selbst mit dem nächsten Abgleich, und an ihm hängt nichts, wenn er verloren geht.
+ */
+export function unsent(outbox: readonly OutboxEntry[]): number {
+  return outbox.reduce((count, entry) => (entry.command.type === "printer.report" ? count : count + 1), 0);
+}
 
 /** Ein Befehl ohne Kennung und Zeitpunkt; beides setzt `Mutation.emit`. */
 export type CommandInput = DistributiveOmit<Command, "id" | "at">;
@@ -99,6 +111,9 @@ export type PrinterReportInput = Omit<Extract<CommandInput, { type: "printer.rep
  * Sie liegt weit über der Zeitgrenze einer Anfrage (45 Sekunden, src/core/http.ts).
  */
 export const SENDING_MARK_TTL_MS = 2 * 60_000;
+
+/** Den letzten Erfolg bei einem Drucker (`markPrinterReached`) schreibt der Store unter derselben Adresse höchstens so oft neu. */
+export const PRINTER_REACHED_INTERVAL_MS = 60 * 60_000;
 
 const REJECT_TO_ERROR: Record<RejectCode, CoreErrorCode> = {
   invalid: "invalid",
@@ -415,6 +430,7 @@ export class Store {
       revocations: (values.get("revocations") as string[] | undefined) ?? [],
       deliveries: sameDeliveries(previous.deliveries, new Map(deliveries.map((entry) => [entry.job_id, entry]))),
       openNetworks: (values.get("open_networks") as string[] | undefined) ?? [],
+      printerReached: (values.get("printer_reached") as StoreState["printerReached"] | undefined) ?? {},
     };
   }
 
@@ -759,6 +775,8 @@ export class Store {
           full_resync: current.meta.full_resync,
           // Ein Server, der das Feld noch nicht kennt, ändert nichts am Gemerkten.
           lookup_enabled: typeof last.lookup_enabled === "boolean" ? last.lookup_enabled : current.meta.lookup_enabled,
+          // Fehlt das Feld, ist der Server älter und nennt keine: Ein Hinweis von früher gilt dann nicht mehr.
+          update_version: typeof last.update_version === "string" && last.update_version !== "" ? last.update_version : null,
         };
       }
 
@@ -967,13 +985,13 @@ export class Store {
    */
   logout(discardPending: boolean): Promise<number | null> {
     return this.write<number | null>(async (current) => {
-      if (current.outbox.length > 0 && !discardPending) {
-        return { next: null, value: current.outbox.length };
+      if (unsent(current.outbox) > 0 && !discardPending) {
+        return { next: null, value: unsent(current.outbox) };
       }
       await Promise.all(TABLE_NAMES.map((table) => this.db.table(table).clear()));
       // Auch die Buchführung des Zustellens: Sie gehört zu Etiketten, die es hier nicht mehr gibt.
       await Promise.all([this.db.outbox.clear(), this.db.id_pool.clear(), this.db.problems.clear(), this.db.deliveries.clear()]);
-      await this.db.kv.delete("settings");
+      await this.db.kv.bulkDelete(["settings", "printer_reached"]);
       // Der Name bleibt als Vorschlag für die nächste Anmeldung; alles andere ist gelöscht.
       const lastName = current.session?.device?.name ?? current.session?.last_device_name ?? null;
       const session: StoredSession = { status: "logout", token: null, device: null, last_device_name: lastName };
@@ -996,6 +1014,7 @@ export class Store {
         meta: INITIAL_SYNC_META,
         revocations,
         deliveries: NO_DELIVERIES,
+        printerReached: {},
       };
       return { next, value: null };
     });
@@ -1036,6 +1055,31 @@ export class Store {
       const openNetworks = [...current.openNetworks, space];
       await this.db.writeKv("open_networks", openNetworks);
       return { next: { ...current, openNetworks }, value: undefined };
+    });
+  }
+
+  /**
+   * Merkt, dass der Druckdienst dieses Druckers eben geantwortet hat. Geschrieben wird nur, wenn das Gemerkte über
+   * eine Stunde alt ist oder eine andere Adresse nennt; Einträge gelöschter Drucker fallen dabei weg.
+   */
+  async markPrinterReached(printerId: string, url: string | null): Promise<void> {
+    const now = this.now();
+    const isKnown = ({ printerReached }: StoreState): boolean => {
+      const last = printerReached[printerId];
+      return last !== undefined && last.url === url && Math.abs(now.getTime() - Date.parse(last.at)) <= PRINTER_REACHED_INTERVAL_MS;
+    };
+    if (isKnown(this.snapshot)) {
+      return;
+    }
+    await this.write<void>(async (current) => {
+      const exists = (id: string) => current.view.printers.get(id)?.deleted_at === null;
+      if (current.session?.status !== "signed_in" || !exists(printerId) || isKnown(current)) {
+        return { next: null, value: undefined };
+      }
+      const kept = Object.entries(current.printerReached).filter(([id]) => exists(id));
+      const printerReached = { ...Object.fromEntries(kept), [printerId]: { at: now.toISOString(), url } };
+      await this.db.writeKv("printer_reached", printerReached);
+      return { next: { ...current, printerReached }, value: undefined };
     });
   }
 

@@ -4,7 +4,7 @@
  * Drucker; dazu Drehen, der QR-Code übereinander, Regler für Schrift und QR-Code, die Vorschau mit einer
  * echten Packung und was beim Speichern hinausgeht.
  */
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -599,12 +599,17 @@ describe("Etiketten gestalten", () => {
   });
 
   it("sagt je Drucker, wenn das Papier nicht passt: alter Druckdienst, andere Rolle", async () => {
-    renderApp({ scenarios: ["pi-outdated"] }, ROUTES.labels);
+    const core = renderApp({ scenarios: ["pi-outdated"] }, ROUTES.labels);
     await ready();
     expect(screen.getByLabelText("Papier für alle Drucker")).toHaveDisplayValue("29 mm endlos");
     const drucker = screen.getByRole("region", { name: "Drucker" });
-    expect(drucker).toHaveTextContent("Keller (Pi): Der Druckdienst 0.4.0 kann nur 62 mm endlos. Neu koppeln aktualisiert ihn.");
+    // Ohne frische Antwort derselbe Satz wie auf der Karte des Druckers …
+    expect(drucker).toHaveTextContent("Keller (Pi): Der Druckdienst 0.4.0 (zuletzt bekannt) kann dieses Papier nicht. Neu koppeln aktualisiert ihn.");
     expect(within(drucker).getByRole("link", { name: "Zu den Druckern" })).toHaveAttribute("href", ROUTES.printers);
+    // … und nach dem Prüfen, was der Druckdienst selbst gemeldet hat.
+    core.control.setPiReachable(true);
+    await userEvent.click(within(drucker).getByRole("button", { name: "Eingelegte Rollen prüfen" }));
+    await waitFor(() => expect(drucker).toHaveTextContent("Keller (Pi): Der Druckdienst 0.4.0 kann nur 62 mm endlos. Neu koppeln aktualisiert ihn."));
     // Mit der 62-mm-Rolle bis 62 mm Länge kann es auch der alte Dienst: kein Hinweis.
     await userEvent.selectOptions(screen.getByLabelText("Papier für alle Drucker"), "62 mm endlos");
     expect(drucker).not.toHaveTextContent("Druckdienst 0.4.0");
@@ -616,8 +621,8 @@ describe("Etiketten gestalten", () => {
     const drucker = screen.getByRole("region", { name: "Drucker" });
     await userEvent.click(screen.getByRole("switch", { name: "Um 90° drehen" }));
     expect(screen.getByText("Gedreht steht es hochkant, 25,9 mm breit und 50 mm hoch.")).toBeInTheDocument();
-    expect(drucker).toHaveTextContent("Keller (Pi): Der Druckdienst 0.4.0 kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.");
-    expect(drucker).not.toHaveTextContent("kann nur 62 mm endlos");
+    expect(drucker).toHaveTextContent("Keller (Pi): Der Druckdienst 0.4.0 (zuletzt bekannt) kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.");
+    expect(drucker).not.toHaveTextContent("kann dieses Papier nicht");
     expect(within(drucker).getByRole("link", { name: "Zu den Druckern" })).toHaveAttribute("href", ROUTES.printers);
     // Gespeichert werden darf trotzdem: hochkant mit dem QR-Code über den Feldern.
     expect(isLocked(button("Speichern"))).toBe(false);
@@ -628,7 +633,20 @@ describe("Etiketten gestalten", () => {
     expect((await core.labels.design()).design.package).toMatchObject({ turned: true, qr: { side: "stacked", module_px: 6 } });
     // Auch die 62-mm-Rolle braucht gedreht den neuen Druckdienst.
     await userEvent.selectOptions(screen.getByLabelText("Papier für alle Drucker"), "62 mm endlos");
-    expect(drucker).toHaveTextContent("Der Druckdienst 0.4.0 kann noch keine gedrehten Etiketten.");
+    expect(drucker).toHaveTextContent("Der Druckdienst 0.4.0 (zuletzt bekannt) kann noch keine gedrehten Etiketten.");
+  });
+
+  it("warnt nicht vor einem Pi, den ein Gerät mit einem neueren Druckdienst gesehen hat als beim Koppeln", async () => {
+    const base = mock({ scenarios: ["pi-outdated"] });
+    const seen = base.data.printerStatus.get()?.map((entry) => ({ ...entry, version: "0.8.0" }));
+    const load = vi.spyOn(base.setup, "load");
+    renderWith({ ...base, data: { ...base.data, printerStatus: { get: () => seen, subscribe: () => () => undefined } } });
+    await ready();
+    // Erst mit der Kopplung (0.4.0) hätte die Seite etwas zu sagen.
+    await waitFor(() => expect(load).toHaveBeenCalled());
+    const status = await act(async () => load.mock.results.at(-1)?.value as ReturnType<Core["setup"]["load"]>);
+    expect(status.paired_printers.map((entry) => entry.version)).toEqual(["0.4.0"]);
+    expect(screen.getByRole("region", { name: "Drucker" })).not.toHaveTextContent("Druckdienst 0.4.0");
   });
 
   it("prüft auf Wunsch die eingelegten Rollen", async () => {

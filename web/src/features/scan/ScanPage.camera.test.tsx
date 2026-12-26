@@ -2,13 +2,15 @@
  * Die Scan-Ansicht mit nachgebildetem Scanner (unter jsdom gibt es keine Kamera): was sie von
  * seinem Zustand zeigt und wann sie ihn anhält und weiterlaufen lässt.
  */
+import { readFileSync } from "node:fs";
+
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { CoreProvider, ROUTES, type ScanResult } from "@/contract";
-import type { ScannerOptions, ScannerState } from "@/core/scanner";
+import { CoreProvider, ROUTES, type DevicePrefs, type ScanResult } from "@/contract";
+import type { ScannerDiagnostics, ScannerOptions, ScannerState } from "@/core/scanner";
 import { createMockCore, sampleBarcode } from "@/mock";
 import { ToastProvider } from "@/ui/base";
 
@@ -17,12 +19,13 @@ import { ScanPage } from "./ScanPage";
 const NOW = new Date("2026-11-13T10:00:00.000Z");
 
 /** Ein Scanner ohne Kamera: Der Test setzt seinen Zustand und meldet Codes. */
-const scanners = vi.hoisted(() => [] as { calls: string[]; set(changes: Partial<ScannerState>): void; scan(result: ScanResult): void }[]);
+const scanners = vi.hoisted(() => [] as { calls: string[]; options: ScannerOptions; zoomWorks: boolean; set(changes: Partial<ScannerState>): void; scan(result: ScanResult): void }[]);
 
 vi.mock("@/core/scanner", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/core/scanner")>();
   class FakeScanner {
     readonly calls: string[] = [];
+    zoomWorks = true;
     private value: ScannerState = {
       status: "running",
       error: null,
@@ -31,6 +34,7 @@ vi.mock("@/core/scanner", async (importOriginal) => {
       cameras: [],
       torch: { available: false, on: false },
       zoom: null,
+      picture_ready: true,
       wake_lock: false,
       too_small: false,
       rescan: false,
@@ -44,7 +48,7 @@ vi.mock("@/core/scanner", async (importOriginal) => {
       },
     };
 
-    constructor(private readonly options: ScannerOptions) {
+    constructor(readonly options: ScannerOptions) {
       scanners.push(this);
     }
 
@@ -76,13 +80,37 @@ vi.mock("@/core/scanner", async (importOriginal) => {
     }
     async switchCamera(): Promise<void> {}
     async setTorch(): Promise<void> {}
-    async setZoom(): Promise<void> {}
+    async setZoom(value: number): Promise<boolean> {
+      this.calls.push(`zoom ${String(value)}`);
+      return this.zoomWorks;
+    }
+    diagnostics(): ScannerDiagnostics {
+      return {
+        apple_mobile: true,
+        engine: "worker",
+        camera: "Rückkamera",
+        camera_choice: "main_name",
+        cameras: [],
+        capabilities: null,
+        settings: null,
+        video: null,
+        frame: null,
+        display: null,
+        sizes: [],
+        nudges: 0,
+        fps: null,
+        starts: 1,
+        paused: false,
+        detect_ms: { last: null, average: null },
+      };
+    }
   }
   return { ...original, Scanner: FakeScanner };
 });
 
-function setup() {
+async function setup(prefs: Partial<DevicePrefs> = {}) {
   const core = createMockCore({ latency: 0, now: () => NOW });
+  await core.prefs.update(prefs);
   const router = createMemoryRouter([{ path: ROUTES.scan, element: <ScanPage /> }], { initialEntries: [ROUTES.scan] });
   render(
     <CoreProvider core={core}>
@@ -105,7 +133,7 @@ async function scanner() {
 
 describe("Nach dem Dialog zum Einlagern", () => {
   it("hält die Auswertung an, solange der Dialog offen ist, und lässt sie danach weiterlaufen", async () => {
-    const { user } = setup();
+    const { user } = await setup();
     const fake = await scanner();
     act(() => fake.scan({ kind: "product", barcode: sampleBarcode(1) }));
     let dialog = await screen.findByRole("dialog", { name: "Einlagern" });
@@ -126,7 +154,7 @@ describe("Nach dem Dialog zum Einlagern", () => {
   });
 
   it("sagt, dass kurzes Wegschwenken genügt, solange der Barcode von eben noch im Bild ist", async () => {
-    setup();
+    await setup();
     const fake = await scanner();
     expect(await screen.findByText(/Barcode zum Einlagern/)).toBeInTheDocument();
     act(() => fake.set({ rescan: true }));
@@ -138,9 +166,113 @@ describe("Nach dem Dialog zum Einlagern", () => {
   });
 });
 
+describe("Kamerabild und Rahmen (seit 0.9.0)", () => {
+  const loading = () => screen.queryByRole("status", { name: "Die Kamera wird geöffnet" });
+
+  it("zeigt die Ladeanzeige, bis das Kamerabild steht, dann Bild, Rahmen und Hinweis; bei einem Fehler statt ihrer den neuen Versuch", async () => {
+    await setup();
+    const fake = await scanner();
+    act(() => fake.set({ picture_ready: false }));
+    expect(loading()).toBeInTheDocument();
+    expect(screen.queryByText(/Barcode zum Einlagern/)).not.toBeInTheDocument();
+    expect(document.querySelector(".frame")).toBeNull();
+    expect(document.querySelector("video")).toHaveClass("videoHidden");
+
+    act(() => fake.set({ picture_ready: true }));
+    expect(loading()).not.toBeInTheDocument();
+    expect(screen.getByText(/Barcode zum Einlagern/)).toBeInTheDocument();
+    expect(document.querySelector(".frame")).not.toBeNull();
+    expect(document.querySelector("video")).not.toHaveClass("videoHidden");
+
+    act(() => fake.set({ status: "error", error: "in_use", picture_ready: false }));
+    expect(loading()).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Kamera erneut versuchen" })).toBeInTheDocument();
+  });
+
+  it("misst den Rahmen an der Fläche statt am Kamerabild: Dreht iOS es, springt er nicht", async () => {
+    await setup();
+    await scanner();
+    const video = document.querySelector("video") as HTMLVideoElement;
+    const viewfinder = video.parentElement as HTMLElement;
+    // So groß ist die Fläche an einem iPhone. Am Bild gemessen, spränge der Rahmen dort von 361 auf 314 Pixel.
+    Object.defineProperty(viewfinder, "clientWidth", { get: () => 393 });
+    Object.defineProperty(viewfinder, "clientHeight", { get: () => 564 });
+    for (const [width, height] of [[1920, 1080], [1080, 1920]] as const) {
+      Object.defineProperty(video, "videoWidth", { configurable: true, get: () => width });
+      Object.defineProperty(video, "videoHeight", { configurable: true, get: () => height });
+      act(() => void video.dispatchEvent(new Event("resize")));
+      // 80 % der kürzeren Seite, wie der ausgewertete Ausschnitt (CROP_FRACTION).
+      const { style } = viewfinder.querySelector(".frame") as HTMLElement;
+      expect([style.width, style.height]).toEqual(["80cqmin", "80cqmin"]);
+    }
+    // Ohne diese Angabe misst sich cqmin am Bildschirm statt an der Fläche. (Die Tests laufen in web/.)
+    const css = new TextDecoder().decode(readFileSync("src/features/scan/ScanPage.module.css"));
+    expect(css).toMatch(/\.viewfinder \{[^}]*container-type: size;/);
+  });
+});
+
+describe("Zoom (seit 0.9.0)", () => {
+  const zoom = { min: 1, max: 10, step: 0.1, value: 2 };
+
+  it("gibt dem Scanner den gemerkten Zoom mit und merkt den neu gewählten", async () => {
+    const { core, user } = await setup({ scan_zoom: 2 });
+    const fake = await scanner();
+    expect(fake.options.zoom).toBe(2);
+    act(() => fake.set({ zoom }));
+    await user.click(screen.getByRole("button", { name: "Zoom auf 1-fach stellen" }));
+    expect(fake.calls).toContain("zoom 1");
+    await waitFor(() => expect(core.prefs.value.get()?.scan_zoom).toBe(1));
+    act(() => fake.set({ zoom: { ...zoom, value: 1 } }));
+    await user.click(screen.getByRole("button", { name: "Zoom auf 2-fach stellen" }));
+    await waitFor(() => expect(core.prefs.value.get()?.scan_zoom).toBe(2));
+  });
+
+  it("merkt nichts, wenn die Kamera den Zoom verweigert", async () => {
+    const { core, user } = await setup();
+    const fake = await scanner();
+    fake.zoomWorks = false;
+    act(() => fake.set({ zoom }));
+    await user.click(screen.getByRole("button", { name: "Zoom auf 1-fach stellen" }));
+    expect(fake.calls).toContain("zoom 1");
+    expect(core.prefs.value.get()?.scan_zoom).toBeNull();
+  });
+
+  it("lässt den gemerkten stehen, wenn die Kamera weniger kann, und führt auch dort zurück auf 1×", async () => {
+    const { core, user } = await setup({ scan_zoom: 2 });
+    const fake = await scanner();
+    act(() => fake.set({ zoom: { ...zoom, max: 1.5, value: 1.5 } }));
+    expect(core.prefs.value.get()?.scan_zoom).toBe(2);
+    await user.click(screen.getByRole("button", { name: "Zoom auf 1-fach stellen" }));
+    await waitFor(() => expect(core.prefs.value.get()?.scan_zoom).toBe(1));
+  });
+});
+
+describe("Kamera-Infos (seit 0.9.0 auch ohne Adresszeile)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    window.sessionStorage.clear();
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("nennen Kamera und Maße, bleiben in diesem Tab an und gehen mit „Ausblenden“ wieder aus", async () => {
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("frame") ? 314 : this.classList.contains("viewfinder") ? 393 : 0;
+    });
+    window.history.replaceState(null, "", "/scan?diagnose");
+    const { user } = await setup();
+    const infos = await screen.findByRole("group", { name: "Kamera-Infos" });
+    expect(infos).toHaveTextContent("Kamera: Rückkamera");
+    expect(infos).toHaveTextContent("Fläche: 393 × 0 · Rahmen 314 × 0");
+    expect(window.sessionStorage.getItem("stowly-diagnose")).toBe("1");
+    await user.click(screen.getByRole("button", { name: "Ausblenden" }));
+    expect(screen.queryByRole("group", { name: "Kamera-Infos" })).not.toBeInTheDocument();
+    expect(window.sessionStorage.getItem("stowly-diagnose")).toBeNull();
+  });
+});
+
 describe("Verweigerte Kamera (seit 0.8.0)", () => {
   it("sagt, was am iPhone hilft: erneut versuchen und „Erlauben“, sonst Stowly ganz schließen", async () => {
-    const { user } = setup();
+    const { user } = await setup();
     const fake = await scanner();
     act(() => fake.set({ status: "error", error: "denied" }));
     expect(screen.getByRole("heading", { name: "Stowly darf die Kamera nicht benutzen" })).toBeInTheDocument();

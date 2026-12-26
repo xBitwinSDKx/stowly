@@ -19,7 +19,8 @@ in die Hand; er läuft weiter ohne Rechte.
 * **Dateien** in ``/data/update`` (10.3): ``request`` schreibt der Server (über ``request.tmp``),
   ``state`` und ``updater`` der Updater. Gelesen wird tolerant: unbekannte Schlüssel und Zeilen ohne
   ``=`` fallen weg, Zeitpunkte gelten in beiden Formaten.
-* **Zustand** (10.4) und **Anfordern** (10.5): ``status`` und ``install``.
+* **Zustand** (10.4) und **Anfordern** (10.5): ``status`` und ``install``. Den Hinweis auf eine neuere
+  Version im Abgleich (seit 0.9.0) liefert ``hint``.
 
 Nie in einer Antwort: Pfade des Rechners und der Inhalt von ``log``. Tests gehen nie ins Netz; sie setzen
 einen Ersatz-Transport ein (``httpx2.MockTransport``).
@@ -404,7 +405,13 @@ def _described(
     }
 
 
-def update_state(files: Files, now: datetime, *, updater_ready: bool) -> dict[str, Any]:
+def updater_seen(files: Files, now: datetime) -> tuple[datetime | None, bool]:
+    """Wann sich der Updater zuletzt gemeldet hat, und ob er damit als bereit gilt."""
+    seen = parse_time((files.updater or {}).get("seen_at"))
+    return seen, seen is not None and now - seen <= READY_WITHIN
+
+
+def update_state(files: Files, now: datetime) -> dict[str, Any]:
     """``state``, ``state_version``, ``state_at`` und ``state_message``: Die erste passende Regel gilt."""
     reported = files.state or {}
     kind = reported.get("state")
@@ -420,7 +427,8 @@ def update_state(files: Files, now: datetime, *, updater_ready: bool) -> dict[st
             )
         # 2. Angefordert, noch nicht aufgenommen.
         requested_at = parse_time(files.request.get("requested_at"))
-        stale = requested_at is not None and now - requested_at > REQUEST_STALE_AFTER and not updater_ready
+        _seen, ready = updater_seen(files, now)
+        stale = requested_at is not None and now - requested_at > REQUEST_STALE_AFTER and not ready
         return _described(
             UpdateState.REQUESTED, wanted, requested_at, REQUEST_NOT_PICKED_UP if stale else None
         )
@@ -452,8 +460,7 @@ def status(settings: Settings, con: sqlite3.Connection, now: datetime) -> dict[s
     run = scheduler.load_run(con, JOB)
     release = stored_release(run)
     files = read_files(settings.update_dir)
-    seen = parse_time((files.updater or {}).get("seen_at"))
-    ready = seen is not None and now - seen <= READY_WITHIN
+    seen, ready = updater_seen(files, now)
     checked_at = run.last_at if run.last_at is not None and is_timestamp(run.last_at) else None
     # Der Schalter in der App (Abschnitt 12).
     repo = serverconfig.update_repo(con)
@@ -474,8 +481,25 @@ def status(settings: Settings, con: sqlite3.Connection, now: datetime) -> dict[s
         "updater_kind": None if seen is None else _updater_kind(files.updater),
         "updater_version": _updater_version(files.updater),
         "updater_command": updater_command(),
-        **update_state(files, now, updater_ready=ready),
+        **update_state(files, now),
     }
+
+
+def hint(settings: Settings, con: sqlite3.Connection, now: datetime) -> str | None:
+    """Die neuere Version für ``SyncResponse.update_version`` (seit 0.9.0); ``None``: kein Hinweis.
+
+    Der Hinweis ruht, solange das Update angefordert ist oder läuft, und kommt wieder, wenn es hakt
+    (``state_message``) oder gescheitert ist. Die Funktion läuft bei jedem Abgleich jedes Geräts: Sie fragt
+    nie GitHub und liest die Dateien erst, wenn eine neuere Version bekannt ist.
+    """
+    if serverconfig.update_repo(con) is None:
+        return None
+    latest = stored_release(scheduler.load_run(con, JOB)).latest
+    if not newer(latest, __version__):
+        return None
+    current = update_state(read_files(settings.update_dir), now)
+    under_way = current["state"] in (UpdateState.REQUESTED, UpdateState.INSTALLING)
+    return None if under_way and current["state_message"] is None else latest
 
 
 def _updater_kind(heartbeat: dict[str, str] | None) -> str:

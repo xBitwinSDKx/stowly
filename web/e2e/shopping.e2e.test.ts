@@ -10,7 +10,7 @@ import Dexie from "dexie";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { DEFAULT_DEVICE_PREFS, PROTOCOL_VERSION, type Command, type HouseholdSettings, type Product, type ShoppingItem } from "@/contract";
-import type { KvEntry } from "@/core/db";
+import type { KvEntry, SyncMeta } from "@/core/db";
 
 import { firstZone } from "./support/data";
 import { Device, disposeDevices, expectCoreError, signedIn, value } from "./support/device";
@@ -180,7 +180,7 @@ describe("Umstieg der App-Datenbank auf Version 3", () => {
     const kv: KvEntry[] = [
       { key: "seq", value: 3 },
       { key: "session", value: { status: "signed_in", token: old.token, device: { id: old.deviceId, name: "Altes Handy" } } },
-      { key: "sync", value: { dataset_id: last?.dataset_id ?? null, cursor: last?.cursor ?? 0, last_synced_at: new Date().toISOString(), clock_offset_ms: 0, full_resync: false, lookup_enabled: false } },
+      { key: "sync", value: { dataset_id: last?.dataset_id ?? null, cursor: last?.cursor ?? 0, last_synced_at: new Date().toISOString(), clock_offset_ms: 0, full_resync: false, lookup_enabled: false } as SyncMeta },
       { key: "settings", value: oldSettings as HouseholdSettings },
       { key: "prefs", value: { ...DEFAULT_DEVICE_PREFS, scan_vibration: false } },
     ];

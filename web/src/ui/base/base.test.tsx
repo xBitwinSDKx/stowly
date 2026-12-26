@@ -673,6 +673,18 @@ describe("Eingaben", () => {
     expect(screen.getByRole("radio", { name: "Dunkel" })).toBeAvailable();
   });
 
+  it("TextField setzt Hinweis und Fehler mit messageAbove über das Feld, sonst darunter", () => {
+    const above = (text: string, field: HTMLElement) => (screen.getByText(text).compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    const { rerender } = render(<TextField label="MHD" hint="Hinweis" />);
+    expect(above("Hinweis", screen.getByLabelText("MHD"))).toBe(false);
+    rerender(<TextField label="MHD" hint="Hinweis" messageAbove />);
+    expect(above("Hinweis", screen.getByLabelText("MHD"))).toBe(true);
+    rerender(<TextField label="MHD" hint="Hinweis" error="Fehler" messageAbove />);
+    expect(above("Fehler", screen.getByLabelText("MHD"))).toBe(true);
+    expect(screen.getByLabelText("MHD")).toHaveAccessibleDescription("Fehler");
+    expect(screen.getByRole("alert")).toHaveTextContent("Fehler");
+  });
+
   it("TextField verbindet Beschriftung, Hinweis und Fehler mit dem Feld", async () => {
     const { rerender } = render(<TextField label="Produktname" hint="Wie auf der Packung" defaultValue="" />);
     const input = screen.getByLabelText("Produktname");

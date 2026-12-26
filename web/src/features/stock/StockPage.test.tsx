@@ -2,11 +2,11 @@
  * Bestand auf der Attrappe: Liste, Chargen-Ansicht, Filter und die Dialoge
  * (Produkt bearbeiten, Packungen bearbeiten, entnehmen, von Hand einlagern).
  */
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { addDays, CoreError, formatDate, isPackageId, todayLocal, type Core, type Live, type Package } from "@/contract";
+import { addDays, CoreError, formatDate, formatDateShort, isPackageId, todayLocal, type Core, type Live, type Package } from "@/contract";
 import { App } from "@/app/App";
 import { featuresOf } from "@/app/features";
 import { renderApp } from "@/app/render.test-setup";
@@ -750,7 +750,7 @@ describe("Entnehmen und löschen", () => {
   });
 
   // Ist ein Blatt zu, trifft der zweite Tipp eines Doppeltipps auf seinen Knopf, was darunter lag: am Handy
-  // etwa „Löschen“ einer Karte, das wie „2 löschen“ und „Speichern“ rechts unten steht.
+  // etwa „Entnehmen“ einer Charge, das wie „2 löschen“ und „Speichern“ rechts unten steht.
   it("fragt auch gleich nach einem Blatt, das mit „2 löschen“ oder „Speichern“ zugeht", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -794,14 +794,14 @@ describe("Entnehmen und löschen", () => {
     }
   });
 
-  // Am Handy liegt die Meldung unten über den Karten, ✕ und ihre Schaltflächen rechts wie „Löschen“. Ein Tipp
-  // darauf schließt sie, und der zweite Tipp eines Doppeltipps träfe die Karte darunter.
+  // Am Handy im Querformat liegt die Meldung unten über der Tabelle, ✕ und ihre Schaltflächen rechts wie
+  // „Löschen“. Ein Tipp darauf schließt sie, und der zweite Tipp eines Doppeltipps träfe die Zeile darunter.
   it.each([
     ["✕ an der Meldung", "Meldung schließen"],
     ["„Rückgängig“", "Rückgängig"],
     ["„Auf die Einkaufsliste“", "Auf die Einkaufsliste"],
   ] as const)("fragt auch gleich nach einem Tipp auf eine Meldung: %s", async (_title, name) => {
-    setTestViewport(375);
+    setTestViewport(852, true);
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
@@ -1084,8 +1084,9 @@ describe("Packungen bearbeiten", () => {
     expect(ids).toHaveLength(4);
 
     const field = within(dialog).getByLabelText("MHD");
-    expect(field).toHaveValue(formatDate(addDays(today, 250)));
-    await userEvent.clear(field);
+    // Das Feld beginnt leer wie beim Einlagern; das bisherige MHD steht darüber.
+    expect(field).toHaveValue("");
+    expect(field).toHaveAccessibleDescription(`Bisher ${formatDate(addDays(today, 250))}. Leer lassen = bleibt so.`);
     await userEvent.type(field, "03/2031");
     expect(field).toHaveAccessibleDescription(/Verstanden: 31\.03\.2031 \(Ende März 2031\)/);
     await userEvent.selectOptions(within(dialog).getByLabelText("Zone"), "Gefrierschrank");
@@ -1110,14 +1111,27 @@ describe("Packungen bearbeiten", () => {
     await userEvent.click(within(dialog).getByRole("checkbox", { name: "Alle 6 Packungen" }));
     await userEvent.click(within(dialog).getByRole("checkbox", { name: new RegExp(milk[0] ?? "") }));
     await userEvent.click(within(dialog).getByRole("checkbox", { name: new RegExp(milk[1] ?? "") }));
-    await userEvent.click(within(dialog).getByRole("button", { name: "MHD leeren" }));
-    expect(within(dialog).getByLabelText("MHD")).toHaveAccessibleDescription("Leer = das MHD wird entfernt.");
+    await userEvent.click(within(dialog).getByRole("checkbox", { name: "MHD entfernen" }));
+    expect(within(dialog).getByLabelText("MHD")).toBeDisabled();
+    expect(within(dialog).getByLabelText("MHD")).toHaveAccessibleDescription("Das MHD wird entfernt.");
     await userEvent.click(within(dialog).getByRole("button", { name: "Speichern" }));
 
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     const after = packagesOf(core, "H-Milch 3,5 %");
     expect(after.filter((pkg) => pkg.best_before === null).map((pkg) => pkg.id).sort()).toEqual(milk.slice(0, 2));
     expect(after.filter((pkg) => pkg.best_before !== null)).toHaveLength(4);
+  });
+
+  it("lässt das MHD, wie es ist, wenn das Feld leer bleibt", async () => {
+    const core = renderApp();
+    const today = todayLocal();
+    const update = vi.spyOn(core.stock, "update");
+    const dialog = await openBatch("Kidneybohnen", `MHD ${formatDate(addDays(today, 700))}, Keller`);
+    await userEvent.selectOptions(within(dialog).getByLabelText("Zone"), "Vorratsregal");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Speichern" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(update).toHaveBeenCalledWith(expect.any(Array), { zone_id: ZONE_IDS.shelf });
+    expect(packagesOf(core, "Kidneybohnen").every((pkg) => pkg.best_before === addDays(today, 700))).toBe(true);
   });
 
   it("speichert nichts, solange das MHD kein Datum ist", async () => {
@@ -1279,38 +1293,228 @@ describe("Von Hand einlagern", () => {
 });
 
 describe("Bestand am Handy", () => {
-  it("zeigt jedes Produkt als Karte mit drei beschrifteten Werten und den Aktionen", async () => {
+  /** Die Zeile eines Produkts in der Liste am Handy. */
+  function line(name: string): HTMLElement {
+    const item = screen.getByRole("heading", { name }).closest("li");
+    if (!item) {
+      throw new Error(`Zeile ${name} fehlt`);
+    }
+    return item;
+  }
+
+  /** Öffnet das Menü „⋯“ einer Zeile. */
+  async function openMenu(user: UserEvent, name: string): Promise<HTMLElement> {
+    await user.click(screen.getByRole("button", { name: `Menü: ${name}` }));
+    return screen.getByRole("dialog", { name });
+  }
+
+  it("zeigt je Produkt eine Zeile mit Menge, Name, Zonen und MHD; alles andere steht im Menü", async () => {
     setTestViewport(375);
     renderApp();
     await ready();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.getByText("Aktive Zonen").nextElementSibling).toHaveTextContent("4");
 
-    const card = screen.getByRole("heading", { name: "Basmati Reis" }).closest("li");
-    if (!card) {
-      throw new Error("Karte fehlt");
-    }
-    const terms = within(card).getAllByRole("term").map((term) => term.textContent);
-    expect(terms).toEqual(["Zone", "Menge", "Kritischstes MHD"]);
-    const values = within(card).getAllByRole("definition");
-    expect(values[0]).toHaveTextContent("Vorratsregal");
-    expect(values[1]).toHaveTextContent("4");
-    expect(values[2]).toHaveTextContent(formatDate(addDays(todayLocal(), 132)));
-    expect(within(card).getByRole("button", { name: "Bearbeiten: Basmati Reis" })).toBeInTheDocument();
-    expect(within(card).getByRole("button", { name: "Löschen: Basmati Reis" })).toBeInTheDocument();
+    const rice = line("Basmati Reis");
+    expect(rice).toHaveTextContent("4 × Packungen");
+    // Die Zonen als Symbole; ihre Namen bleiben für Screenreader. Das Jahr steht zweistellig.
+    expect(rice).toHaveTextContent("Vorratsregal");
+    expect(rice).toHaveTextContent("Keller");
+    expect(rice).toHaveTextContent(`Kritischstes MHD: ${formatDateShort(addDays(todayLocal(), 132))}`);
+    expect(within(rice).getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(["Details: Basmati Reis", "Menü: Basmati Reis"]);
 
-    await userEvent.click(within(card).getByRole("button", { name: "Details: Basmati Reis" }));
-    const panel = within(card).getByRole("region", { name: "Bestand im Detail: Basmati Reis" });
+    await userEvent.click(within(rice).getByRole("button", { name: "Details: Basmati Reis" }));
+    const panel = within(rice).getByRole("region", { name: "Bestand im Detail: Basmati Reis" });
+    expect(panel).toHaveTextContent("Kornhaus · 1 kg");
     expect(within(panel).getAllByRole("button", { name: /^Entnehmen: / })).toHaveLength(3);
+    await userEvent.click(within(rice).getByRole("button", { name: "Details: Basmati Reis" }));
+    expect(within(rice).queryByRole("region")).not.toBeInTheDocument();
   });
 
   it("lässt die Zone weg, wenn es nur eine gibt", async () => {
     setTestViewport(375);
     renderApp({ scenarios: ["single-zone"] });
     await ready();
-    const card = screen.getByRole("heading", { name: "Basmati Reis" }).closest("li");
-    expect(card ? within(card).getAllByRole("term").map((term) => term.textContent) : []).toEqual(["Menge", "Kritischstes MHD"]);
+    expect(line("Basmati Reis")).not.toHaveTextContent(/Vorrat|Keller/);
     expect(screen.queryByText("Aktive Zonen")).not.toBeInTheDocument();
+  });
+
+  it("stellt Marken unter den Namen und hält eine unbekannte Zone so schmal wie jede andere", async () => {
+    setTestViewport(375);
+    const data = createSampleData();
+    const oil = data.products.find((product) => product.name === "Olivenöl")?.id;
+    renderApp({ data: { packages: data.packages.map((pkg) => (pkg.product_id === oil ? { ...pkg, zone_id: sampleUuid(1, 999) } : pkg)) } });
+    await ready();
+    const [name, marks] = within(line("Butter")).getByRole("heading", { name: "Butter" }).parentElement?.children ?? [];
+    expect(name).toHaveTextContent("Butter");
+    expect(marks).toHaveClass("marks");
+    expect(marks).toHaveTextContent("Unter dem Mindestbestand, fehlt 1");
+    expect(within(line("Olivenöl")).getByText("Unbekannte Zone")).toHaveClass("sr-only");
+  });
+
+  it("hat im Menü alles, was sich mit dem Produkt tun lässt", async () => {
+    setTestViewport(375);
+    const core = renderApp();
+    await ready();
+    const user = userEvent.setup();
+    let menu = await openMenu(user, "Basmati Reis");
+    expect(within(menu).getByText("Kornhaus · 1 kg")).toBeInTheDocument();
+    const entries = within(menu).getAllByRole("button").map((button) => button.textContent).filter((text) => text !== "");
+    expect(entries).toEqual(["Details zeigen", "Produkt bearbeiten", "Weitere einlagern", "Auf die Einkaufsliste", "Löschen"]);
+
+    await user.click(within(menu).getByRole("button", { name: "Details zeigen" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Bestand im Detail: Basmati Reis" })).toBeInTheDocument();
+
+    menu = await openMenu(user, "Basmati Reis");
+    expect(within(menu).getByRole("button", { name: "Details ausblenden" })).toBeInTheDocument();
+    await user.click(within(menu).getByRole("button", { name: "Produkt bearbeiten" }));
+    await user.click(within(screen.getByRole("dialog", { name: "Produkt bearbeiten" })).getByRole("button", { name: "Abbrechen" }));
+
+    menu = await openMenu(user, "Basmati Reis");
+    await user.click(within(menu).getByRole("button", { name: "Auf die Einkaufsliste" }));
+    await waitFor(() => expect(value(core.data.shoppingItems).some((item) => item.product_id === productId(core, "Basmati Reis"))).toBe(true));
+    menu = await openMenu(user, "Basmati Reis");
+    expect(within(menu).getByRole("link", { name: "Steht auf der Einkaufsliste" })).toBeInTheDocument();
+  });
+
+  it("lässt im Menü weg, was gerade nicht geht: ohne Produkt nur Details und Löschen", async () => {
+    setTestViewport(375);
+    const data = createSampleData();
+    renderApp({ data: { products: data.products.filter((product) => product.name !== "Olivenöl") } });
+    await ready();
+    expect(line("Unbekanntes Produkt")).toHaveTextContent("wird geladen");
+    const menu = await openMenu(userEvent.setup(), "Unbekanntes Produkt");
+    const entries = within(menu).getAllByRole("button").map((button) => button.textContent).filter((text) => text !== "");
+    expect(entries).toEqual(["Details zeigen", "Löschen"]);
+  });
+
+  it("gibt den Fokus an „⋯“ zurück: nach dem Menü selbst und nach einem Blatt, das daraus aufging", async () => {
+    setTestViewport(375);
+    renderApp();
+    await ready();
+    const user = userEvent.setup();
+    const button = () => screen.getByRole("button", { name: "Menü: Basmati Reis" });
+    // Mit der Tastatur: erst die Zeile, dann ihr Menü
+    act(() => screen.getByRole("button", { name: "Details: Basmati Reis" }).focus());
+    await user.tab();
+    expect(button()).toHaveFocus();
+    await user.keyboard("{Enter}");
+    // So schließt der Browser den Dialog auf Escape.
+    act(() => {
+      screen.getByRole("dialog", { name: "Basmati Reis" }).dispatchEvent(new Event("cancel", { cancelable: true }));
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(button()).toHaveFocus();
+
+    await user.keyboard("{Enter}");
+    act(() => within(screen.getByRole("dialog", { name: "Basmati Reis" })).getByRole("button", { name: "Produkt bearbeiten" }).focus());
+    await user.keyboard("{Enter}");
+    await user.click(within(screen.getByRole("dialog", { name: "Produkt bearbeiten" })).getByRole("button", { name: "Abbrechen" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(button()).toHaveFocus();
+  });
+
+  it("löscht eine einzelne Packung aus dem Menü ohne Rückfrage, mit „Rückgängig“; bei mehreren fragt es, welche", async () => {
+    setTestViewport(375);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      const core = renderApp();
+      await ready();
+      let menu = await openMenu(user, "Olivenöl");
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(within(menu).getByRole("button", { name: "Löschen" }));
+      expect(await screen.findByText("„Olivenöl“ gelöscht")).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(packagesOf(core, "Olivenöl")).toEqual([]);
+      await user.click(screen.getByRole("button", { name: "Rückgängig" }));
+      await waitFor(() => expect(packagesOf(core, "Olivenöl")).toHaveLength(1));
+
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      menu = await openMenu(user, "Haferflocken");
+      act(() => vi.advanceTimersByTime(SETTLE_MS));
+      await user.click(within(menu).getByRole("button", { name: "Löschen" }));
+      expect(screen.getByRole("dialog", { name: "Packungen löschen" })).toBeInTheDocument();
+      expect(packagesOf(core, "Haferflocken")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("löscht nichts, wenn der zweite Tipp eines Doppeltipps auf „⋯“ im Menü „Löschen“ trifft", async () => {
+    setTestViewport(375);
+    const core = renderApp();
+    await ready();
+    const remove = vi.spyOn(core.stock, "remove");
+    act(() => screen.getByRole("button", { name: "Menü: Olivenöl" }).click());
+    act(() => within(screen.getByRole("dialog", { name: "Olivenöl" })).getByRole("button", { name: "Löschen" }).click());
+    expect(screen.getByRole("dialog", { name: "Packungen löschen" })).toBeInTheDocument();
+    expect(remove).not.toHaveBeenCalled();
+  });
+});
+
+describe("Reihenfolge der Liste", () => {
+  it("lässt sich am Handy wählen und bleibt auf diesem Gerät, auch in der Tabelle", async () => {
+    setTestViewport(375);
+    renderApp();
+    await ready();
+    const select = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "Sortieren nach" });
+    expect(select()).toHaveDisplayValue("Produkt: A bis Z");
+    expect(within(select()).getAllByRole("option").map((option) => option.textContent)).toEqual([
+      "Produkt: A bis Z",
+      "Produkt: Z bis A",
+      "MHD: bald zuerst",
+      "MHD: spät zuerst",
+      "Menge: wenig zuerst",
+      "Menge: viel zuerst",
+    ]);
+    await userEvent.selectOptions(select(), "MHD: bald zuerst");
+    expect(listedProducts()[0]).toBe("Haferflocken");
+    expect(listedProducts().at(-1)).toBe("Apfelmus");
+    expect(localStorage.getItem("stowly.ui.stock.sort")).toBe("critical");
+
+    // Neu geladen, jetzt quer: dieselbe Reihenfolge, am Spaltenkopf zu sehen und dort umzudrehen.
+    cleanup();
+    setTestViewport(852, true);
+    renderApp();
+    await ready();
+    expect(screen.getByRole("columnheader", { name: "Kritischstes MHD" })).toHaveAttribute("aria-sort", "ascending");
+    expect(listedProducts()[0]).toBe("Haferflocken");
+    await userEvent.click(screen.getByRole("button", { name: "Kritischstes MHD" }));
+    expect(localStorage.getItem("stowly.ui.stock.sort")).toBe("critical-desc");
+    const turned = listedProducts();
+    expect(turned[0]).not.toBe("Haferflocken");
+
+    // Auch die umgedrehte Richtung bleibt, in der Tabelle wie am Handy hochkant.
+    cleanup();
+    renderApp();
+    await ready();
+    expect(screen.getByRole("columnheader", { name: "Kritischstes MHD" })).toHaveAttribute("aria-sort", "descending");
+    expect(listedProducts()).toEqual(turned);
+    cleanup();
+    setTestViewport(375);
+    renderApp();
+    await ready();
+    expect(select()).toHaveDisplayValue("MHD: spät zuerst");
+    expect(listedProducts()).toEqual(turned);
+  });
+
+  it("beginnt bei „Produkt“, wenn im Speicher etwas Unbekanntes steht, und merkt sich keinen Filter", async () => {
+    localStorage.setItem("stowly.ui.stock.sort", "zone");
+    renderApp();
+    await ready();
+    expect(screen.getByRole("columnheader", { name: "Produkt" })).toHaveAttribute("aria-sort", "ascending");
+    expect(localStorage.getItem("stowly.ui.stock.sort")).toBe("zone");
+    await userEvent.click(within(screen.getByRole("group", { name: "Nach Zone filtern" })).getByRole("button", { name: /Keller/ }));
+    const filtered = listedProducts().length;
+
+    cleanup();
+    setTestViewport(375);
+    renderApp();
+    await ready();
+    expect(screen.getByRole("combobox", { name: "Sortieren nach" })).toHaveDisplayValue("Produkt: A bis Z");
+    expect(listedProducts().length).toBeGreaterThan(filtered);
   });
 });
 
@@ -1386,6 +1590,24 @@ describe("Produktbilder", () => {
 
     image?.dispatchEvent(new Event("error"));
     await waitFor(() => expect(row?.querySelector("img")).toBeNull());
+  });
+
+  it("stehen am Handy in den Details, nicht in der Zeile", async () => {
+    setTestViewport(375);
+    const data = createSampleData();
+    const products = data.products.map((product) => (product.name === "Basmati Reis" ? { ...product, image: "abc123.jpg" } : { ...product, image: null }));
+    const core = renderApp({ data: { products } });
+    await ready();
+    const list = screen.getByRole("list", { name: "Bestand" });
+    expect(list.querySelector("img")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Details: Basmati Reis" }));
+    const image = screen.getByRole("region", { name: "Bestand im Detail: Basmati Reis" }).querySelector("img");
+    expect(image).toHaveAttribute("src", core.data.imageUrl("abc123.jpg"));
+    expect(list.querySelectorAll("img")).toHaveLength(1);
+    // Ohne Bild bleibt der Platz frei, statt ein leeres Feld zu zeigen.
+    await userEvent.click(screen.getByRole("button", { name: "Details: Butter" }));
+    expect(screen.getByRole("region", { name: "Bestand im Detail: Butter" }).querySelector("svg.lucide-package")).toBeNull();
   });
 });
 
@@ -1678,12 +1900,18 @@ describe("Mindestbestand in der Bestandsliste", () => {
       packagesOf(core, "Butter").map((pkg) => pkg.id),
       "consumed",
     );
-    const card = (await screen.findByRole("heading", { name: "Butter" })).closest("li");
-    if (!card) {
-      throw new Error("Karte fehlt");
+    const line = (await screen.findByRole("heading", { name: "Butter" })).closest("li");
+    if (!line) {
+      throw new Error("Zeile fehlt");
     }
-    await waitFor(() => expect(card).toHaveTextContent("fehlt 3"));
-    expect(within(card).getAllByRole("definition")[1]).toHaveTextContent("0");
+    await waitFor(() => expect(line).toHaveTextContent("fehlt 3"));
+    expect(line).toHaveTextContent("0 × Packungen");
+    // Es liegt nirgends, und zu löschen gibt es nichts.
+    expect(line).not.toHaveTextContent("Kühlschrank");
+    await userEvent.click(within(line).getByRole("button", { name: "Menü: Butter" }));
+    const menu = screen.getByRole("dialog", { name: "Butter" });
+    expect(within(menu).getByRole("button", { name: "Einlagern" })).toBeInTheDocument();
+    expect(within(menu).queryByRole("button", { name: "Löschen" })).not.toBeInTheDocument();
   });
 });
 
@@ -1883,12 +2111,8 @@ describe("Nächste Charge", () => {
     setTestViewport(375);
     renderApp();
     await ready();
-    const card = screen.getByRole("heading", { name: "Lachsfilet (TK)" }).closest("li");
-    if (!card) {
-      throw new Error("Karte fehlt");
-    }
-    await userEvent.click(within(card).getByRole("button", { name: "Details: Lachsfilet (TK)" }));
-    const items = within(within(card).getByRole("region", { name: "Bestand im Detail: Lachsfilet (TK)" })).getAllByRole("listitem").filter((item) => item.querySelector("ul"));
+    await userEvent.click(screen.getByRole("button", { name: "Details: Lachsfilet (TK)" }));
+    const items = within(screen.getByRole("region", { name: "Bestand im Detail: Lachsfilet (TK)" })).getAllByRole("listitem").filter((item) => item.querySelector("ul"));
     expect(items.map((item) => item.textContent?.includes("als Nächstes"))).toEqual([true, false]);
   });
 });
@@ -1976,6 +2200,16 @@ describe("Bestand ohne Einkaufsliste (seit 0.8.0)", () => {
     expect(main.queryByText("Einkaufsliste")).not.toBeInTheDocument();
     expect(main.getByText("Aktive Zonen")).toBeInTheDocument();
     expect(main.getByText("Produkte", { selector: "div" })).toBeInTheDocument();
+  });
+
+  it("nennt sie auch im Menü „⋯“ am Handy nicht", async () => {
+    setTestViewport(375);
+    renderApp(shoppingOff());
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Menü: Basmati Reis" }));
+    const menu = screen.getByRole("dialog", { name: "Basmati Reis" });
+    expect(within(menu).getByRole("button", { name: "Weitere einlagern" })).toBeInTheDocument();
+    expect(menu).not.toHaveTextContent("Einkaufsliste");
   });
 
   it("lässt am Handy mit nur einer Zone eine Reihe, statt eine Karte allein in die zweite zu stellen", async () => {

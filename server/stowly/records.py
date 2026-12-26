@@ -150,13 +150,16 @@ def printer(row: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def printer_status(row: Mapping[str, Any]) -> dict[str, Any]:
+def printer_status(row: Mapping[str, Any], *, device_name: str | None, version: str | None) -> dict[str, Any]:
+    """Name des Geräts und Version stehen in anderen Tabellen (``changes.collect``)."""
     return {
         "printer_id": row["printer_id"],
         "observed_at": row["observed_at"],
         "boot_id": row["boot_id"],
         "status": _json(row["status"]),
         "host": _json(row["host"]),
+        "device_name": device_name,
+        "version": version,
     }
 
 

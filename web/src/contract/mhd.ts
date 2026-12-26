@@ -84,7 +84,8 @@ function twoNumbers(first: string, second: string, today: string): ParsedBestBef
 /**
  * Liest ein von Hand eingegebenes MHD.
  *
- * Verstanden werden (Trenner: Punkt, Schrägstrich, Bindestrich oder Leerzeichen):
+ * Verstanden werden (Trenner: Punkt, Komma, Schrägstrich, Bindestrich oder Leerzeichen; das Komma,
+ * weil die Zahlentastatur des iPhones auf Deutsch ein Komma hat und keinen Punkt):
  *
  *   25.03.2027, 25.03.27, 25032027, 250327   Tag, Monat, Jahr
  *   25.03., 25.3, 2503                       Tag und Monat: das nächste Vorkommen ab heute
@@ -116,7 +117,7 @@ export function parseBestBefore(input: string, today: string): ParsedBestBefore 
     return iso[3] === undefined ? monthResult(year, month) : dayResult(year, month, Number(iso[3]));
   }
 
-  const tokens = text.split(/[.\/\-\s]+/);
+  const tokens = text.split(/[.,/\-\s]+/);
   if (tokens.some((token) => !/^\d+$/.test(token))) {
     return null;
   }

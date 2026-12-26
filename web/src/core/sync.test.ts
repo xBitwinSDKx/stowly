@@ -51,7 +51,7 @@ describe("Anmelden", () => {
     // Solange das Gerät angemeldet ist, gibt es mindestens eine Zone und die Einstellungen.
     expect(value(core.data.zones).map((zone) => zone.name)).toEqual(["Vorrat"]);
     expect(value(core.data.settings)).toMatchObject({ zone_mode: "primary", warn_days: 14, trash_retention_days: 30 });
-    expect(value(core.sync.status)).toMatchObject({ online: true, phase: "idle", pending: 0, last_error: null, server_version: "0.0.0-fake" });
+    expect(value(core.sync.status)).toMatchObject({ online: true, phase: "idle", pending: 0, last_error: null, server_version: server.serverVersion });
     expect(value(core.sync.status).last_synced_at).not.toBeNull();
   });
 

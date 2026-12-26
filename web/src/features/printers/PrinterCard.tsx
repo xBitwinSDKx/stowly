@@ -1,12 +1,25 @@
 import { useState } from "react";
 
-import { detectPlatform, ENDPOINTS, formatTimestamp, type PairedPrinter, type Printer, type PrinterProbe, type PrinterStatus, type ServiceCertificate, type ServiceHealth, type Zone } from "@/contract";
+import {
+  detectPlatform,
+  ENDPOINTS,
+  formatTimestamp,
+  type PairedPrinter,
+  type Printer,
+  type PrinterContact,
+  type PrinterProbe,
+  type PrinterStatus,
+  type ServiceCertificate,
+  type ServiceHealth,
+  type Zone,
+} from "@/contract";
 import { Notice, timeAgo, ZoneLabel } from "@/ui";
 import { Badge, Button, ButtonLink, cx, type BadgeTone } from "@/ui/base";
 import { CircleCheckIcon, CpuIcon, DownloadIcon, ExternalLinkIcon, ImageIcon, PlugIcon, RefreshIcon, ServerIcon, WarningIcon } from "@/ui/icons";
 
 import {
   certificateText,
+  contactText,
   handoffHelps,
   NETWORK_NEEDS_UPDATE,
   networkFacts,
@@ -20,7 +33,7 @@ import {
 import { rememberedPapers, type HouseholdPaper } from "./paper";
 import styles from "./PrintersPage.module.css";
 import { ownBeforePairing, reportedCertificate } from "./reported";
-import { outdatedService, probeVerdict, seenAdvice, switchesNetwork, type PrinterAdvice } from "./verdict";
+import { lastKnownOutdatedText, outdatedService, probeVerdict, seenAdvice, switchesNetwork, type PrinterAdvice } from "./verdict";
 
 const LEVEL_TONES: Record<HealthLevel, BadgeTone> = { never: "neutral", ok: "success", attention: "warn", trouble: "danger" };
 
@@ -141,15 +154,17 @@ function AdviceList({ advice }: { advice: readonly string[] }) {
 /**
  * Der Druckdienst ist zu alt für das Papier des Haushalts; neu koppeln spielt den neuen ein.
  * `schema`: das Format, das ihm fehlt. Ab Format 3 (seit 0.8.0) nennt die Überschrift, was fehlt.
+ * `fresh` false: Dafür spricht nur die zuletzt bekannte Version, und die kann überholt sein.
  */
-export function OutdatedNotice({ version, schema = 2, onRepair }: { version: string | null; schema?: number; onRepair?: () => void }) {
+export function OutdatedNotice({ version, schema = 2, fresh = true, onRepair }: { version: string | null; schema?: number; fresh?: boolean; onRepair?: () => void }) {
   const service = `Druckdienst ${version ?? "auf dem Pi"}`;
+  const title = schema >= 3 ? `${service} kann noch keine gedrehten Etiketten.` : `${service} kann dieses Papier nicht.`;
   return (
     <Notice
       tone="warn"
       role="status"
       icon={<WarningIcon />}
-      title={schema >= 3 ? `${service} kann noch keine gedrehten Etiketten.` : `${service} kann dieses Papier nicht.`}
+      title={fresh ? title : lastKnownOutdatedText(version, schema)}
       action={
         onRepair ? (
           <Button size="sm" icon={<RefreshIcon />} onClick={onRepair}>
@@ -158,7 +173,10 @@ export function OutdatedNotice({ version, schema = 2, onRepair }: { version: str
         ) : undefined
       }
     >
-      Seine Etiketten bleiben ausstehend, bis der Pi neu gekoppelt ist; falsch gedruckt wird nichts. Neu koppeln spielt den neuen Druckdienst ein, Token und Zuordnung bleiben.
+      {fresh
+        ? "Seine Etiketten bleiben ausstehend, bis der Pi neu gekoppelt ist; falsch gedruckt wird nichts."
+        : "Ist der Pi inzwischen neuer, genügt einmal „Verbindung prüfen“ mit einem Gerät in seinem WLAN. Wenn nicht, bleiben seine Etiketten ausstehend, bis er neu gekoppelt ist; falsch gedruckt wird nichts."}{" "}
+      Neu koppeln spielt den neuen Druckdienst ein, Token und Zuordnung bleiben.
     </Notice>
   );
 }
@@ -213,8 +231,8 @@ export function ProbeResult({ probe, printer, paper, pendingOwn, onHandoff, hand
   }
 }
 
-/** Stand einer Abfrage: läuft noch, oder das Ergebnis. */
-export type ProbeState = { status: "busy" } | { status: "done"; probe: PrinterProbe } | { status: "failed"; message: string };
+/** Stand einer Abfrage: läuft noch, oder das Ergebnis. `contact`: der eigene Kontakt gleich danach (`printers.contacts`). */
+export type ProbeState = { status: "busy" } | { status: "done"; probe: PrinterProbe; contact?: PrinterContact } | { status: "failed"; message: string };
 
 /**
  * Seit 0.8.0: was der Pi eben beim Prüfen über Zertifikat und WLAN gemeldet hat. Nur aus der frischen
@@ -240,6 +258,8 @@ export interface PrinterCardProps {
   health: PrinterHealth;
   /** Was zuletzt von ihm gesehen wurde (`data.printerStatus`), für den Rat unter „Zuletzt gesehen". */
   seen?: PrinterStatus;
+  /** Seit 0.9.0: wie es um die Verbindung dieses Geräts zu ihm steht (`printers.contacts`). */
+  contact?: PrinterContact;
   /** Das Papier des Haushalts laut Vorlagen; null, solange es nicht gelesen ist. */
   paper?: HouseholdPaper | null;
   /** Die Kopplung eines Pi, wie der Server sie kennt (Version des Druckdienstes); undefined = keine bekannt. */
@@ -272,6 +292,7 @@ export function PrinterCard({
   printer,
   health,
   seen,
+  contact,
   paper = null,
   paired,
   now,
@@ -297,8 +318,12 @@ export function PrinterCard({
   const done = probe?.status === "done" ? probe.probe : undefined;
   // Ohne neues Prüfen: der Rat zum zuletzt gesehenen Zustand. Nach dem Prüfen gilt dessen Urteil.
   const seenHint = done ? null : seenAdvice(seen, printer, paper?.name ?? null);
+  // Direkt nach dem Prüfen sagt dessen Ergebnis dasselbe; die Zeile kommt wieder, sobald ein späterer Kontakt anders ausgeht.
+  const met = probe?.status === "done" ? probe.contact : undefined;
+  const repeated = met !== undefined && met.state === contact?.state && met.problem === contact.problem;
+  const own = contact && !repeated ? contactText(contact, printer, paper?.schema, now) : null;
   // Ein Druckdienst vor 0.5.0 kann kein Papier im Format 2, einer vor 0.8.0 keines im Format 3; der Server ist immer aktuell.
-  const outdated = direct && paper && done?.problem !== "outdated" ? outdatedService(paper.schema, done, paired) : null;
+  const outdated = direct && paper && done?.problem !== "outdated" ? outdatedService(paper.schema, done, paired, seen) : null;
   // Seit 0.8.0: Zertifikat und WLAN des Pi, nur aus der frischen Antwort.
   const answered = direct && done?.reachable === true && done.health ? done.health : null;
   const pi = answered ? piFacts(answered, now) : [];
@@ -321,7 +346,7 @@ export function PrinterCard({
             </div>
           ))}
         </div>
-        <Badge tone={LEVEL_TONES[health.level]} className={styles.level}>
+        <Badge tone={health.stale ? "neutral" : LEVEL_TONES[health.level]} className={styles.level}>
           {health.summary}
         </Badge>
       </div>
@@ -333,6 +358,7 @@ export function PrinterCard({
         {!isDefault && (!multiZone || zones.length === 0) ? <span className={styles.muted}>noch nichts: weder Standarddrucker noch einer Zone zugeordnet</span> : null}
       </div>
 
+      {own ? <p>{own}</p> : null}
       {health.observedAt === null ? (
         <p className={styles.muted}>
           Noch nie gesehen. {direct ? "Sein Zustand erscheint, sobald ein Gerät im WLAN des Pi die Verbindung geprüft oder gedruckt hat." : "Sein Zustand erscheint nach der ersten Abfrage."}
@@ -341,7 +367,8 @@ export function PrinterCard({
         <>
           <p className={styles.seen}>
             <span>
-              Zuletzt gesehen {timeAgo(health.observedAt, now)} <span className={styles.muted}>({formatTimestamp(health.observedAt)})</span>
+              Zuletzt gesehen {timeAgo(health.observedAt, now)}
+              {seen?.device_name ? ` durch „${seen.device_name}“` : ""} <span className={styles.muted}>({formatTimestamp(health.observedAt)})</span>
             </span>
             {health.stale ? <Badge>Stand ist alt</Badge> : null}
           </p>
@@ -361,7 +388,7 @@ export function PrinterCard({
           Als Nächstes die Verbindung prüfen: So zeigt sich gleich, ob die Angaben stimmen.
         </Notice>
       ) : null}
-      {outdated ? <OutdatedNotice version={outdated.version} schema={outdated.schema} onRepair={onRepair} /> : null}
+      {outdated ? <OutdatedNotice version={outdated.version} schema={outdated.schema} fresh={outdated.fresh} onRepair={onRepair} /> : null}
       {done ? <ProbeResult probe={done} printer={printer} paper={paper} pendingOwn={pendingOwn} onHandoff={onHandoff} handoffBusy={handoffBusy} onRepair={onRepair} /> : null}
       {pi.length > 0 ? <Facts facts={pi} label="Pi beim Prüfen" /> : null}
       {needsUpdate ? <p className={styles.small}>WLAN des Pi: {NETWORK_NEEDS_UPDATE}</p> : null}

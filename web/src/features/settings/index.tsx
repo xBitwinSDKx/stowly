@@ -546,6 +546,14 @@ export function SettingsPage() {
           <ListRow label="KI-Vorschläge" hint={aiRow.hint}>
             <span className={styles.value}>{aiRow.value}</span>
           </ListRow>
+          {/* Ohne sicheren Kontext verweigert der Browser die Kamera: kein Zugang zum Scannen. */}
+          {app?.secure_context !== false ? (
+            <ListLink
+              to={`${ROUTES.scan}?diagnose`}
+              label="Kamera-Infos"
+              hint="Zur Fehlersuche: öffnet den Scanner und zeigt Kamera, Bildgröße und Zoom."
+            />
+          ) : null}
         </List>
       </Section>
 

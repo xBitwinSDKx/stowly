@@ -9,6 +9,7 @@
  * liegt ein <ToastProvider>.
  */
 export { Badge, type BadgeProps, type BadgeTone } from "./Badge";
+export { BEST_BEFORE_EXAMPLES, BestBeforeField, describeBestBefore, readBestBefore, type BestBeforeFieldProps, type BestBeforeInput } from "./BestBeforeField";
 export { Button, ButtonLink, IconButton, type ButtonLinkProps, type ButtonProps, type ButtonSize, type ButtonVariant, type IconButtonProps } from "./Button";
 export { Card, type CardPadding, type CardProps, type CardTone } from "./Card";
 export { cx } from "./cx";

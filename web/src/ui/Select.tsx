@@ -21,6 +21,8 @@ export interface SelectProps<T extends string> {
   hint?: ReactNode;
   /** Fehlermeldung; ersetzt den Hinweis und färbt das Feld. */
   error?: string | null;
+  /** Symbol links im Feld, z. B. die Pfeile der Sortierung. */
+  leading?: ReactNode;
   disabled?: boolean;
   id?: string;
   className?: string;
@@ -39,6 +41,7 @@ export function Select<T extends string>({
   onChange,
   hint,
   error,
+  leading,
   disabled,
   id,
   className,
@@ -54,10 +57,15 @@ export function Select<T extends string>({
         {label}
       </label>
       <div className={styles.selectWrap}>
+        {leading ? (
+          <span className={styles.leading} aria-hidden="true">
+            {leading}
+          </span>
+        ) : null}
         <select
           ref={ref}
           id={selectId}
-          className={cx(styles.select, error && styles.invalid)}
+          className={cx(styles.select, leading ? styles.withLeading : null, error && styles.invalid)}
           value={value}
           disabled={disabled}
           aria-invalid={error ? true : undefined}

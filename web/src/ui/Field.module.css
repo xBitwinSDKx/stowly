@@ -58,6 +58,20 @@
   box-shadow: 0 0 0 1px var(--color-danger);
 }
 
+.withLeading {
+  padding-left: calc(var(--space-3) + 1.5rem);
+}
+
+.leading {
+  position: absolute;
+  top: 50%;
+  left: var(--space-3);
+  display: inline-flex;
+  color: var(--color-text-muted);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
 .chevron {
   position: absolute;
   top: 50%;

@@ -70,3 +70,10 @@ Der Entwurf mischt Englisch und Deutsch. **Die Oberfläche wird durchgehend deut
 - **Statistik** (`/statistik`, ohne Vorlage im Entwurf): bei den weiteren Bereichen neben der Lösch-Historie. Oben Kennzahlen (verbraucht, entsorgt, Anteil entsorgt), darunter Säulen je Monat als schlichtes SVG: verbraucht gefüllt in der Akzentfarbe, entsorgt rot und schräg gestreift, damit beide auch ohne Farbe zu unterscheiden sind. Dazu die am häufigsten entsorgten Produkte und eine Tabelle je Zone. Zeitraum 12 oder 24 Monate. Für Screenreader eine Beschreibung des Bilds und dieselben Zahlen als Tabelle. Ohne Verbindung sagt die Ansicht, warum sie fehlt; eine schon geladene bleibt mit ihrem Stand stehen.
 - **Einstellungen:** Abschnitt „Home Assistant und Bring!" nach „Sicherung", mit einem Satz je Zustand des Abgleichs und einem Hinweis darüber bei Störungen (rot, wo am Server etwas zu ändern ist, sonst Bernstein). Im „Haushalt" die Uhrzeit der Tagesnachricht, als Feld für eine Uhrzeit, mit der Zeitzone des Servers, wenn sie von der des Geräts abweicht.
 - **Dialoge, die arbeiten** (`Dialog` mit `busy`): Das ✕ bleibt an seinem Platz, ist aber erkennbar gesperrt und sagt, dass Schließen gleich wieder geht; Escape und Tippen daneben tun nichts.
+
+## Änderungen in 0.9.0
+
+- **Bestandsliste am Handy hochkant:** eine Zeile je Produkt statt einer Karte: Menge, Name, kritischstes MHD, Zonen-Symbol und das Menü „⋯". Ein Tipp auf die Zeile klappt die Details auf, dort auch das Produktbild. „Produkt bearbeiten", „Löschen" und die Einkaufsliste stehen im Menü. Darüber „Sortieren nach". Die Marke „fehlt n" steht klein unter dem Namen.
+- **Kennzahl-Karten am Handy:** Das Symbol sitzt unten rechts, ab 768 px wie bisher oben rechts. So bleibt die Beschriftung in einer Zeile.
+- **Kopfzeile:** ein Drucker-Symbol neben der Wolke, in denselben Formen und Farben: Haken, Kreuz, durchgestrichen.
+- **Neue Version:** eine Textzeile über „Abmelden" in der Seitenleiste, am Handy ein Punkt am Menü und ein Eintrag darin.

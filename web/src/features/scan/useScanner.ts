@@ -11,6 +11,7 @@ const IDLE: ScannerState = {
   cameras: [],
   torch: { available: false, on: false },
   zoom: null,
+  picture_ready: false,
   wake_lock: false,
   too_small: false,
   rescan: false,
@@ -22,6 +23,8 @@ const NO_SCANNER = { get: () => IDLE, subscribe: () => () => undefined };
 export interface UseScannerOptions {
   /** Gemerkte Kamera beim Öffnen der Ansicht. */
   cameraId: string | null;
+  /** Gemerkter Zoom beim Öffnen der Ansicht. */
+  zoom: number | null;
   onScan: (result: ScanResult) => void;
   onCameraChosen: (deviceId: string) => void;
   /** true: Die Kamera läuft weiter, ausgewertet wird aber nichts (ein Dialog ist offen). */
@@ -38,7 +41,7 @@ export interface UseScanner {
  * Bindet den Scanner an die Lebensdauer der Ansicht: Kamera an beim Öffnen, Kamera aus beim
  * Verlassen. React ruft Effekte im Entwicklungsmodus doppelt; der Scanner hält das aus.
  */
-export function useScanner({ cameraId, onScan, onCameraChosen, paused }: UseScannerOptions): UseScanner {
+export function useScanner({ cameraId, zoom, onScan, onCameraChosen, paused }: UseScannerOptions): UseScanner {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [scanner, setScanner] = useState<Scanner | null>(null);
   // Immer die jüngsten Rückrufe, ohne den Scanner dafür neu zu starten.
@@ -46,7 +49,7 @@ export function useScanner({ cameraId, onScan, onCameraChosen, paused }: UseScan
   useEffect(() => {
     handlers.current = { onScan, onCameraChosen };
   });
-  const initialCameraId = useRef(cameraId);
+  const initial = useRef({ cameraId, zoom });
 
   useEffect(() => {
     const video = videoRef.current;
@@ -55,7 +58,7 @@ export function useScanner({ cameraId, onScan, onCameraChosen, paused }: UseScan
     }
     const instance = new Scanner({
       video,
-      cameraId: initialCameraId.current,
+      ...initial.current,
       onScan: (result) => handlers.current.onScan(result),
       onCameraChosen: (deviceId) => handlers.current.onCameraChosen(deviceId),
     });

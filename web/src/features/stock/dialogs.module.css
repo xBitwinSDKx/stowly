@@ -3,6 +3,8 @@
 .form {
   display: grid;
   gap: var(--space-4);
+  /* Von null: Sonst schöbe der breiteste Umschalter auf 320 px alle Felder über den Rand des Blatts. */
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
 }
 

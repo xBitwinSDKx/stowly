@@ -11,6 +11,7 @@ import type { Product, SyncRequest } from "@/contract";
 import { createCore } from ".";
 import { runBackgroundSync } from "./background";
 import { IMAGE_CACHE, imageUrl, preloadImages } from "./images";
+import { LOOK_INTERVAL_MS } from "./print/watch";
 import { SYNC_LOCK_NAME, withLock } from "./sync/lock";
 import { CHECK_INTERVAL_MS, type SchedulerTimers } from "./sync/scheduler";
 import { createFakeNetwork, FAKE_PASSWORD, FakeServer } from "./testing/fake-api";
@@ -22,7 +23,10 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-/** Zeitgeber von Hand: sammelt, was der Kern vormerkt, und führt es auf Wunsch aus. */
+/**
+ * Zeitgeber von Hand: sammelt, was der Kern vormerkt, und führt es auf Wunsch aus. `delays` lässt den
+ * Takt aus, in dem die App nach ihren Druckern sieht: Er läuft neben jedem Abgleich (print/contacts.test.ts).
+ */
 function manualTimers() {
   const pending = new Map<number, { delay: number; callback: () => void }>();
   let next = 1;
@@ -39,7 +43,7 @@ function manualTimers() {
   };
   return {
     timers,
-    delays: () => [...pending.values()].map((entry) => entry.delay).sort((a, b) => a - b),
+    delays: () => [...pending.values()].map((entry) => entry.delay).filter((delay) => delay !== LOOK_INTERVAL_MS).sort((a, b) => a - b),
     /** Kennung des vorgemerkten Zeitgebers mit dieser Wartezeit; eine neue heißt: neu gestellt. */
     handle: (delay: number) => [...pending].find(([, entry]) => entry.delay === delay)?.[0] ?? null,
     /** Führt den Zeitgeber mit dieser Wartezeit aus. */

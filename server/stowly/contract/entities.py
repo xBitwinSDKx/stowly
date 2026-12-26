@@ -306,6 +306,20 @@ class PrinterStatus(Model):
         description="Zustand des Druckers; null, wenn der Dienst ihn nicht melden konnte."
     )
     host: HostHealth | None = Field(description="Zustand des Rechners (Pi); null bei Druckern am Server.")
+    device_name: str | None = Field(
+        default=None,
+        description=(
+            "Seit 0.9.0: Name des Geräts, das den Druckdienst gesehen hat, wie er jetzt heißt; null = der Server "
+            "selbst, oder das Gerät ist unbekannt (nach dem Zurückspielen einer Sicherung)."
+        ),
+    )
+    version: str | None = Field(
+        default=None,
+        description=(
+            "Seit 0.9.0: Version des Druckdienstes, wie sie zuletzt bekannt wurde (beim Koppeln oder mit einer "
+            "Sichtung danach); null = unbekannt, auch beim Drucker am Server und ohne Kopplung."
+        ),
+    )
 
 
 class PrintJob(Model):

@@ -2,8 +2,8 @@ import { memo, useId, useState, type MouseEvent, type ReactNode } from "react";
 
 import { isPlaceholder, type Product } from "@/contract";
 import { ExpiryLabel, ZoneLabel } from "@/ui";
-import { Badge, Button, Card, cx, IconButton, Spinner, Switch } from "@/ui/base";
-import { ArrowDownIcon, ArrowUpIcon, ChevronDownIcon, ChevronUpIcon, PackageIcon } from "@/ui/icons";
+import { Badge, Button, cx, IconButton, Spinner, Switch } from "@/ui/base";
+import { ArrowDownIcon, ArrowUpIcon, ChevronDownIcon, ChevronUpIcon, MoreIcon, PackageIcon } from "@/ui/icons";
 import table from "@/ui/Table.module.css";
 
 import { BatchPanel } from "./BatchPanel";
@@ -68,8 +68,7 @@ function PlaceholderBadge({ product }: { product: Product | undefined }) {
   if (product.lookup === "pending") {
     return (
       <Badge tone="info">
-        <Spinner size={10} />
-        wird nachgeschlagen
+        <Spinner size={10} /> wird nachgeschlagen
       </Badge>
     );
   }
@@ -86,7 +85,7 @@ function Thumb({ url }: { url: string | null }) {
   );
 }
 
-function Zones({ group, max }: { group: ProductGroup; max: number }) {
+function Zones({ group, max, iconOnly = false }: { group: ProductGroup; max: number; iconOnly?: boolean }) {
   if (group.zone_ids.length === 0) {
     // Nichts im Bestand (Produkt unter dem Mindestbestand): Es liegt nirgends.
     return (
@@ -100,9 +99,9 @@ function Zones({ group, max }: { group: ProductGroup; max: number }) {
   const shown = zones.slice(0, max);
   const rest = zones.length - shown.length;
   return (
-    <span className={styles.zones}>
+    <span className={cx(styles.zones, iconOnly && styles.zoneIcons)}>
       {shown.map((zone, index) => (
-        <ZoneLabel key={group.zone_ids[index]} zone={zone} />
+        <ZoneLabel key={group.zone_ids[index]} zone={zone} iconOnly={iconOnly} />
       ))}
       {rest > 0 ? (
         <span
@@ -119,7 +118,7 @@ function Zones({ group, max }: { group: ProductGroup; max: number }) {
   );
 }
 
-function rowActions(group: ProductGroup, open: boolean, panelId: string, onToggle: () => void, dialogs: DialogOpener, compact = false): ReactNode {
+function rowActions(group: ProductGroup, open: boolean, panelId: string, onToggle: () => void, dialogs: DialogOpener, compact: boolean): ReactNode {
   return (
     <>
       {compact ? (
@@ -318,59 +317,60 @@ export const StockTable = memo(function StockTable({
   );
 });
 
-/** Eine Produktgruppe als Karte (Handy). Wie die Zeile der Tabelle nur neu gezeichnet, wenn sich an ihr etwas ändert. */
-const CardGroup = memo(function CardGroup({ group, open, marked, panelId, multiZone, onToggle, dialogs, imageUrl }: GroupProps) {
+/**
+ * Eine Produktgruppe am Handy: eine Zeile mit Menge, Name und MHD. Antippen klappt die Details auf, „⋯“
+ * öffnet das Menü mit allem anderen. Marken („fehlt 2“, „ohne Namen“) stehen klein unter dem Namen:
+ * Daneben bliebe ihm auf einem schmalen Handy kein Platz. Das Produktbild steht in den Details.
+ * Wie die Zeile der Tabelle nur neu gezeichnet, wenn sich an ihr etwas ändert.
+ */
+const LineGroup = memo(function LineGroup({ group, open, marked, panelId, multiZone, onToggle, dialogs, imageUrl }: GroupProps) {
   const toggle = () => onToggle(group.product_id);
+  const image = imageUrl?.(group.product) ?? null;
   return (
-    <Card as="li" padding="none" selected={marked} className={styles.card}>
-      <div className={styles.cardMain}>
-        <div className={styles.product}>
-          {imageUrl ? <Thumb url={imageUrl(group.product)} /> : null}
-          <div className={styles.productText}>
-            <div className={styles.productTitle}>
-              <h3 className={styles.cardTitle}>{group.title}</h3>
-              <PlaceholderBadge product={group.product} />
-              <MissingBadge missing={group.missing} />
-            </div>
-            {group.subtitle !== "" ? <div className={table.secondary}>{group.subtitle}</div> : null}
+    <li className={cx(styles.item, open && styles.itemOpen, marked && styles.selected)}>
+      <div className={styles.line}>
+        <button type="button" className={styles.lineButton} aria-label={`Details: ${group.title}`} aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={toggle} />
+        <span className={cx(styles.amount, group.count === 0 && styles.none)}>
+          <span className="tabular">{group.count}</span> <span aria-hidden="true">×</span>
+          <span className="sr-only"> {group.count === 1 ? "Packung" : "Packungen"}</span>
+        </span>
+        <div className={styles.what}>
+          <h3 className={styles.lineTitle}>{group.title}</h3>
+          <div className={styles.marks}>
+            <PlaceholderBadge product={group.product} />
+            <MissingBadge missing={group.missing} />
           </div>
         </div>
-        <dl className={cx(styles.values, !multiZone && styles.twoValues)}>
-          {multiZone ? (
-            <div>
-              <dt>Zone</dt>
-              <dd>
-                <Zones group={group} max={1} />
-              </dd>
-            </div>
-          ) : null}
-          <div>
-            <dt>Menge</dt>
-            <dd className="tabular">{group.count}</dd>
-          </div>
-          <div>
-            <dt>Kritischstes MHD</dt>
-            <dd>
-              <ExpiryLabel date={group.critical} state={group.state} days={group.days} />
-            </dd>
-          </div>
-        </dl>
-        <div className={styles.cardActions}>{rowActions(group, open, panelId, toggle, dialogs)}</div>
+        {multiZone && group.zone_ids.length > 0 ? <Zones group={group} max={2} iconOnly /> : null}
+        <span className={styles.when}>
+          <span className="sr-only">Kritischstes MHD: </span>
+          <ExpiryLabel date={group.critical} state={group.state} days={group.days} short />
+        </span>
+        <IconButton
+          label={`Menü: ${group.title}`}
+          aria-haspopup="dialog"
+          className={styles.lineMenu}
+          onClick={() => dialogs.open({ kind: "menu", group, detailsOpen: open, onDetails: toggle })}
+        >
+          <MoreIcon />
+        </IconButton>
       </div>
-      {open ? <BatchPanel id={panelId} group={group} multiZone={multiZone} wide={false} dialogs={dialogs} onCollapse={toggle} /> : null}
-    </Card>
+      {open ? (
+        <BatchPanel id={panelId} group={group} multiZone={multiZone} wide={false} image={image ? <Thumb url={image} /> : null} dialogs={dialogs} />
+      ) : null}
+    </li>
   );
 });
 
-/** Die gruppierte Bestandsliste als Karten (Handy): Name, drei beschriftete Werte, Aktionen. */
-export const StockCards = memo(function StockCards({ groups, multiZone, isOpen, onToggle, markOpen, dialogs, imageUrl }: StockListProps) {
+/** Die gruppierte Bestandsliste am Handy: eine Karte, darin eine Zeile je Produkt. */
+export const StockLines = memo(function StockLines({ groups, multiZone, isOpen, onToggle, markOpen, dialogs, imageUrl }: StockListProps) {
   const baseId = useId();
   return (
-    <ul className={styles.cards}>
+    <ul className={styles.lines} aria-label="Bestand">
       {groups.map((group) => {
         const open = isOpen(group.product_id);
         return (
-          <CardGroup
+          <LineGroup
             key={group.product_id}
             group={group}
             open={open}

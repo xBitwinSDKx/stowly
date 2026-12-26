@@ -11,7 +11,7 @@ import { RESCAN_GAP_MS, ScanDeduper } from "./dedupe";
 import type { CodeDetector, DetectorKind } from "./detector";
 import { playFeedback, setFeedbackActive, unlockAudio } from "./feedback";
 import type { DetectedCode } from "./formats";
-import { Scanner, STALL_RESTART_MS, STALL_RESTART_SPACING_MS, type ScannerOptions } from "./scanner";
+import { PICTURE_SETTLE_MS, PICTURE_TURN_MS, Scanner, STALL_RESTART_MS, STALL_RESTART_SPACING_MS, type ScannerOptions } from "./scanner";
 
 const PACKAGE = { rawValue: "STOWLY/P/A2B3C", format: "qr_code", center: { x: 50, y: 50 }, side: 200 } satisfies DetectedCode;
 const ZONE = { rawValue: "STOWLY/Z/3F2B8C1E5A474D099B6E0C1D2E3F4A5B", format: "qr_code", center: { x: 10, y: 10 }, side: 200 } satisfies DetectedCode;
@@ -29,6 +29,7 @@ function at(code: DetectedCode, x: number, y: number): DetectedCode {
 function setup(
   config: {
     cameraId?: string | null;
+    zoom?: number | null;
     devices?: Record<string, CameraCapabilities>;
     labels?: Record<string, string>;
     facing?: Record<string, CameraInfo["facing"]>;
@@ -47,6 +48,8 @@ function setup(
     detectFails: false,
     openError: null as CameraError | null,
     openGate: null as Promise<void> | null,
+    /** Darauf wartet das Laden der Erkennung; scheitert es, lädt sie nicht. */
+    detectorGate: null as Promise<void> | null,
     missing: [] as string[],
     now: 0,
     /** So oft wurde die Liste der Kameras gelesen. */
@@ -64,12 +67,16 @@ function setup(
     constraints: [] as MediaTrackConstraints[],
     /** Zeigte das Video die Kamera schon, als `applyConstraints` kam? (iOS: danach zu kleines Bild) */
     constrainedWhileShown: [] as boolean[],
+    /** Die Kamera verweigert `applyConstraints`. */
+    constraintFails: false,
+    /** Breite und Höhe des Kamerabilds. */
+    size: [1000, 1000] as [number, number],
   };
 
   const video = document.createElement("video");
   // jsdom liefert weder Bildgröße noch Bilder: so tun, als liefe die Kamera.
-  Object.defineProperty(video, "videoWidth", { get: () => (video.srcObject ? 1000 : 0) });
-  Object.defineProperty(video, "videoHeight", { get: () => (video.srcObject ? 1000 : 0) });
+  Object.defineProperty(video, "videoWidth", { get: () => (video.srcObject ? state.size[0] : 0) });
+  Object.defineProperty(video, "videoHeight", { get: () => (video.srcObject ? state.size[1] : 0) });
   Object.defineProperty(video, "readyState", { get: () => (video.srcObject ? 4 : 0) });
   let source: unknown = null;
   Object.defineProperty(video, "srcObject", { get: () => source, set: (value) => (source = value) });
@@ -106,6 +113,7 @@ function setup(
   const options: ScannerOptions = {
     video,
     cameraId: config.cameraId ?? null,
+    zoom: config.zoom,
     onScan: (result) => scans.push(result),
     onCameraChosen: (deviceId) => chosen.push(deviceId),
     deps: {
@@ -133,6 +141,9 @@ function setup(
           stop: () => running.delete(handle),
           addEventListener: () => undefined,
           applyConstraints: async (constraints: MediaTrackConstraints) => {
+            if (state.constraintFails) {
+              throw new Error("OverconstrainedError");
+            }
             state.constraints.push(constraints);
             state.constrainedWhileShown.push(source !== null);
           },
@@ -148,7 +159,12 @@ function setup(
           facing: config.facing?.[deviceId] ?? (capabilities.facingMode?.includes("user") ? "front" : "back"),
         }));
       },
-      createDetector: async () => detector(config.engine ?? "worker"),
+      createDetector: async () => {
+        if (state.detectorGate) {
+          await state.detectorGate;
+        }
+        return detector(config.engine ?? "worker");
+      },
       createZxingFallback: async () => {
         state.fallbacks += 1;
         return detector("worker");
@@ -306,6 +322,71 @@ describe("Kamera", () => {
     expect(plain.scanner.state.get().zoom).toBeNull();
   });
 
+  it("beginnt mit dem gemerkten Zoom, bevor das Video die Kamera zeigt, begrenzt auf das, was sie kann (seit 0.9.0)", async () => {
+    const zoomable = (min: number, max: number) => ({ cam: { facingMode: ["environment"], zoom: { min, max, step: 0.1 } } });
+    const cases = [
+      { appleMobile: true, zoom: 1, devices: zoomable(1, 10), applied: 1 },
+      { appleMobile: true, zoom: 2, devices: zoomable(1, 10), applied: 2 },
+      { appleMobile: false, zoom: 2, devices: zoomable(1, 8), applied: 2 },
+      { appleMobile: false, zoom: 1, devices: zoomable(0.5, 8), applied: 1 },
+      { appleMobile: false, zoom: 2, devices: zoomable(1, 1.8), applied: 1.8 },
+    ];
+    for (const { applied, ...config } of cases) {
+      const env = setup(config);
+      await env.scanner.start();
+      expect(env.state.constraints).toEqual([{ advanced: [{ zoom: applied }] }]);
+      expect(env.state.constrainedWhileShown).toEqual([false]);
+      expect(env.scanner.state.get().zoom?.value).toBe(applied);
+      env.scanner.dispose();
+    }
+    // Ohne Zoom an der Kamera zählt der gemerkte nicht.
+    const plain = setup({ zoom: 2, devices: { cam: { facingMode: ["environment"] } } });
+    await plain.scanner.start();
+    expect(plain.state.constraints).toEqual([]);
+    expect(plain.scanner.state.get().zoom).toBeNull();
+  });
+
+  it("behält den gewählten Zoom nach dem Hintergrund und an der nächsten Kamera (seit 0.9.0)", async () => {
+    const zoom = { min: 1, max: 10, step: 0.1 };
+    const env = setup({ appleMobile: true, devices: { a: { facingMode: ["environment"], zoom }, b: { facingMode: ["environment"], zoom } } });
+    await env.scanner.start();
+    expect(env.scanner.state.get().zoom?.value).toBe(2);
+    await expect(env.scanner.setZoom(1)).resolves.toBe(true);
+
+    setVisibility("hidden");
+    setVisibility("visible");
+    await run(env, 100);
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", zoom: { value: 1 } });
+
+    await env.scanner.switchCamera();
+    expect(env.scanner.state.get()).toMatchObject({ cameraId: "b", zoom: { value: 1 } });
+
+    // Verweigert die Kamera den Zoom, gilt er auch künftig nicht.
+    env.state.constraintFails = true;
+    await expect(env.scanner.setZoom(2)).resolves.toBe(false);
+    env.state.constraintFails = false;
+    setVisibility("hidden");
+    setVisibility("visible");
+    await run(env, 100);
+    expect(env.scanner.state.get().zoom?.value).toBe(1);
+  });
+
+  it("begrenzt den Zoom an einer Kamera, die weniger kann, ohne den Wunsch zu vergessen (seit 0.9.0)", async () => {
+    const env = setup({ zoom: 2, devices: { a: { zoom: { min: 1, max: 10, step: 0.1 } }, b: { zoom: { min: 1, max: 1.8, step: 0.1 } }, c: {} } });
+    await env.scanner.start();
+    await run(env, 100);
+    await env.scanner.switchCamera();
+    expect(env.scanner.state.get()).toMatchObject({ cameraId: "b", zoom: { value: 1.8 } });
+    // Auch hier gewählt, gilt der Wunsch und nicht der begrenzte Wert.
+    await env.scanner.setZoom(1);
+    await expect(env.scanner.setZoom(2)).resolves.toBe(true);
+    expect(env.scanner.state.get().zoom?.value).toBe(1.8);
+    await env.scanner.switchCamera();
+    expect(env.scanner.state.get()).toMatchObject({ cameraId: "c", zoom: null });
+    await env.scanner.switchCamera();
+    expect(env.scanner.state.get()).toMatchObject({ cameraId: "a", zoom: { value: 2 } });
+  });
+
   it("merkt sich die gewählte Kamera", async () => {
     const env = setup();
     await env.scanner.start();
@@ -435,6 +516,231 @@ const NO_FACING = Object.fromEntries(Object.keys(WEBKIT_ORDER).map((id) => [id, 
 /** Ein iPhone mit nur zwei Kameras (etwa iPhone 8), beide ohne Blickrichtung in der Liste. */
 const TWO_CAMERAS = { back: WEBKIT_ORDER.main ?? {}, front: WEBKIT_ORDER.front ?? {} };
 const TWO_NO_FACING = { back: "unknown", front: "unknown" } as const;
+
+describe("Das Kamerabild am iPhone (seit 0.9.0)", () => {
+  const LANDSCAPE: [number, number] = [1920, 1080];
+  const PORTRAIT: [number, number] = [1080, 1920];
+  /** Länger bleibt das Bild nach seinem ersten Eintreffen nie verdeckt; dazu zwei Runden der Schleife. */
+  const LONGEST_WAIT_MS = PICTURE_TURN_MS + PICTURE_SETTLE_MS + 200;
+
+  /** Der Überstand des Videos: Ändert er sich, übernimmt WebKit die Größe des Bilds neu. */
+  const bleed = (env: ReturnType<typeof setup>) => env.video.style.getPropertyValue("--video-bleed");
+
+  function screenSize(width: number, height: number): void {
+    vi.spyOn(window, "innerWidth", "get").mockReturnValue(width);
+    vi.spyOn(window, "innerHeight", "get").mockReturnValue(height);
+  }
+
+  beforeEach(() => screenSize(393, 852));
+
+  it("zeigt es erst, wenn iOS es hochkant gedreht hat und es steht; gescannt wird schon vorher", async () => {
+    const env = setup({ appleMobile: true });
+    env.state.size = LANDSCAPE;
+    env.state.visibleCodes = [PACKAGE];
+    await env.scanner.start();
+    await run(env, 500);
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", picture_ready: false });
+    expect(env.scans).toHaveLength(1);
+
+    // Solange es sich noch dreht, bleibt das Video in Ruhe: Zwei Anstöße kurz nacheinander fasste WebKit zusammen.
+    expect(bleed(env)).toBe("");
+    env.state.size = PORTRAIT;
+    await run(env, 100);
+    expect(bleed(env)).toBe("2px");
+    await run(env, PICTURE_SETTLE_MS - 150);
+    expect(env.scanner.state.get().picture_ready).toBe(false);
+    await run(env, 200);
+    expect(env.scanner.state.get().picture_ready).toBe(true);
+    expect(env.scanner.diagnostics().sizes).toEqual(["1920 × 1080 (0 ms)", expect.stringMatching(/^1080 × 1920 \(\d+ ms\)$/)]);
+
+    // Dreht iOS es später noch einmal kurz, bleibt es sichtbar.
+    env.state.size = LANDSCAPE;
+    await run(env, 300);
+    expect(env.scanner.state.get().picture_ready).toBe(true);
+  });
+
+  it("wartet auf die Drehung höchstens eine Sekunde", async () => {
+    const env = setup({ appleMobile: true });
+    env.state.size = LANDSCAPE;
+    await env.scanner.start();
+    await run(env, PICTURE_TURN_MS);
+    expect(env.scanner.state.get().picture_ready).toBe(false);
+    await run(env, PICTURE_SETTLE_MS + 200);
+    expect(env.scanner.state.get().picture_ready).toBe(true);
+  });
+
+  it("wartet mit quer gehaltenem Gerät nicht auf Hochformat", async () => {
+    screenSize(852, 393);
+    const env = setup({ appleMobile: true });
+    env.state.size = LANDSCAPE;
+    await env.scanner.start();
+    await run(env, PICTURE_SETTLE_MS + 200);
+    expect(env.scanner.state.get().picture_ready).toBe(true);
+  });
+
+  it.each<[string, (env: ReturnType<typeof setup>) => Promise<void>]>([
+    ["„Kamera wechseln“", (env) => env.scanner.switchCamera()],
+    [
+      "„Kamera wechseln“, wenn sich die nächste nicht öffnen lässt,",
+      (env) => {
+        env.state.missing = ["b"];
+        return env.scanner.switchCamera();
+      },
+    ],
+    [
+      "dem Hintergrund",
+      async (env) => {
+        setVisibility("hidden");
+        setVisibility("visible");
+        await run(env, 100);
+      },
+    ],
+    [
+      "einem stehenden Bild",
+      async (env) => {
+        env.state.frozen = true;
+        await run(env, STALL_RESTART_MS + 100);
+      },
+    ],
+    [
+      "einem Fehler und „Kamera erneut versuchen“",
+      async (env) => {
+        env.state.openError = new CameraError("in_use");
+        setVisibility("hidden");
+        setVisibility("visible");
+        await run(env, 100);
+        expect(env.scanner.state.get()).toMatchObject({ status: "error", picture_ready: false });
+        env.state.openError = null;
+        await env.scanner.start();
+      },
+    ],
+  ])("zeigt es nach %s wieder, auch wenn iOS es nie dreht", async (_name, reopen) => {
+    const env = setup({ appleMobile: true, devices: { a: {}, b: {} } });
+    env.state.size = LANDSCAPE;
+    await env.scanner.start();
+    await run(env, LONGEST_WAIT_MS);
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", picture_ready: true });
+
+    await reopen(env);
+    expect(env.scanner.diagnostics().starts).toBe(2);
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", picture_ready: false });
+    await run(env, LONGEST_WAIT_MS);
+    expect(env.scanner.state.get().picture_ready).toBe(true);
+  });
+
+  it.each<[string, (env: ReturnType<typeof setup>, round: number) => unknown]>([
+    ["iOS es immer wieder dreht", (env, round) => (env.state.size = round % 2 === 0 ? PORTRAIT : LANDSCAPE)],
+    ["der Zoom immer wieder wechselt", (env, round) => env.scanner.setZoom(round % 2 === 0 ? 1 : 2)],
+  ])("lässt es auch dann nicht länger verdeckt, wenn %s", async (_name, change) => {
+    const env = setup({ appleMobile: true, devices: { cam: { zoom: { min: 1, max: 10, step: 0.1 } } } });
+    env.state.size = LANDSCAPE;
+    await env.scanner.start();
+    for (let round = 0; round * 300 < LONGEST_WAIT_MS; round += 1) {
+      await change(env, round);
+      await run(env, 300);
+    }
+    expect(env.scanner.state.get().picture_ready).toBe(true);
+  });
+
+  it("rechnet ab dem ersten Bild, auch wenn es spät kommt und schon ein Dialog offen ist", async () => {
+    const env = setup({ appleMobile: true });
+    env.state.size = [0, 0];
+    await env.scanner.start();
+    env.scanner.pause();
+    await run(env, 5_000);
+    env.state.size = PORTRAIT;
+    await run(env, 200);
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", picture_ready: false });
+    await run(env, PICTURE_SETTLE_MS);
+    expect(env.scanner.state.get().picture_ready).toBe(true);
+  });
+
+  it("steht oft schon, bis die Erkennung geladen ist; lädt sie nicht, wartet der nächste Versuch von vorn", async () => {
+    const env = setup({ appleMobile: true });
+    env.state.size = PORTRAIT;
+    // Wie in Safari: Der Browser meldet jedes Bild selbst, auch bevor ausgewertet wird.
+    Object.assign(env.video, { requestVideoFrameCallback: (callback: () => void) => window.setTimeout(callback, 50) });
+    let fail: (reason: Error) => void = () => undefined;
+    env.state.detectorGate = new Promise<void>((_resolve, reject) => {
+      fail = reject;
+    });
+    const start = env.scanner.start();
+    await run(env, PICTURE_SETTLE_MS + 200);
+    expect(env.scanner.state.get()).toMatchObject({ status: "starting", picture_ready: true });
+    fail(new Error("offline"));
+    await start;
+    expect(env.scanner.state.get()).toMatchObject({ status: "error", error: "detector", picture_ready: false });
+
+    env.state.detectorGate = null;
+    await env.scanner.start();
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", picture_ready: false });
+    await run(env, LONGEST_WAIT_MS);
+    expect(env.scanner.state.get().picture_ready).toBe(true);
+  });
+
+  it("setzt es bei einer kurzen Drehung mittendrin nie zweimal in weniger als 450 Millisekunden", async () => {
+    const env = setup({ appleMobile: true });
+    env.state.size = PORTRAIT;
+    await env.scanner.start();
+    await run(env, 3_000);
+    const times: number[] = [];
+    const set = env.video.style.setProperty.bind(env.video.style);
+    vi.spyOn(env.video.style, "setProperty").mockImplementation((name, value) => {
+      times.push(env.state.now);
+      set(name, value);
+    });
+    env.state.size = LANDSCAPE;
+    await run(env, 200);
+    env.state.size = PORTRAIT;
+    await run(env, 3_000);
+    expect(times.length).toBeGreaterThanOrEqual(4);
+    expect(Math.min(...times.slice(1).map((time, index) => time - (times[index] as number)))).toBeGreaterThanOrEqual(PICTURE_SETTLE_MS);
+    expect(env.scanner.state.get().picture_ready).toBe(true);
+  });
+
+  it("setzt das Video nach jeder Änderung dreimal neu und lässt den Überstand jedes Mal stehen", async () => {
+    const env = setup({ appleMobile: true });
+    env.state.size = PORTRAIT;
+    await env.scanner.start();
+    await run(env, 100);
+    expect(bleed(env)).toBe("2px");
+    await run(env, 300);
+    expect(bleed(env)).toBe("2px");
+    await run(env, 200);
+    expect(bleed(env)).toBe("1px");
+    await run(env, 1_000);
+    expect(bleed(env)).toBe("2px");
+    await run(env, 3_000);
+    expect(bleed(env)).toBe("2px");
+    expect(env.scanner.diagnostics().nudges).toBe(3);
+
+    // Nach dem Hintergrund kommt ein neuer Strom in dasselbe Video: noch einmal, wieder mit einer echten Änderung.
+    setVisibility("hidden");
+    expect(env.scanner.state.get().picture_ready).toBe(false);
+    setVisibility("visible");
+    await run(env, 100);
+    expect(bleed(env)).toBe("1px");
+    await run(env, 2_000);
+    expect(env.scanner.diagnostics().nudges).toBe(6);
+    expect(env.scanner.state.get().picture_ready).toBe(true);
+
+    // Nach dem Verlassen ändert sich nichts mehr.
+    const last = bleed(env);
+    env.scanner.dispose();
+    await run(env, 2_000);
+    expect(bleed(env)).toBe(last);
+  });
+
+  it("zeigt es auf Android und am Desktop sofort und lässt das Video, wie es ist", async () => {
+    const env = setup({ appleMobile: false });
+    env.state.size = LANDSCAPE;
+    await env.scanner.start();
+    expect(env.scanner.state.get()).toMatchObject({ status: "running", picture_ready: true });
+    await run(env, 2_000);
+    expect(bleed(env)).toBe("");
+    expect(env.scanner.diagnostics()).toMatchObject({ sizes: [], nudges: 0 });
+  });
+});
 
 describe("Hauptkamera (seit 0.8.0)", () => {
   it("öffnet am iPhone mit Kameras in der Reihenfolge von WebKit die Hauptkamera, merkt sie und beginnt mit 2× Zoom", async () => {

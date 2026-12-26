@@ -49,21 +49,21 @@ interface PermissionsLike {
 }
 
 /**
- * Liest die Erlaubnis über die Permissions API. Der Name hat sich mit den Browser-Versionen
- * geändert: erst ein gemeinsamer (`local-network-access`), später getrennt nach Adressraum
- * (`local-network`, `loopback-network`). Unbekannte Namen werfen; dann wird der andere versucht.
+ * Der gemeinsame Name der Erlaubnis aus den ersten Browser-Versionen, die sie kannten. Chrome rät davon ab, ihn
+ * abzufragen; das geschieht deshalb nur, wenn der Browser den neuen Namen (getrennt nach Adressraum) nicht kennt.
  */
+const OLD_PERMISSION = "local-network-access";
+
+/** Liest die Erlaubnis über die Permissions API. Unbekannte Namen werfen. */
 export const readPermission: PermissionReader = async (space) => {
   const permissions = (globalThis.navigator as { permissions?: PermissionsLike } | undefined)?.permissions;
   if (!permissions || typeof permissions.query !== "function") {
     return "unknown";
   }
-  for (const name of [space === "loopback" ? "loopback-network" : "local-network", "local-network-access"]) {
+  for (const name of [space === "loopback" ? "loopback-network" : "local-network", OLD_PERMISSION]) {
     try {
-      const status = await permissions.query({ name });
-      if (status.state === "granted" || status.state === "denied" || status.state === "prompt") {
-        return status.state;
-      }
+      const { state } = await permissions.query({ name });
+      return state === "granted" || state === "denied" || state === "prompt" ? state : "unknown";
     } catch {
       // Diesen Namen kennt der Browser nicht.
     }
@@ -83,7 +83,7 @@ interface PermissionStatusLike {
   removeEventListener?(type: "change", listener: () => void): void;
 }
 
-/** Beobachtet die Erlaubnis unter allen Namen, die ein Browser dafür kennt; unbekannte Namen werden übergangen. */
+/** Beobachtet die Erlaubnis für beide Adressräume; unter dem alten Namen nur, wenn der Browser den neuen nicht kennt. */
 export const watchPermissions: PermissionWatcher = (onChange) => {
   const permissions = (globalThis.navigator as { permissions?: { query(descriptor: { name: string }): Promise<PermissionStatusLike> } } | undefined)?.permissions;
   if (!permissions || typeof permissions.query !== "function") {
@@ -96,17 +96,17 @@ export const watchPermissions: PermissionWatcher = (onChange) => {
     }
   };
   const watched: PermissionStatusLike[] = [];
-  for (const name of ["local-network", "loopback-network", "local-network-access"]) {
-    permissions.query({ name }).then(
-      (status) => {
-        if (!stopped && typeof status.addEventListener === "function") {
-          status.addEventListener("change", listener);
-          watched.push(status);
-        }
-      },
-      () => undefined,
-    );
-  }
+  const watch = async (name: string): Promise<void> => {
+    const status = await permissions.query({ name });
+    if (!stopped && typeof status.addEventListener === "function") {
+      status.addEventListener("change", listener);
+      watched.push(status);
+    }
+  };
+  watch("local-network")
+    .catch(() => watch(OLD_PERMISSION))
+    .catch(() => undefined);
+  watch("loopback-network").catch(() => undefined);
   return () => {
     stopped = true;
     for (const status of watched.splice(0)) {

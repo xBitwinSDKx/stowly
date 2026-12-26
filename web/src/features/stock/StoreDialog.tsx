@@ -16,8 +16,8 @@ import {
 import { useFeatures } from "@/app/features";
 import { LabelStatus } from "@/features/printers/LabelStatus";
 import { useHasPrinter } from "@/features/printers/usePrinting";
-import { BestBeforeField, errorText, FieldGroup, focusFirstInvalid, Notice, PackageIds, packagesText, readBestBefore, Select, Stepper } from "@/ui";
-import { Button, cx, Dialog, dialogFocus, SegmentedControl, Switch, TextField, useToast } from "@/ui/base";
+import { errorText, FieldGroup, focusFirstInvalid, Notice, PackageIds, packagesText, Select, Stepper } from "@/ui";
+import { BestBeforeField, Button, cx, Dialog, dialogFocus, readBestBefore, SegmentedControl, Switch, TextField, useToast } from "@/ui/base";
 import { CheckIcon, CircleCheckIcon, PlusIcon, SearchIcon, UndoIcon } from "@/ui/icons";
 
 import styles from "./dialogs.module.css";

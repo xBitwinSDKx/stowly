@@ -55,7 +55,8 @@ it("zeigt den Fortschritt eines Etiketts und den zuletzt gesehenen Zustand des D
   // Dazu der Zustand des Druckdienstes, wie ihn das Handy beim Drucken gesehen hat.
   const status = { reachable: true, ready: false, media_detected: false, errors: ["no_media"] };
   const host = { uptime_s: 1234.5, temperature_c: 51.2, throttled: false, undervoltage: null, storage_errors: 0, storage_read_only: false, overlay_used_pct: 3.5, memory_available_mb: 210 };
-  await pi.send([{ type: "printer.report", printer_id: printer.id, boot_id: boot, status, host }]);
+  const seen = await pi.send([{ type: "printer.report", printer_id: printer.id, boot_id: boot, status, host, version: "0.8.0" }]);
+  expect(seen.results).toMatchObject([{ status: "applied" }]);
   // Eine ältere Beobachtung, die später eintrifft, überschreibt die jüngere nicht.
   await other.send([{ type: "printer.report", printer_id: printer.id, boot_id: "alter-start", status: { reachable: true, ready: true, media_detected: true, errors: [] }, host: null }], { ageMs: 10 * MINUTE });
 
@@ -64,7 +65,7 @@ it("zeigt den Fortschritt eines Etiketts und den zuletzt gesehenen Zustand des D
     const jobs = value(device.core.data.printJobs);
     expect(jobs.find((job) => job.id === first)).toMatchObject({ state: "printed", printer_id: printer.id, boot_id: boot, error: null, device_id: kitchen.session.id });
     expect(jobs.find((job) => job.id === second)).toMatchObject({ state: "failed", printer_id: printer.id, boot_id: boot, error: "no_media" });
-    expect(value(device.core.data.printerStatus)).toMatchObject([{ printer_id: printer.id, boot_id: boot, status, host }]);
+    expect(value(device.core.data.printerStatus)).toMatchObject([{ printer_id: printer.id, boot_id: boot, status, host, device_name: "Handy am Drucker" }]);
     // Das Token des Druckdienstes kommt auf jedes Gerät: Es druckt selbst.
     expect(value(device.core.data.printers).find((entry) => entry.id === printer.id)?.direct?.token).toBe("pi-geheim-123");
     await expectSameAsServer(device, raw);

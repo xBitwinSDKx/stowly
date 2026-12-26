@@ -282,6 +282,10 @@ class CmdPrinterReport(CommandBase):
     boot_id: str | None = Field(default=None, max_length=80)
     status: DriverStatus | None = None
     host: HostHealth | None = None
+    version: Annotated[str, Field(min_length=1, max_length=40)] | None = Field(
+        default=None,
+        description="Seit 0.9.0: Version des Druckdienstes, wie er sie eben gemeldet hat (`ServiceHealth.version`).",
+    )
 
 
 class CmdPrintRequest(CommandBase):

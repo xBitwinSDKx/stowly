@@ -388,6 +388,33 @@ export interface SortOrder {
 
 export const DEFAULT_SORT: SortOrder = { key: "title", descending: false };
 
+/**
+ * Jede Reihenfolge unter einem festen Namen: So merkt sie sich das Gerät (`useUiChoice`), und so steht
+ * sie am Handy zur Auswahl. Die Namen sind gespeichert, also nicht umbenennen.
+ */
+export const SORT_CHOICES = [
+  { value: "title", label: "Produkt: A bis Z", order: DEFAULT_SORT },
+  { value: "title-desc", label: "Produkt: Z bis A", order: { key: "title", descending: true } },
+  { value: "critical", label: "MHD: bald zuerst", order: { key: "critical", descending: false } },
+  { value: "critical-desc", label: "MHD: spät zuerst", order: { key: "critical", descending: true } },
+  { value: "count", label: "Menge: wenig zuerst", order: { key: "count", descending: false } },
+  { value: "count-desc", label: "Menge: viel zuerst", order: { key: "count", descending: true } },
+] as const satisfies readonly { value: string; label: string; order: SortOrder }[];
+
+export type SortChoice = (typeof SORT_CHOICES)[number]["value"];
+export const SORT_VALUES: readonly SortChoice[] = SORT_CHOICES.map((choice) => choice.value);
+export const DEFAULT_SORT_CHOICE: SortChoice = "title";
+
+export function sortOrderOf(value: SortChoice): SortOrder {
+  return SORT_CHOICES.find((choice) => choice.value === value)?.order ?? DEFAULT_SORT;
+}
+
+/** Ein Klick auf den Spaltenkopf: dieselbe Spalte dreht die Richtung um, eine andere beginnt aufsteigend. */
+export function nextSort(current: SortChoice, key: SortKey): SortChoice {
+  const order = sortOrderOf(current);
+  return order.key === key && !order.descending ? `${key}-desc` : key;
+}
+
 /** Sortiert die Zeilen der Bestandsliste. Zeilen ohne MHD stehen bei "critical" immer am Ende. */
 export function sortGroups(groups: readonly ProductGroup[], order: SortOrder): ProductGroup[] {
   const direction = order.descending ? -1 : 1;

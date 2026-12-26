@@ -16,7 +16,7 @@
  *
  * Wie der Zeitplan des Abgleichs kennt diese Klasse weder `window` noch den Store.
  */
-import type { SchedulerTimers } from "../sync/scheduler";
+import { DEFAULT_TIMERS, type SchedulerTimers } from "../sync/scheduler";
 import type { DeliveryOptions, DeliveryOutcome, DeliveryRun } from "./engine";
 
 export const DELIVERY_RETRY_DELAYS_MS: readonly number[] = [5_000, 15_000, 60_000];
@@ -37,11 +37,6 @@ export interface DeliverySchedulerDeps {
   /** false: Es wird nie von selbst zugestellt, nur über `flush()`. Vorgabe true. */
   auto?: boolean;
 }
-
-const DEFAULT_TIMERS: SchedulerTimers = {
-  set: (callback, delayMs) => setTimeout(callback, delayMs),
-  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
 
 const NOTHING: DeliveryOutcome = { delivered: 0, pending: 0, problems: [], outstanding: 0 };
 

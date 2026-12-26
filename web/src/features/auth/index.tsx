@@ -194,7 +194,7 @@ export function LoginPage({ reason, lastDeviceName = null, context, movedTo = nu
             tone="accent"
             role="status"
             icon={<RefreshIcon />}
-            title="Neue Version"
+            title="Neue Fassung der App"
             action={
               <Button
                 size="sm"
@@ -205,11 +205,11 @@ export function LoginPage({ reason, lastDeviceName = null, context, movedTo = nu
                   void core.app.applyUpdate().finally(() => setUpdating(false));
                 }}
               >
-                Jetzt aktualisieren
+                Neu laden
               </Button>
             }
           >
-            Eine neue Version von Stowly ist geladen und wartet auf den Neustart.
+            Sie ist geladen und gilt, sobald Stowly neu geladen ist.
           </Notice>
         ) : null}
 

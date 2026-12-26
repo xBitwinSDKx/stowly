@@ -130,6 +130,12 @@ export function formatDate(date: string): string {
   return `${String(p[2]).padStart(2, "0")}.${String(p[1]).padStart(2, "0")}.${String(p[0]).padStart(4, "0")}`;
 }
 
+/** "2027-03-25" -> "25.03.27", wo wenig Platz ist (Zeile der Bestandsliste am Handy). Ungültiges kommt unverändert zurück. */
+export function formatDateShort(date: string): string {
+  const text = formatDate(date);
+  return text === date ? date : text.slice(0, 6) + text.slice(8);
+}
+
 /** Zeitstempel für die Anzeige in der Zeitzone des Geräts: "13.11.2026, 11:15". */
 export function formatTimestamp(timestamp: string): string {
   const ms = Date.parse(timestamp);

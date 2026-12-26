@@ -143,6 +143,26 @@ export function useUiFlag(key: string, fallback: boolean): [boolean, (value: boo
 }
 
 /**
+ * Wie `useUiFlag`, für eine Auswahl aus festen Werten (z. B. die Sortierung einer Liste). Steht im
+ * Speicher etwas, das nicht zur Auswahl gehört (beschädigt, oder von einer neueren Fassung der App),
+ * gilt `fallback`; überschrieben wird es erst mit der nächsten Wahl.
+ */
+export function useUiChoice<T extends string>(key: string, choices: readonly T[], fallback: T): [T, (value: T) => void] {
+  const [value, setValue] = useState<T>(() => {
+    const stored = readPref(key);
+    return choices.find((choice) => choice === stored) ?? fallback;
+  });
+  const update = useCallback(
+    (next: T) => {
+      setValue(next);
+      writePref(key, next);
+    },
+    [key],
+  );
+  return [value, update];
+}
+
+/**
  * Nach einem Absenden mit Fehlern: Fokus in das erste Feld, das einen Fehler meldet
  * (`aria-invalid`), damit Tastatur und Screenreader gleich dort weitermachen. Wartet, bis die
  * Fehler gezeichnet sind.

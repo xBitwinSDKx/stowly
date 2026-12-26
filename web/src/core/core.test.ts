@@ -680,13 +680,17 @@ describe("Zonen und Einstellungen", () => {
     await core.prefs.update({ scan_zone_id: ZONE_IDS.cellar });
     expect(value(core.prefs.value)).toMatchObject({ scan_zone_id: ZONE_IDS.cellar, print_labels: true });
     await expectCoreError(core.prefs.update({ scan_sound: "laut" as unknown as boolean }), "invalid");
+    for (const zoom of ["2", 0, 11, Number.NaN]) {
+      await expectCoreError(core.prefs.update({ scan_zoom: zoom as number }), "invalid");
+    }
+    await core.prefs.update({ scan_zoom: 1 });
     await syncClean(harness);
     expect(value(core.data.settings)).toMatchObject({ zone_mode: "equal", warn_days: 7, primary_zone_id: ZONE_IDS.cellar, notify_time: "07:30" });
 
     // Geräte-Einstellungen sind dauerhaft, werden aber nie gesendet.
     core.dispose();
     const reloaded = await another();
-    expect(value(reloaded.prefs.value)).toMatchObject({ scan_zone_id: ZONE_IDS.cellar, scan_sound: true });
+    expect(value(reloaded.prefs.value)).toMatchObject({ scan_zone_id: ZONE_IDS.cellar, scan_sound: true, scan_zoom: 1 });
   });
 
   it("zeigt in der Lösch-Historie weniger, wenn die Aufbewahrungsdauer sinkt", async () => {

@@ -1,5 +1,5 @@
 import { ArrowLeft, CameraOff, Flashlight, FlashlightOff, Keyboard, SwitchCamera, ZoomIn } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject } from "react";
 import { useNavigate } from "react-router";
 
 import {
@@ -43,6 +43,13 @@ const NO_ITEMS: ShoppingItem[] = [];
 /** Bis die Einstellungen geladen sind: die Vorgaben des Protokolls. */
 const DEFAULT_ZONE_SETTINGS: Pick<HouseholdSettings, "zone_mode" | "primary_zone_id"> = { zone_mode: "primary", primary_zone_id: null };
 
+/**
+ * Kantenlänge des Rahmens: der Anteil an der kürzeren Seite der Fläche, den die Erkennung an der
+ * kürzeren Seite des Kamerabilds auswertet. Das Bild füllt die Fläche ganz; deshalb liegt der Rahmen
+ * immer im ausgewerteten Ausschnitt, und er springt nicht, wenn iOS das Bild nach dem Öffnen dreht.
+ */
+const FRAME_SIZE = `${String(CROP_FRACTION * 100)}cqmin`;
+
 /** Kennungen der Meldungen: Eine neue ersetzt die vorige ihrer Art, statt sich zu stapeln. */
 const TOAST_ACTION = "scan-action";
 const TOAST_NOTE = "scan-note";
@@ -75,12 +82,12 @@ function errorText(error: unknown): string {
   return error instanceof CoreError ? error.message : "Das hat nicht geklappt.";
 }
 
-/** Merkt sich für diesen Tab, dass die Kamera-Infos gewünscht sind (`?diagnose`, aus mit `?diagnose=0`). */
+/** Merkt sich für diesen Tab, dass die Kamera-Infos gewünscht sind (`?diagnose`, aus mit „Ausblenden“ oder `?diagnose=0`). */
 const DIAGNOSE_KEY = "stowly-diagnose";
 
 /**
- * Sollen die Kamera-Infos erscheinen? Einmal mit `?diagnose` geöffnet, bleiben sie in diesem Tab an,
- * auch wenn man danach über „Jetzt scannen" kommt; `?diagnose=0` schaltet sie wieder aus.
+ * Sollen die Kamera-Infos erscheinen? Einmal mit `?diagnose` geöffnet (Einstellungen → „Über“),
+ * bleiben sie in diesem Tab an, auch wenn man danach über „Jetzt scannen" kommt.
  */
 function wantsDiagnostics(): boolean {
   if (typeof window === "undefined") {
@@ -103,6 +110,15 @@ function wantsDiagnostics(): boolean {
   }
 }
 
+/** Schaltet die Kamera-Infos für diesen Tab wieder aus. */
+function forgetDiagnostics(): void {
+  try {
+    window.sessionStorage.removeItem(DIAGNOSE_KEY);
+  } catch {
+    // Ohne Speicher galt nur die Adresse.
+  }
+}
+
 /** Ein Wert aus `getCapabilities()` oder `getSettings()` als kurzer Text. */
 function describeValue(value: unknown): string {
   if (value === undefined || value === null) {
@@ -119,18 +135,28 @@ function describeValue(value: unknown): string {
   return String(value);
 }
 
+/** Was die Ansicht selbst weiß: ihre Maße in CSS-Pixeln und ob sie als installierte App läuft. */
+export interface DiagnosticsPlace {
+  viewfinder: string;
+  frame: string;
+  screen: string;
+  installed: boolean;
+}
+
 /** Die Meldungen des Scanners als Text zum Ablesen (und Abschreiben) am Gerät. */
-export function describeDiagnostics(info: ScannerDiagnostics, build: string = formatBuild()): string {
+export function describeDiagnostics(info: ScannerDiagnostics, build: string = formatBuild(), place: DiagnosticsPlace | null = null): string {
   const caps = info.capabilities ?? {};
   const settings = info.settings ?? {};
   return [
     `Stowly ${APP_VERSION}${build !== "" ? `, Stand ${build}` : ""}`,
-    `iPhone/iPad erkannt: ${info.apple_mobile ? "ja" : "nein"}`,
+    `iPhone/iPad erkannt: ${info.apple_mobile ? "ja" : "nein"}${place ? ` · installierte App: ${place.installed ? "ja" : "nein"}` : ""}`,
     `Erkennung: ${info.engine ?? "–"} · zuletzt ${describeValue(info.detect_ms.last)} ms · Mittel ${describeValue(info.detect_ms.average)} ms`,
     `Kamera: ${info.camera ?? "–"}`,
     `Wahl: ${info.camera_choice ? CAMERA_CHOICE_TEXTS[info.camera_choice] : "–"}`,
     `Kameras: ${info.cameras.length > 0 ? info.cameras.join(" | ") : "–"}`,
     `Bild: ${info.video ?? "–"} · Ausschnitt ${describeValue(info.frame)} · angezeigt ${info.display ?? "–"}`,
+    `Bildgrößen bisher: ${info.sizes.length > 0 ? info.sizes.join(" → ") : "–"} · neu gesetzt: ${String(info.nudges)}×`,
+    ...(place ? [`Fläche: ${place.viewfinder} · Rahmen ${place.frame} · Bildschirm ${place.screen}`] : []),
     `Bilder je Sekunde: ${describeValue(info.fps)} · Kamera geöffnet: ${String(info.starts)}× · ${info.paused ? "angehalten" : "wertet aus"}`,
     `Zoom möglich: ${describeValue(caps.zoom)}`,
     `Zoom eingestellt: ${describeValue(settings.zoom)}`,
@@ -139,19 +165,34 @@ export function describeDiagnostics(info: ScannerDiagnostics, build: string = fo
   ].join("\n");
 }
 
-/** Anzeige für `?diagnose`: einmal je Sekunde neu, solange die Ansicht offen ist. */
-function Diagnostics({ scanner }: { scanner: Scanner | null }) {
+interface DiagnosticsProps {
+  scanner: Scanner | null;
+  viewfinder: RefObject<HTMLElement | null>;
+  frame: RefObject<HTMLElement | null>;
+  installed: boolean;
+  onHide: () => void;
+}
+
+/** Die Kamera-Infos: einmal je Sekunde neu, solange die Ansicht offen ist. */
+function Diagnostics({ scanner, viewfinder, frame, installed, onHide }: DiagnosticsProps) {
   const [text, setText] = useState("");
   useEffect(() => {
-    const update = () => setText(scanner ? describeDiagnostics(scanner.diagnostics()) : "Der Scanner startet …");
+    const size = ({ current }: RefObject<HTMLElement | null>) => (current ? `${String(current.offsetWidth)} × ${String(current.offsetHeight)}` : "–");
+    const update = () => {
+      const place = { viewfinder: size(viewfinder), frame: size(frame), screen: `${String(window.innerWidth)} × ${String(window.innerHeight)}`, installed };
+      setText(scanner ? describeDiagnostics(scanner.diagnostics(), undefined, place) : "Der Scanner startet …");
+    };
     update();
     const timer = window.setInterval(update, 1000);
     return () => window.clearInterval(timer);
-  }, [scanner]);
+  }, [frame, installed, scanner, viewfinder]);
   return (
-    <pre className={styles.diagnostics} aria-label="Kamera-Infos">
-      {text}
-    </pre>
+    <div className={styles.diagnostics} role="group" aria-label="Kamera-Infos">
+      <Button size="sm" onClick={onHide}>
+        Ausblenden
+      </Button>
+      <pre>{text}</pre>
+    </div>
   );
 }
 
@@ -170,8 +211,8 @@ export function ScanPage() {
   const syncStatus = useLive(core.sync.status);
   const printJobs = useLive(core.data.printJobs, NO_JOBS);
   const shoppingItems = useLive(core.data.shoppingItems, NO_ITEMS);
-  // Die Scan-Ansicht liegt außerhalb des Rahmens der App und sieht dessen Hinweis „Neue Version"
-  // nicht: Wer nur scannt, bekäme eine neue Version sonst nie.
+  // Die Scan-Ansicht liegt außerhalb des Rahmens der App und sieht dessen Hinweis „Neue Fassung der
+  // App“ nicht: Wer nur scannt, bekäme sie sonst nie.
   const app = useLive(core.app.state);
   const [updating, setUpdating] = useState(false);
 
@@ -469,6 +510,7 @@ export function ScanPage() {
 
   const { videoRef, state, scanner } = useScanner({
     cameraId: prefs.scan_camera_id,
+    zoom: prefs.scan_zoom,
     onScan: (result) => void handleScan(result),
     onCameraChosen: (deviceId) => void core.prefs.update({ scan_camera_id: deviceId }).catch(() => undefined),
     paused: storeRequest !== null || manualOpen,
@@ -498,39 +540,8 @@ export function ScanPage() {
     };
   }, []);
 
-  // Der Rahmen zeigt den Ausschnitt, den die Erkennung auswertet.
   const viewfinderRef = useRef<HTMLDivElement>(null);
-  const [frameSize, setFrameSize] = useState<number | null>(null);
-  useEffect(() => {
-    const video = videoRef.current;
-    const box = viewfinderRef.current;
-    if (!video || !box) {
-      return undefined;
-    }
-    const update = () => {
-      const { videoWidth, videoHeight } = video;
-      if (!videoWidth || !videoHeight || !box.clientWidth || !box.clientHeight) {
-        setFrameSize(null);
-        return;
-      }
-      // Das Bild füllt die Fläche (object-fit: cover). Ragt der ausgewertete Ausschnitt über den
-      // sichtbaren Teil hinaus (Querformat-Kamera auf einem Hochformat-Bildschirm), bleibt der
-      // Rahmen im Bild.
-      const scale = Math.max(box.clientWidth / videoWidth, box.clientHeight / videoHeight);
-      const evaluated = Math.min(videoWidth, videoHeight) * CROP_FRACTION * scale;
-      setFrameSize(Math.round(Math.min(evaluated, box.clientWidth - 32, box.clientHeight - 32)));
-    };
-    video.addEventListener("loadedmetadata", update);
-    video.addEventListener("resize", update);
-    const observer = typeof ResizeObserver === "function" ? new ResizeObserver(update) : null;
-    observer?.observe(box);
-    update();
-    return () => {
-      video.removeEventListener("loadedmetadata", update);
-      video.removeEventListener("resize", update);
-      observer?.disconnect();
-    };
-  }, [videoRef]);
+  const frameRef = useRef<HTMLDivElement>(null);
 
   // Wischen über das Kamerabild wechselt zur Nachbarzone: mit einer Hand erreichbar.
   const swipe = useRef<{ x: number; y: number; at: number } | null>(null);
@@ -554,7 +565,9 @@ export function ScanPage() {
     }
   }
 
-  const diagnose = useMemo(wantsDiagnostics, []);
+  const [diagnose, setDiagnose] = useState(wantsDiagnostics);
+  /** Das Kamerabild ist zu sehen; bis dahin steht die Ladeanzeige. */
+  const showing = state.status === "running" && state.picture_ready;
   const problem = state.status === "error" && state.error ? CAMERA_PROBLEMS[state.error] : null;
   // Was aus den Etiketten des letzten Einlagerns geworden ist: Der Halbsatz folgt dem Zustellen.
   const labels = last?.kind === "stored" ? labelStatus(printJobs, last.jobIds) : null;
@@ -566,7 +579,15 @@ export function ScanPage() {
   const offer = removed !== null && removed.empty && shoppingEnabled(settings);
   const listed = offer && isOnShoppingList(removed.product_id, shoppingItems);
   const zoom = state.zoom;
-  const zoomTarget = zoom ? (zoom.value > 1.5 ? Math.max(1, zoom.min) : Math.min(2, zoom.max)) : 1;
+  const zoomed = zoom !== null && zoom.value >= 1.5;
+
+  /** Wechselt zwischen 1× und 2× und merkt es für dieses Gerät. */
+  async function toggleZoom() {
+    const next = zoomed ? 1 : 2;
+    if (await scanner?.setZoom(next)) {
+      await core.prefs.update({ scan_zoom: next }).catch(() => undefined);
+    }
+  }
 
   return (
     <main className={styles.page} data-scanner={state.status} data-engine={state.engine ?? undefined}>
@@ -581,17 +602,18 @@ export function ScanPage() {
               variant="primary"
               size="sm"
               busy={updating}
+              aria-label="Neue Fassung der App: neu laden"
               onClick={() => {
                 setUpdating(true);
                 void core.app.applyUpdate().finally(() => setUpdating(false));
               }}
             >
-              Neue Version
+              Neu laden
             </Button>
           ) : null}
           {state.status === "running" && zoom && zoom.max >= 1.5 ? (
-            <Button variant="ghost" size="sm" icon={<ZoomIn />} aria-label={`Zoom auf ${zoomTarget}-fach stellen`} onClick={() => void scanner?.setZoom(zoomTarget)}>
-              {`${zoom.value > 1.5 ? "2" : "1"}×`}
+            <Button variant="ghost" size="sm" icon={<ZoomIn />} aria-label={`Zoom auf ${zoomed ? "1" : "2"}-fach stellen`} onClick={() => void toggleZoom()}>
+              {zoomed ? "2×" : "1×"}
             </Button>
           ) : null}
           {state.status === "running" && state.torch.available ? (
@@ -625,11 +647,22 @@ export function ScanPage() {
       )}
 
       <div ref={viewfinderRef} className={styles.viewfinder} onPointerDown={onPointerDown} onPointerUp={onPointerUp} onPointerCancel={() => (swipe.current = null)}>
-        <video ref={videoRef} className={cx(styles.video, state.status !== "running" && styles.videoHidden)} muted playsInline aria-label="Kamerabild" />
-        {diagnose ? <Diagnostics scanner={scanner} /> : null}
-        {state.status === "running" ? (
+        <video ref={videoRef} className={cx(styles.video, !showing && styles.videoHidden)} muted playsInline aria-label="Kamerabild" aria-hidden={!showing} />
+        {diagnose ? (
+          <Diagnostics
+            scanner={scanner}
+            viewfinder={viewfinderRef}
+            frame={frameRef}
+            installed={app?.installed === true}
+            onHide={() => {
+              forgetDiagnostics();
+              setDiagnose(false);
+            }}
+          />
+        ) : null}
+        {showing ? (
           <>
-            <div className={styles.frame} style={frameSize ? { ["--frame-size" as string]: `${frameSize}px` } : undefined} aria-hidden="true" />
+            <div ref={frameRef} className={styles.frame} style={{ width: FRAME_SIZE, height: FRAME_SIZE }} aria-hidden="true" />
             {state.rescan ? (
               // Der Barcode von eben ist seit dem Dialog im Bild: Er öffnet ihn nicht von selbst wieder.
               <p className={cx(styles.hint, styles.closer)}>{RESCAN_HINT}</p>
@@ -641,7 +674,7 @@ export function ScanPage() {
             )}
           </>
         ) : null}
-        {state.status === "starting" || state.status === "idle" ? (
+        {!showing && state.status !== "error" ? (
           <div className={styles.center}>
             <Spinner size={28} label="Die Kamera wird geöffnet" />
           </div>

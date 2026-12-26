@@ -1,5 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { useLocation } from "react-router";
+import { useState, type FormEvent } from "react";
 
 import { formatTimestamp, isCoreError, ROUTES, useCore, type AiCheck, type AiConfig, type AiModel } from "@/contract";
 import { checkAiKey } from "@/contract/ai";
@@ -20,9 +19,6 @@ export const AI_PRIVACY =
 export const ANTHROPIC_CONSOLE = "https://console.anthropic.com/";
 
 const OFFLINE = "Dafür braucht es den Server, und der ist gerade nicht erreichbar.";
-
-/** Die Sprungziele dieses Abschnitts: der Abschnitt selbst und der Hinweis zum Datenschutz. */
-const ANCHORS: ReadonlySet<string> = new Set(["ki", "ki-datenschutz"]);
 
 /** Seit 0.8.0: wo die Vorschläge ein- und ausgeschaltet werden. */
 const FEATURES = { pathname: ROUTES.settings, hash: "#funktionen" };
@@ -312,18 +308,7 @@ export interface AiSectionProps {
  * „Was koche ich?“ zeigen die Einstellungen den Abschnitt gar nicht.
  */
 export function AiSection({ config }: AiSectionProps) {
-  const { hash } = useLocation();
   const features = useFeatures();
-
-  // Verweise wie /einstellungen#ki-datenschutz („Was genau?" bei den Vorschlägen): dorthin, sobald der Abschnitt steht.
-  useEffect(() => {
-    const target = decodeURIComponent(hash.replace(/^#/, ""));
-    const element = ANCHORS.has(target) ? document.getElementById(target) : null;
-    if (element && typeof element.scrollIntoView === "function") {
-      element.scrollIntoView({ block: "start" });
-    }
-  }, [hash]);
-
   const state = config.state;
   return (
     <Section title="KI-Vorschläge" id="ki" description="Rezeptideen von Claude für „Was koche ich?“, mit einem eigenen API-Schlüssel von Anthropic.">
@@ -357,7 +342,8 @@ export function AiSection({ config }: AiSectionProps) {
       ) : (
         <AiForm config={state.value} onSaved={config.set} />
       )}
-      <div id="ki-datenschutz">
+      {/* Sprungziel von „Was genau?" bei den Vorschlägen */}
+      <div id="ki-datenschutz" className={styles.anchor}>
         <Notice tone="neutral" icon={<ShieldCheckIcon />} title="Datenschutz">
           {AI_PRIVACY}
         </Notice>

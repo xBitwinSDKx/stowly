@@ -4,7 +4,17 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { PRINT_JOB_ERROR_CODES, PRINTER_ERROR_CODES, type HostHealth, type PrinterProblem, type PrinterStatus, type PrintJob, type ServiceNetwork } from "@/contract";
+import {
+  PRINT_JOB_ERROR_CODES,
+  PRINTER_ERROR_CODES,
+  type DriverStatus,
+  type HostHealth,
+  type PrinterContact,
+  type PrinterProblem,
+  type PrinterStatus,
+  type PrintJob,
+  type ServiceNetwork,
+} from "@/contract";
 import { createSampleData, DEVICE_IDS, PRINTER_IDS, sampleUuid, ZONE_IDS } from "@/mock";
 import { troubledPrinterStatus } from "@/mock/sample";
 
@@ -13,6 +23,7 @@ import { labelStatusText, labelStatusTone } from "./LabelStatus";
 import {
   certificateExpiry,
   certificateText,
+  contactText,
   describeHealth,
   describeRemoval,
   flushSummary,
@@ -64,8 +75,9 @@ describe("Zustand eines Druckers", () => {
   it("zeigt verbunden, bereit und Etiketten und beim Pi den Rechner", () => {
     const health = describeHealth(status(PRINTER_IDS.cellar), cellar, NOW.getTime());
     expect(health.level).toBe("ok");
-    expect(health.summary).toBe("bereit");
-    expect(health.stale).toBe(false);
+    // Zuletzt vor gut zwei Tagen gesehen: Das Urteil gilt für damals.
+    expect(health.summary).toBe("zuletzt bereit");
+    expect(health.stale).toBe(true);
     expect(health.facts.map((fact) => `${fact.label}: ${fact.value}`)).toEqual(["Drucker: verbunden", "Bereit: ja", "Etiketten: eingelegt"]);
     expect(health.host.map((fact) => fact.label)).toEqual(["Temperatur", "Leistung", "SD-Karte", "Overlay", "Arbeitsspeicher", "Läuft"]);
     expect(health.host.every((fact) => fact.tone === "ok" || fact.tone === "neutral")).toBe(true);
@@ -96,7 +108,7 @@ describe("Zustand eines Druckers", () => {
 
     const pi = describeHealth(status(PRINTER_IDS.cellar, troubled), cellar, NOW.getTime());
     expect(pi.level).toBe("trouble");
-    expect(pi.summary).toBe("Etiketten leer");
+    expect(pi.summary).toBe("zuletzt: Etiketten leer");
     // Zuletzt vor neun Tagen gesehen: kein Fehler, aber sichtbar.
     expect(pi.stale).toBe(true);
     expect(pi.errors).toEqual(["Es sind keine Etiketten eingelegt."]);
@@ -141,11 +153,60 @@ describe("Zustand eines Druckers", () => {
     expect(describeHealth(notReady, cellar, NOW.getTime())).toMatchObject({ level: "trouble", summary: "nicht bereit", errors: ["Die Klappe des Druckers ist offen."] });
   });
 
+  it("nennt den Stand nach einem Tag alt und stellt dem Urteil „zuletzt“ voran; „Zustand unbekannt“ bleibt", () => {
+    const ready: DriverStatus = { reachable: true, ready: true, media_detected: true, errors: [] };
+    const seen = (hours: number, driver: DriverStatus | null, host: HostHealth | null = null) => {
+      const entry: PrinterStatus = { printer_id: "x", observed_at: new Date(NOW.getTime() - hours * 3_600_000).toISOString(), boot_id: null, status: driver, host };
+      return describeHealth(entry, cellar, NOW.getTime());
+    };
+    expect(seen(24, ready)).toMatchObject({ stale: false, summary: "bereit" });
+    expect(seen(24.1, ready)).toMatchObject({ stale: true, summary: "zuletzt bereit" });
+    expect(seen(25, { ...ready, reachable: false, errors: ["offline"] }).summary).toBe("zuletzt nicht verbunden");
+    expect(seen(25, { ...ready, ready: false }).summary).toBe("zuletzt nicht bereit");
+    expect(seen(25, ready, { temperature_c: 72 }).summary).toBe("zuletzt bereit, mit Hinweisen");
+    expect(seen(25, { ...ready, media_detected: false }).summary).toBe("zuletzt: Etiketten leer");
+    expect(seen(25, ready, { storage_errors: 2 }).summary).toBe("zuletzt: Rechner auffällig");
+    expect(seen(25, null)).toMatchObject({ stale: true, summary: "Zustand unbekannt" });
+  });
+
   it("nennt die Laufzeit in Minuten, Stunden und Tagen", () => {
     expect(uptimeText(30)).toBe("seit 1 Minute");
     expect(uptimeText(45 * 60)).toBe("seit 45 Minuten");
     expect(uptimeText(5 * 3600)).toBe("seit 5 Stunden");
     expect(uptimeText(12.5 * 86_400)).toBe("seit 12 Tagen");
+  });
+});
+
+describe("Verbindung dieses Geräts zu einem Drucker", () => {
+  const ago = (hours: number) => new Date(NOW.getTime() - hours * 3_600_000).toISOString();
+  function text(changes: Partial<PrinterContact>, connection: "direct" | "server" = "direct", schema?: number): string | null {
+    const contact: PrinterContact = { printer_id: "x", state: null, problem: null, error: null, checked_at: null, reached_at: null, ...changes };
+    return contactText(contact, { connection }, schema, NOW.getTime());
+  }
+
+  it("sagt je Zustand, wie es um sie steht", () => {
+    expect(text({ state: "ready", reached_at: ago(0) })).toBe("Dieses Gerät: erreichbar und bereit.");
+    expect(text({ state: "not_ready", reached_at: ago(0) })).toBe("Dieses Gerät: erreichbar, aber nicht bereit.");
+    expect(text({ state: "unreachable", problem: "unreachable", reached_at: ago(2) })).toBe("Dieses Gerät: gerade nicht erreichbar, zuletzt erreicht vor 2 Stunden.");
+    expect(text({ state: "unreachable", problem: "unreachable" })).toBe("Dieses Gerät hat den Drucker noch nicht erreicht.");
+    // Noch nicht gefragt: nur, was von früher bekannt ist.
+    expect(text({ reached_at: ago(72) })).toBe("Dieses Gerät: zuletzt erreicht vor 3 Tagen.");
+    expect(text({})).toBeNull();
+  });
+
+  it("nennt den Grund dahinter, wenn er mehr sagt als „nicht erreichbar“", () => {
+    expect(text({ state: "not_ready", problem: "unknown_printer" })).toBe("Dieses Gerät: erreichbar, aber nicht bereit. Der Druckdienst kennt keinen Drucker mit diesem Namen.");
+    expect(text({ state: "not_ready", problem: "unavailable" }, "server")).toBe("Dieses Gerät: erreichbar, aber nicht bereit. Der Druckdienst des Servers läuft nicht.");
+    expect(text({ state: "not_ready", problem: "outdated" }, "direct", 3)).toBe("Dieses Gerät: erreichbar, aber nicht bereit. Der Druckdienst kann noch keine gedrehten Etiketten.");
+    expect(text({ state: "unreachable", problem: "permission", reached_at: ago(2) })).toBe(
+      "Dieses Gerät: gerade nicht erreichbar, zuletzt erreicht vor 2 Stunden. Der Browser hat den Zugriff auf das lokale Netzwerk abgelehnt.",
+    );
+    expect(text({ state: "unreachable", problem: "insecure_context" })).toBe("Dieses Gerät hat den Drucker noch nicht erreicht. Direktdruck geht nur über die HTTPS-Adresse.");
+    expect(text({ state: "unreachable", problem: "offline", reached_at: ago(3) }, "server")).toBe("Dieses Gerät: gerade nicht erreichbar, zuletzt erreicht vor 3 Stunden. Der Server ist nicht erreichbar.");
+    // Einen Grund, den diese App nicht kennt, sagt der Satz des Kerns.
+    expect(text({ state: "unreachable", problem: "etwas_neues" as PrinterProblem, error: "Satz des Kerns.", reached_at: ago(2) })).toBe(
+      "Dieses Gerät: gerade nicht erreichbar, zuletzt erreicht vor 2 Stunden. Satz des Kerns.",
+    );
   });
 });
 

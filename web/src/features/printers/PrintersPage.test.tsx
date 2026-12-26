@@ -48,6 +48,16 @@ function card(name: string): HTMLElement {
   return within(screen.getByRole("list", { name: "Drucker" })).getByRole("listitem", { name });
 }
 
+/** Das Abzeichen mit dem Urteil im Kopf einer Karte. */
+function badge(name: string): HTMLElement {
+  return card(name).querySelector(".level") as HTMLElement;
+}
+
+/** Die Zeile zur Verbindung dieses Geräts auf einer Karte; null, wenn keine dasteht. */
+function ownLine(name: string): HTMLElement | null {
+  return within(card(name)).queryByText(/^Dieses Gerät(:| hat den Drucker )/);
+}
+
 function section(name: string): HTMLElement {
   return screen.getByRole("region", { name });
 }
@@ -94,8 +104,10 @@ describe("Drucker", () => {
     const kitchen = card("Küche (Bild)");
     expect(kitchen).toHaveTextContent("am Server · Bild (PNG)");
     expect(kitchen).toHaveTextContent("Standarddrucker");
-    expect(kitchen).toHaveTextContent("bereit");
-    expect(kitchen).toHaveTextContent(/Zuletzt gesehen (gerade eben|vor einer Minute|vor \d Minuten)/);
+    expect(badge("Küche (Bild)")).toHaveTextContent(/^bereit$/);
+    expect(badge("Küche (Bild)")).toHaveClass("success");
+    // Den Drucker am Server sieht der Server selbst: Da steht kein Gerät.
+    expect(kitchen).toHaveTextContent(/Zuletzt gesehen (gerade eben|vor einer Minute|vor \d Minuten) \(/);
     expect(within(kitchen).getByLabelText("Zustand des Druckers")).toHaveTextContent("Druckerverbunden");
 
     const cellar = card("Keller (Pi)");
@@ -110,7 +122,12 @@ describe("Drucker", () => {
     expect(cellar).toHaveTextContent("Keller");
     expect(cellar).toHaveTextContent("Gefrierschrank");
     // 2,2 Tage zurück: nach Kalendertagen des Geräts zwei, kurz nach Mitternacht drei (`timeAgo`).
-    expect(cellar).toHaveTextContent(/Zuletzt gesehen vor [23] Tagen/);
+    expect(cellar).toHaveTextContent(/Zuletzt gesehen vor [23] Tagen durch „Handy Küche“ \(/);
+    // Der Stand ist alt: Ob der Drucker noch bereit ist, sagt das Abzeichen nicht.
+    expect(badge("Keller (Pi)")).toHaveTextContent(/^zuletzt bereit$/);
+    expect(badge("Keller (Pi)")).toHaveClass("neutral");
+    expect(cellar).toHaveTextContent("Stand ist alt");
+    expect(kitchen).not.toHaveTextContent("Stand ist alt");
     expect(within(cellar).getByLabelText("Zustand des Druckers")).toHaveTextContent("Etiketteneingelegt");
     const host = within(cellar).getByLabelText("Zustand des Rechners");
     expect(host).toHaveTextContent("Temperatur51 °C");
@@ -127,11 +144,13 @@ describe("Drucker", () => {
     renderApp({ scenarios: ["printer-trouble"] }, ROUTES.printers);
     await ready();
     const kitchen = card("Küche (Bild)");
-    expect(kitchen).toHaveTextContent("nicht verbunden");
+    expect(badge("Küche (Bild)")).toHaveTextContent(/^nicht verbunden$/);
+    expect(badge("Küche (Bild)")).toHaveClass("danger");
     expect(kitchen).toHaveTextContent("Der Drucker ist aus oder nicht verbunden.");
 
     const cellar = card("Keller (Pi)");
-    expect(cellar).toHaveTextContent("Etiketten leer");
+    expect(badge("Keller (Pi)")).toHaveTextContent(/^zuletzt: Etiketten leer$/);
+    expect(badge("Keller (Pi)")).toHaveClass("neutral");
     expect(cellar).toHaveTextContent("Zuletzt gesehen vor 9 Tagen");
     expect(cellar).toHaveTextContent("Stand ist alt");
     expect(cellar).toHaveTextContent("Es sind keine Etiketten eingelegt.");
@@ -447,6 +466,94 @@ describe("Verbindung prüfen", () => {
     await ready();
     await userEvent.click(within(card("Keller (Pi)")).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
     expect(await within(card("Keller (Pi)")).findByRole("alert")).toHaveTextContent("Diesen Drucker gibt es nicht mehr.");
+  });
+});
+
+describe("Verbindung dieses Geräts (seit 0.9.0)", () => {
+  const UNREACHABLE = "Dieses Gerät: gerade nicht erreichbar, zuletzt erreicht vor 2 Stunden.";
+  const READY = "Dieses Gerät: erreichbar und bereit.";
+
+  async function probe(name: string): Promise<void> {
+    await userEvent.click(within(card(name)).getByRole("button", { name: `Verbindung prüfen: ${name}` }));
+  }
+
+  it("fragt beim Öffnen einmal leise nach und sagt das Ergebnis in einer Zeile über „Zuletzt gesehen“, ohne Kasten", async () => {
+    const core = mock();
+    const refresh = vi.spyOn(core.printers, "refresh");
+    const asked = vi.spyOn(core.printers, "probe");
+    renderWith(core);
+    await ready();
+    await waitFor(() => expect(ownLine("Keller (Pi)")).toHaveTextContent(UNREACHABLE));
+    expect(ownLine("Keller (Pi)")?.nextElementSibling).toHaveTextContent(/^Zuletzt gesehen/);
+    expect(ownLine("Küche (Bild)")).toHaveTextContent(READY);
+    expect(within(card("Keller (Pi)")).queryByRole("status")).not.toBeInTheDocument();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(asked).not.toHaveBeenCalled();
+  });
+
+  it("nennt jeden Zustand, mit dem Grund dahinter, wenn er mehr sagt", async () => {
+    const core = mock();
+    renderWith(core);
+    await ready();
+    const line = () => ownLine("Keller (Pi)")?.textContent;
+    await waitFor(() => expect(line()).toBe(UNREACHABLE));
+    act(() => core.control.setPiProblem("certificate"));
+    expect(line()).toBe(`${UNREACHABLE} Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.`);
+    act(() => core.control.setPiReachedAt(null));
+    expect(line()).toBe("Dieses Gerät hat den Drucker noch nicht erreicht. Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.");
+    act(() => core.control.setPiProblem("unknown_printer"));
+    expect(line()).toBe("Dieses Gerät: erreichbar, aber nicht bereit. Der Druckdienst kennt keinen Drucker mit diesem Namen.");
+    // Der Browser müsste erst fragen: Es bleibt bei dem, was von früher bekannt ist.
+    const today = new Date();
+    act(() => {
+      core.control.setPiProblem(null);
+      core.control.setLocalNetworkPermission("prompt");
+      core.control.setPiReachedAt(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 3, 12).toISOString());
+    });
+    expect(line()).toBe("Dieses Gerät: zuletzt erreicht vor 3 Tagen.");
+    act(() => core.control.setPiReachedAt(null));
+    expect(line()).toBeUndefined();
+    // Der große Kasten mit Rat bleibt „Verbindung prüfen“ vorbehalten.
+    expect(within(card("Keller (Pi)")).queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("nennt bei einem Druckdienst, der das Format nicht kann, was ihm fehlt", async () => {
+    const turned: LabelTemplatesInfo = { paper: "29", schema: 3, hashes: { package: "a1", zone: "b1" } };
+    const base = mock({ scenarios: ["pi-outdated", "at-pi"] });
+    renderWith({ ...base, labels: { ...base.labels, templates: async () => turned } });
+    await ready();
+    await waitFor(() => expect(ownLine("Keller (Pi)")?.textContent).toBe("Dieses Gerät: erreichbar, aber nicht bereit. Der Druckdienst kann noch keine gedrehten Etiketten."));
+  });
+
+  it("wiederholt direkt nach „Verbindung prüfen“ nicht dessen Ergebnis und meldet sich wieder, sobald es anders steht", async () => {
+    const core = mock();
+    renderWith(core);
+    await ready();
+    await waitFor(() => expect(ownLine("Keller (Pi)")).toHaveTextContent(UNREACHABLE));
+    await probe("Keller (Pi)");
+    expect(await within(card("Keller (Pi)")).findByText("Keller (Pi): Der Druckdienst antwortet auf keiner Adresse.")).toBeInTheDocument();
+    expect(ownLine("Keller (Pi)")).toBeNull();
+    // Dieses Gerät wechselt in das WLAN des Pi und prüft dort noch einmal …
+    act(() => core.control.setPiReachable(true));
+    expect(ownLine("Keller (Pi)")).toHaveTextContent(READY);
+    await probe("Keller (Pi)");
+    expect(await within(card("Keller (Pi)")).findByText("Drucker bereit.")).toBeInTheDocument();
+    expect(ownLine("Keller (Pi)")).toBeNull();
+    // … und verlässt es wieder.
+    act(() => core.control.setPiReachable(false));
+    expect(ownLine("Keller (Pi)")).toHaveTextContent("Dieses Gerät: gerade nicht erreichbar, zuletzt erreicht gerade eben.");
+  });
+
+  it("nennt nach „Verbindung prüfen“ dieses Gerät als das, das den Drucker zuletzt gesehen hat", async () => {
+    const core = renderApp({ scenarios: ["at-pi"] }, ROUTES.printers);
+    await ready();
+    const session = value(core.session.state);
+    const name = session.status === "signed_in" ? session.device.name : "";
+    await probe("Keller (Pi)");
+    await waitFor(() => expect(card("Keller (Pi)")).toHaveTextContent(`Zuletzt gesehen gerade eben durch „${name}“ (`));
+    // Der Stand ist frisch: Das Urteil trägt wieder seine Farbe.
+    expect(badge("Keller (Pi)")).toHaveTextContent(/^bereit$/);
+    expect(badge("Keller (Pi)")).toHaveClass("success");
   });
 });
 
@@ -981,9 +1088,11 @@ describe("Urteil aus Dienst und Drucker (seit 0.5.0)", () => {
     renderApp({ scenarios: ["pi-outdated"] }, ROUTES.printers);
     await ready();
     const cellar = card("Keller (Pi)");
-    // Ohne Abfrage, aus der Kopplung (`PairedPrinter.version`).
-    const notice = await within(cellar).findByText("Druckdienst 0.4.0 kann dieses Papier nicht.");
-    expect(notice.closest("[role=status]")).toHaveTextContent("Seine Etiketten bleiben ausstehend, bis der Pi neu gekoppelt ist");
+    // Ohne Abfrage spricht nur die zuletzt bekannte Version dafür, und die kann überholt sein.
+    const notice = await within(cellar).findByText("Der Druckdienst 0.4.0 (zuletzt bekannt) kann dieses Papier nicht.");
+    expect(notice.closest("[role=status]")).toHaveTextContent(
+      "Ist der Pi inzwischen neuer, genügt einmal „Verbindung prüfen“ mit einem Gerät in seinem WLAN. Wenn nicht, bleiben seine Etiketten ausstehend, bis er neu gekoppelt ist; falsch gedruckt wird nichts. Neu koppeln spielt den neuen Druckdienst ein, Token und Zuordnung bleiben.",
+    );
     await userEvent.click(within(cellar).getByRole("button", { name: "Neu koppeln" }));
     const dialog = screen.getByRole("dialog", { name: "Raspberry Pi koppeln" });
     expect(within(dialog).getByLabelText("Drucker")).toHaveDisplayValue("Vorhandenen Drucker übernehmen: Keller (Pi)");
@@ -996,7 +1105,9 @@ describe("Urteil aus Dienst und Drucker (seit 0.5.0)", () => {
     await userEvent.click(within(cellar).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
     await within(cellar).findByRole("button", { name: "Neu koppeln" });
     // Genau ein Hinweis: der aus der Abfrage.
-    expect(within(cellar).getAllByText("Druckdienst 0.4.0 kann dieses Papier nicht.")).toHaveLength(1);
+    const notice = within(cellar).getByText("Druckdienst 0.4.0 kann dieses Papier nicht.");
+    expect(notice.closest("[role=status]")).toHaveTextContent("Seine Etiketten bleiben ausstehend, bis der Pi neu gekoppelt ist; falsch gedruckt wird nichts. Neu koppeln spielt den neuen Druckdienst ein");
+    expect(cellar).not.toHaveTextContent("zuletzt bekannt");
   });
 
   it("führt im Abschnitt „Etiketten“ zur Gestaltung und nennt das Papier", async () => {
@@ -1682,15 +1793,42 @@ describe("Zertifikat und WLAN des Pi (seit 0.8.0)", () => {
     expect(warning).not.toHaveTextContent("vor dem letzten Koppeln");
   });
 
+  it("nimmt den Hinweis zum alten Druckdienst zurück, sobald „Verbindung prüfen“ den neuen antrifft, auch nach dem Neuladen", async () => {
+    const core = mock({ scenarios: ["pi-outdated"] });
+    renderWith(core);
+    await ready();
+    const outdated = () => within(card("Keller (Pi)")).queryByText(/Druckdienst .+ kann (dieses Papier nicht|noch keine gedrehten Etiketten)\./);
+    await waitFor(() => expect(outdated()).toHaveTextContent("Der Druckdienst 0.4.0 (zuletzt bekannt) kann dieses Papier nicht."));
+    // Am Pi läuft inzwischen 0.8.0, ohne dass er neu gekoppelt ist.
+    core.control.setPiVersion("0.8.0");
+    core.control.setPiReachable(true);
+    await userEvent.click(within(card("Keller (Pi)")).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
+    expect(await within(card("Keller (Pi)")).findByText("Die eingelegte Rolle passt nicht zum Papier des Haushalts.")).toBeInTheDocument();
+    expect(outdated()).not.toBeInTheDocument();
+    // Neu geladen ist das Ergebnis des Prüfens fort; die gesehene Version bleibt bekannt.
+    await comeBack(core);
+    expect(await screen.findByText("Papier: 29 mm endlos")).toBeInTheDocument();
+    expect(outdated()).not.toBeInTheDocument();
+  });
+
+  it("gibt keinen Hinweis, wenn ein anderes Gerät den neuen Druckdienst gesehen hat und nur die Kopplung noch den alten nennt", async () => {
+    const base = mock({ scenarios: ["pi-outdated"] });
+    const seen = value(base.data.printerStatus).map((entry) => ({ ...entry, version: "0.8.0" }));
+    await comeBack({ ...base, data: { ...base.data, printerStatus: { get: () => seen, subscribe: () => () => undefined } } });
+    expect((await base.setup.load()).paired_printers.map((entry) => entry.version)).toEqual(["0.4.0"]);
+    expect(await screen.findByText("Papier: 29 mm endlos")).toBeInTheDocument();
+    expect(card("Keller (Pi)")).not.toHaveTextContent("Druckdienst 0.4.0");
+  });
+
   it("sagt bei gedrehten Etiketten, was dem Druckdienst fehlt", async () => {
     const turned: LabelTemplatesInfo = { paper: "29", schema: 3, hashes: { package: "a1", zone: "b1" } };
     const base = mock({ scenarios: ["pi-outdated"] });
     const core: Core = { ...base, labels: { ...base.labels, templates: async () => turned } };
     renderWith(core);
     await ready();
-    // Ohne Abfrage aus der Kopplung (0.4.0) …
+    // Ohne Abfrage aus der zuletzt bekannten Version (0.4.0) …
     const cellar = card("Keller (Pi)");
-    expect(await within(cellar).findByText("Druckdienst 0.4.0 kann noch keine gedrehten Etiketten.")).toBeInTheDocument();
+    expect(await within(cellar).findByText("Der Druckdienst 0.4.0 (zuletzt bekannt) kann noch keine gedrehten Etiketten.")).toBeInTheDocument();
     cleanup();
     // … und nach dem Prüfen aus der frischen Angabe (0.7.1 kann nur 1 und 2).
     const old = mock();

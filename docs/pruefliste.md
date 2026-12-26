@@ -72,8 +72,12 @@ Die Kürzel in Klammern verweisen auf die Tabellen mit Befehl und erwartetem Erg
 - **14. teilweise, mit dem QL-570 statt QL-800:** Der Probedruck kam und sah gut aus. Offen: Umlaute und QR-Code genau ansehen, Deckel, Rolle, Kabel, Drucker aus und ein.
 - **Behoben** dabei: die falsche Meldung „Speicher nur lesbar" (`print/stowly_print/health.py`).
 
-**Stand 12.12.2026**, gemeldet aus einer weiteren Installation (Raspberry Pi Zero W mit Raspberry Pi OS Lite 32-bit, Trixie, armv6l, Python 3.13; Brother QL-600 mit 29-mm-Endlosrolle):
+**Stand 12.12.2026** (Raspberry Pi Zero W mit Raspberry Pi OS Lite 32-bit, Trixie, armv6l, Python 3.13; Brother QL-600 mit 29-mm-Endlosrolle):
 - **13. teilweise:** `install.sh` lief über den Kopplungsweg zweimal durch, mit Stowly 0.7.0 und 0.7.1, samt Erkennung des Druckers. Der Pi Zero W mit 32 Bit geht damit. Mehr unter AA.
+
+**Stand 26.12.2026**, am Gerät mit 0.8.0 (Pi Zero W, QL-600):
+- **13. teilweise:** `install.sh`, das Koppeln und die Erkennung des Druckers am USB laufen auf dem Pi Zero W auch mit 0.8.0. Offen: Rechte, Journal.
+- **15. teilweise:** Das eigene WLAN ist eingerichtet, das iPhone tritt ihm von selbst bei. Offen: Android, der WLAN-QR-Code.
 
 ## F. Direktdruck aus der App
 
@@ -85,6 +89,9 @@ Die Kürzel in Klammern verweisen auf die Tabellen mit Befehl und erwartetem Erg
   - Stolperstein: Der Schalter unter Zertifikatsvertrauenseinstellungen war aus. Safari ließ sich mit „trotzdem besuchen" täuschen, die App meldete „antwortet auf keiner Adresse" (`pi/README.md`, Abschnitt 2).
 - Danach dasselbe mit der App vom NAS (`https://<IP des NAS>:8443`, [`betrieb.md`](betrieb.md), Abschnitt 4.4): Drucker am iPhone angelegt, „Verbindung prüfen" klappte, das Etikett kam. Der Ursprung der App musste dafür in `origins` des Pi.
 - Offen: im Keller-WLAN, Android, die Gegenproben.
+
+**Stand 26.12.2026**, am iPhone mit 0.8.0 (Pi Zero W, QL-600):
+- **20. teilweise:** Im eigenen WLAN des Pi, ohne Verbindung zum Server, gescannt und eingelagert; jedes Etikett kam sofort. Offen: Android, „steht aus“ und das Drucken von selbst, die Gegenproben.
 
 - [ ] **17.** Über die HTTPS-Adresse der App einen Drucker „Direkt (Raspberry Pi)" anlegen: `https://10.71.83.1:8443`, `http://10.71.83.1:8080`, Token (T1). Im WLAN des Pi „Verbindung prüfen": Chrome fragt einmal nach dem Zugriff auf das lokale Netzwerk, erlauben. Erwartet: „erreicht über https://…"; die Karte zeigt den Rechner des Pi und „zuletzt gesehen".
 - [ ] **18.** Gegenproben (T5):
@@ -146,11 +153,14 @@ Die Kürzel in Klammern verweisen auf die Tabellen mit Befehl und erwartetem Erg
 ## K. Aktualisieren
 
 - [ ] **33.** Aktualisieren nach [`betrieb.md`](betrieb.md), Abschnitt 9: mit Docker Compose `docker compose pull` und `docker compose up -d`, per Mausklick „Update installieren“ in der App (E1–E3). In der App:
-  - Das Banner „Neue Version" erscheint nach dem nächsten Öffnen oder binnen einer Stunde, nicht mitten in einem Dialog.
-  - „Jetzt aktualisieren" lädt genau einmal neu; die Version steht unter Einstellungen → Über.
+  - Das Band „Neue Fassung der App“ (bis 0.8.0 „Neue Version“) erscheint nach dem nächsten Öffnen oder binnen einer Stunde, ab 0.9.0 gleich nach dem Update des Servers, nicht mitten in einem Dialog.
+  - „Neu laden“ (bis 0.8.0 „Jetzt aktualisieren“) lädt genau einmal neu; die Version steht unter Einstellungen → Über.
   - Zwei Tabs: Der im Hintergrund lädt von selbst neu. Ein sichtbarer bietet die neue Version an oder zeigt die Sperre „Stowly wurde aktualisiert" mit einer Schaltfläche zum Neuladen.
   - Danach offline jede Ansicht öffnen.
 - [ ] **34.** Pi: Overlay an, eine Probedatei ist nach dem Neustart verschwunden, aktualisieren trotz Schreibschutz, Overlay aus (U1–U4).
+
+**Stand 26.12.2026:**
+- **33. teilweise:** Der Server ließ sich in Docker von 0.7.1 auf 0.8.0 aktualisieren. Die Unterpunkte sind offen.
 
 ## L. Nach vier Wochen
 
@@ -479,7 +489,7 @@ Automatisch geprüft: Das Koppeln erkennt die Produktnummer 20c0 als QL-600 und 
 - [ ] **101.** Probedruck aus der App: endet „gedruckt“; die Karte nennt die Rolle (62 mm endlos).
 - [ ] **102.** Nach über einer Stunde ohne Druck noch einmal `lsusb -d 04f9:` (Q10). Fehlt er, hat er sich selbst ausgeschaltet; dann vor dem Drucken die Ein-Taste drücken oder die Abschaltung mit Brothers „Printer Setting Tool“ am PC abstellen.
 
-**Stand 12.12.2026**, gemeldet aus einer weiteren Installation (Pi Zero W wie unter E, QL-600 mit 29-mm-Endlosrolle, Stowly 0.7.1 in Docker hinter einem eigenen Reverse Proxy mit eigener CA):
+**Stand 12.12.2026** (Pi Zero W wie unter E, QL-600 mit 29-mm-Endlosrolle, Stowly 0.7.1 in Docker hinter einem eigenen Reverse Proxy mit eigener CA):
 - **98 und 100 sinngemäß:** Mit Stowly 0.7.1 erkennt das Koppeln den QL-600 (`04f9:20c0`) und trägt ihn ein; mit 0.7.0 kannte es ihn noch nicht.
 - **101 sinngemäß:** Der Probedruck aus der App kommt, die Karte zeigt „bereit".
 - **Davor** nannte die App den Pi unter allen drei Adressen „nicht erreichbar". Den Geräten fehlte das Vertrauen in die CA von Stowly, und die http-Adresse scheitert aus der HTTPS-App an Mixed Content. Abhilfe dort: ein Zertifikat der eigenen CA in `tls/pi.crt`. Neu koppeln überschreibt es bis 0.7.1; das und die pauschale Meldung ändert 0.8.0 (`docs/plan-0.8.md`, Teil 1).
@@ -494,6 +504,9 @@ Automatisch geprüft: Erkennt das Koppeln den Brother am USB, gilt sein Modell, 
 - [ ] **104.** Freiwillig, danach. Mit Schreibschutz vorher `sudo bash /opt/stowly-print/pi/overlay.sh off` und neu starten. Dann `sudo nano /etc/stowly-print/stowly-print.toml`, bei `address` `usb://04f9:2028` eintragen (die Nummer des alten QL-570) und mit eingeschaltetem QL-600 neu koppeln (Ablauf wie 100). Erwartet: „Am USB erkannt: Brother QL-600.“; vor dem Selbsttest der Hinweis „Am USB hängt ein Brother QL-600 (Produktnummer 20c0), doch in /etc/stowly-print/stowly-print.toml steht address = "usb://04f9:2028": …“ mit dem Rat zu `address = "usb://04f9"`; im Selbsttest „Testetikett: ok, übersprungen: Drucker meldet offline“; `model` und `address` in der Datei unverändert; die App meldet „Gekoppelt: QL-600 am Pi …“ ohne den Satz „Am Pi hing beim Koppeln kein Etikettendrucker am USB …“. Zurück: `address` wieder auf `usb://04f9` (steht bei `model` nicht schon `QL-600`, auch das eintragen), `sudo systemctl restart stowly-print`; ein Probedruck endet „gedruckt“. Mit Schreibschutz zuletzt `sudo bash /opt/stowly-print/pi/overlay.sh on` und neu starten.
 - [ ] **105.** Freiwillig, zur Seriennummer: auf dem Pi `for d in /sys/bus/usb/devices/*; do grep -qx 04f9 $d/idVendor 2>/dev/null && cat $d/serial 2>/dev/null; done` (so liest sie das Koppeln) und `sudo lsusb -v -d 04f9:20c0 | grep iSerial` (so liest sie der Treiber). Kommt aus der ersten Zeile nichts und zeigt lsusb `iSerial 0`, meldet der QL-600 keine; dann entfällt der Rest. Weichen die beiden ab, bitte melden. Sind sie gleich: wenn gewünscht, wie in 104 bei `address` `usb://04f9:20c0/<Nummer>` eintragen und neu koppeln. Erwartet: „Am USB erkannt: Brother QL-600.“, kein Hinweis zur Adresse, das Testetikett kommt. Danach zurück wie in 104 (`address` wieder `usb://04f9`, `sudo systemctl restart stowly-print`, mit Schreibschutz zuletzt `overlay.sh on`).
 
+**Stand 26.12.2026**, am Gerät mit 0.8.0 (Pi Zero W, QL-600):
+- **103 sinngemäß:** Das Koppeln erkennt den QL-600 am USB, der Drucker ist danach „bereit“. Offen: ob ein Hinweis zur Adresse erschien.
+
 ## AC. Kamera am iPhone (0.8.0)
 
 Automatisch geprüft, mit Attrappen der Kameras: Der Scanner erkennt die Hauptkamera an festen Namen oder am eindeutig kürzesten Namen der Rückkameras, auch mit Kameras in der Reihenfolge von WebKit und in einer anderen Sprache. Nennt die Liste keine Blickrichtung (Firefox, Safari vor 17), nimmt er nie die Frontkamera: Auf Französisch, Italienisch und Niederländisch erkennt er sie am Namen, sonst an der Blickrichtung ihrer Spur. Eine früher gemerkte Ultraweitwinkel-, Dual- oder Frontkamera ersetzt er beim ersten Start; „Kamera wechseln“ merkt er sich nicht. Verraten die Namen nichts (Android), bleibt es wie bisher: die gemerkte Kamera, sonst die des Browsers, und nur wenn diese nicht taugt, eine nach Fähigkeiten. Eine gemerkte Frontkamera ersetzt er dabei auch, wenn die Liste keine Blickrichtung nennt: Er erkennt sie an ihrer Spur oder am Namen. Nennt die Liste nur eine Rückkamera (etwa Chrome mit „camera2 0“ und „camera2 1“), gilt sie als Hauptkamera; „Wahl:“ zeigt dann „Hauptkamera, erkannt am kürzesten Namen der Rückkameras“, auch nach einer früher gemerkten Frontkamera. Ein Laptop mit nur einer Kamera bleibt bei ihr. Die echten Namen unter iOS 27 und die Frage nach der Kamera zeigt erst das Gerät ([`recherche.md`](recherche.md), Abschnitt 1).
@@ -501,7 +514,7 @@ Automatisch geprüft, mit Attrappen der Kameras: Der Scanner erkennt die Hauptka
 - [ ] **106.** iPhone, am besten ein Pro-Modell und eines mit Dual-Kamera, in Safari: `https://<NAS>:8443/scan?diagnose` öffnen und die Kamera erlauben. Erwartet unter „Kamera:“ die Hauptkamera, ohne Zusatz wie Triple, Dual, Ultra oder Tele, und unter „Wahl:“ „Hauptkamera, erkannt am Namen“ oder „Hauptkamera, erkannt am kürzesten Namen der Rückkameras“. Die Zeile „Kameras:“ bitte abschreiben und melden: Sie ergänzt die festen Namen. Wenn möglich einmal mit der Sprache Englisch am iPhone wiederholen: erwartet unter „Kamera:“ „Back Camera“.
 - [ ] **106a.** In der Web-App, mit der schon unter 0.7 gescannt wurde (gemerkt ist dort am Pro-iPhone meist die Dual-Kamera): Das erste Scannen nach dem Update öffnet die Hauptkamera, mit „2×“ wie bisher; ein Barcode aus etwa 20 cm ist scharf. Dabei öffnet es einmal zwei Kameras nacheinander: Bitte melden, wie oft iOS nach der Kamera fragt.
 - [ ] **107.** Dort „Kamera wechseln“: „Wahl:“ zeigt „über „Kamera wechseln“, gilt bis zum Verlassen des Scanners“. Den Scanner verlassen und wieder öffnen (die Kamera-Infos bleiben in diesem Tab an): wieder die Hauptkamera wie in 106. `?diagnose=0` schaltet die Infos aus.
-- [ ] **108.** In der Web-App vom Home-Bildschirm scannen. Die Web-App startet immer auf der Startseite und hat keine Adresszeile; die Kamera-Infos gibt es deshalb nur in Safari. Erwartet:
+- [ ] **108.** In der Web-App vom Home-Bildschirm scannen. Eine Adresszeile hat sie nicht; die Kamera-Infos öffnet dort seit 0.9.0 Einstellungen → „Über“ → „Kamera-Infos“. Erwartet:
   - Beim ersten Scannen nach dem Start fragt iOS einmal nach der Kamera.
   - Den Scanner verlassen und wieder öffnen: keine neue Frage.
   - Stowly ganz schließen (im App-Umschalter nach oben wischen), neu öffnen und scannen: wieder genau eine Frage (WebKit-Fehler 327237). Fragt es öfter, bitte melden.
@@ -510,11 +523,15 @@ Automatisch geprüft, mit Attrappen der Kameras: Der Scanner erkennt die Hauptka
 - [ ] **110a.** Android, Chrome: `https://<NAS>:8443/scan?diagnose`. Erwartet unter „Wahl:“ „gemerkte Kamera; …“, „durch den Browser; …“ oder „nach Fähigkeiten; …“, bei nur einer Rückkamera in der Zeile „Kameras:“ „Hauptkamera, erkannt am kürzesten Namen der Rückkameras“, und das Bild ist das der Hauptkamera (nicht weitwinklig, ein Barcode aus etwa 20 cm scharf). Sonst bitte die Zeilen „Kamera:“ und „Kameras:“ melden.
 - [ ] **110b.** Freiwillig, Android mit Firefox: `https://<NAS>:8443/scan?diagnose`. Erwartet unter „Wahl:“ „gemerkte Kamera; …“, „durch den Browser; …“ oder „nach Fähigkeiten; …“, nie die Frontkamera. War dort unter 0.7 die Frontkamera gemerkt, steht beim ersten Scannen „durch den Browser; …“, danach „gemerkte Kamera; …“. Nennt die Zeile „Kameras:“ nur eine Rückkamera, steht jedes Mal „Hauptkamera, erkannt am kürzesten Namen der Rückkameras“. Bitte die Zeile „Kameras:“ melden.
 
+**Stand 26.12.2026**, am iPhone 14 Pro, App vom Home-Bildschirm (0.8.0):
+- Beim Öffnen des Scanners füllt der Rahmen mal die ganze Breite, mal ist er ein kleineres Rechteck. Wahrscheinliche Ursache ist kein Linsenwechsel: iOS liefert das Bild erst quer und dreht es kurz danach, und der Rahmen richtete sich nach der Größe des Bilds. 0.9.0 ändert das (149).
+- **106 bis 108** sind offen; welche Kamera läuft, zeigt ab 0.9.0 auch die Web-App (152).
+
 ## AD. Etiketten gedreht und übereinander (0.8.0)
 
 Automatisch geprüft: Ohne die neuen Angaben bleibt jede Vorlage Byte für Byte wie in 0.7.1. Gedrehte Etiketten werden Format 3; der Druckdienst 0.8.0 setzt es, einem älteren stellt die App sie nicht zu. Der QR-Code wird nie kleiner als die bisherige Stufe „klein“. Steht der Regler „Größe“ auf den Punkten einer Stufe, schickt die App die Stufe nur, wo deren Feld passt, sonst `module_px`; das entscheidet sie nach jedem Wechsel von Papier, Länge, Drehung oder Lage neu. Was nicht passt, lehnt der Server mit einem Satz und einem Vorschlag ab, der wirklich hilft. Packungs-ID und Einlagerdatum stehen nur dann in einer Zeile, wenn das Datum dort ungekürzt passt; der Server misst es wie beim Rendern. Die Packungs-ID misst er in ihrer kleinsten Schrift mit der breitesten möglichen ID, nicht nur mit „A2B3C“; so wird keine echte ID gekürzt. Am Gerät ungeprüft: Lage, Ränder und Schnitt auf einem echten QL, ob sich die kleinsten Codes scannen lassen, und Schrift von 2 mm auf Thermopapier.
 
-- [ ] **111.** Erst Stowly am NAS auf 0.8.0. Noch mit dem alten Druckdienst auf dem Pi die Gestaltung aus 112 speichern und eine Packung einlagern. Erwartet: Die Karte des Druckers zeigt „Druckdienst … kann noch keine gedrehten Etiketten.“ mit „Neu koppeln“, der Editor „Der Druckdienst … kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.“; das Etikett bleibt ausstehend, nichts druckt. Dann den Pi neu koppeln (Ablauf wie 100): So bekommt er den Druckdienst 0.8.0. Liegt auf ihm noch ein eigenes Zertifikat in `tls/` (wie in der Installation unter AA, Stand 12.12.), dabei 116: Das erste Koppeln hält dann an, und was hier und in 103 erwartet ist, gilt für das Koppeln nach `cert --own`. Nach „Verbindung prüfen“ ist die Meldung fort, und das ausstehende Etikett druckt gedreht (von selbst oder mit „Jetzt drucken“).
+- [ ] **111.** Erst Stowly am NAS auf 0.8.0. Noch mit dem alten Druckdienst auf dem Pi die Gestaltung aus 112 speichern und eine Packung einlagern. Erwartet: Die Karte des Druckers zeigt „Druckdienst … kann noch keine gedrehten Etiketten.“ mit „Neu koppeln“, der Editor „Der Druckdienst … kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.“ (seit 0.9.0 mit „(zuletzt bekannt)“, solange der Pi nicht gerade geantwortet hat); das Etikett bleibt ausstehend, nichts druckt. Dann den Pi neu koppeln (Ablauf wie 100): So bekommt er den Druckdienst 0.8.0. Liegt auf ihm noch ein eigenes Zertifikat in `tls/` (wie unter AA, Stand 12.12.), dabei 116: Das erste Koppeln hält dann an, und was hier und in 103 erwartet ist, gilt für das Koppeln nach `cert --own`. Nach „Verbindung prüfen“ ist die Meldung fort, und das ausstehende Etikett druckt gedreht (von selbst oder mit „Jetzt drucken“).
 - [ ] **112.** QL-600 mit der 29-mm-Endlosrolle. Unter Drucker → Abschnitt „Etiketten“ → „Etiketten gestalten“ für das Packungs-Etikett „Länge in mm“ auf etwa 50, „Um 90° drehen“ an und beim QR-Code „Lage“ „übereinander“. Passen die Felder nicht, sagt es die Vorschau; dann beim MHD eine kleinere „Schrift“ oder das kurze „Datum“ wählen. Speichern, eine Packung einlagern. Erwartet: Das Etikett steht hochkant wie in der Vorschau, nichts ist abgeschnitten, der Schnitt sitzt, und der QR-Code bucht die Packung beim Scannen aus.
 - [ ] **112a.** Wie 112, aber nur Packungs-ID und Einlagerdatum direkt nacheinander, beim Einlagerdatum das lange „Datum“, bei der Packungs-ID eine kleine „Schrift“. Erwartet: Steht das Datum neben der ID, ist es vollständig (ohne „…“); sonst steht es darunter, wie in der Vorschau.
 - [ ] **113.** Dasselbe mit „Lage“ „rechts“, den Regler „Größe“ auf den kleinsten Wert und eine Schrift von 2 mm: Der Code lässt sich mit beiden Handys scannen, und die Schrift ist lesbar.
@@ -523,17 +540,25 @@ Automatisch geprüft: Ohne die neuen Angaben bleibt jede Vorlage Byte für Byte 
 - [ ] **114.** Mit 62-mm-Rolle (wo vorhanden): gedreht und „übereinander“, die Länge etwa 60 mm; dazu einmal gedreht bei 29 mm Länge mit so wenigen Feldern, wie die Vorschau verlangt. Erwartet wie 112.
 - [ ] **115.** Ungedreht wie bisher: Ein Etikett ohne die neuen Angaben sieht aus wie unter 0.7.1.
 
+**Stand 26.12.2026**, am Gerät mit 0.8.0 (Pi Zero W, QL-600):
+- **111 teilweise:** Nach dem Update des Servers stand die Meldung auf der Karte. Nach dem Koppeln war sie mit „Verbindung prüfen“ fort, nach jedem Neuladen aber wieder da: Ohne frische Antwort kannte die App nur die Version vom Koppeln. Behoben in 0.9.0 (140). Offen: ob das ausstehende Etikett gedreht druckte.
+
 ## AE. Zertifikat des Pi (0.8.0)
 
 Automatisch geprüft: Ein eigenes Zertifikat außerhalb von `tls/` lässt das Koppeln stehen. Liegt in `tls/` eines, das nicht vom letzten Koppeln stammt, hält das Koppeln an, bevor es den Code einlöst, und nennt `cert --own` und `cert --stowly`. `/v1/health` meldet Herkunft, Aussteller und Ablauf. Nach dem Koppeln, auch auf einem anderen Gerät, warnt die App nicht mehr mit dem Ablauf, den der Pi vorher beim Prüfen gemeldet hat; ein eigenes Zertifikat bleibt, mit dem Zusatz, dass der Pi es vor dem letzten Koppeln gemeldet hat. Scheitert danach das Prüfen, nennt der Rat auch die CA von Stowly und bietet sie zum Laden an. Ein gelungenes Prüfen nach dem Koppeln nimmt Zusatz und Download wieder weg, auch nach „Weiter“ und „Zurück“ im Assistenten. Ein Pi mit 0.7.x fragt beim Koppeln sein installiertes Programm, nicht das aus dem Paket. Leitet ein Reverse Proxy auf den HTTPS-Port von Stowly weiter und setzt dabei eine der üblichen Kopfzeilen, gilt er als Reverse Proxy. Die App nennt die neuen Gründe „Zertifikat“ und „Mixed Content“ nach festen Regeln. Kommt die Einrichtung über einen Reverse Proxy und könnte der Browser beim Prüfen nach dem lokalen Netzwerk fragen, prüft sie erst auf „Prüfen“ und wartet dann bis zu 15 Sekunden. Ob die Browser so scheitern und fragen, wie die Regeln annehmen, zeigt erst das Gerät.
 
-- [ ] **116.** Nur wo ein eigenes Zertifikat noch in `tls/` liegt (wie in der Installation unter AA, Stand 12.12.), und zwar aus 111 heraus als erstes Koppeln mit Stowly 0.8.0: den Pi neu koppeln. Erwartet „Koppeln angehalten: [https] nutzt …“ mit beiden Befehlen. Konfiguration und Zertifikate sind unverändert, `install.sh` meldet es ohne „FEHLER“ (`echo $?` zeigt `3`), und der Code aus der App gilt weiter. Läuft auf dem Pi noch 0.7.x, installiert es vorher („Das installierte Programm kennt den Befehl cert noch nicht; …“) und endet mit „Angehalten (Meldung oben). Das Programm ist neu …“; die App zeigt dann weiter „Der Pi richtet sich ein …“. Hält es mit 0.7.x auf dem Pi stattdessen schon vor der Installation mit „Koppeln angehalten“ an, bitte melden; hat der Pi schon 0.8.0, ist genau das richtig. Den Befehl mit `--own` ausführen und noch einmal koppeln (derselbe Befehl, solange der Code gilt): läuft durch und meldet, dass HTTPS weiter das eigene Zertifikat nutzt ([`../pi/README.md`](../pi/README.md), S6 und S7).
+- [ ] **116.** Nur wo ein eigenes Zertifikat noch in `tls/` liegt (wie unter AA, Stand 12.12.), und zwar aus 111 heraus als erstes Koppeln mit Stowly 0.8.0: den Pi neu koppeln. Erwartet „Koppeln angehalten: [https] nutzt …“ mit beiden Befehlen. Konfiguration und Zertifikate sind unverändert, `install.sh` meldet es ohne „FEHLER“ (`echo $?` zeigt `3`), und der Code aus der App gilt weiter, solange der Dialog in Stowly offen bleibt. Läuft auf dem Pi noch 0.7.x, installiert es vorher („Das installierte Programm kennt den Befehl cert noch nicht; …“) und endet mit „Angehalten (Meldung oben). Das Programm ist neu …“; die App zeigt dann weiter „Der Pi richtet sich ein …“. Hält es mit 0.7.x auf dem Pi stattdessen schon vor der Installation mit „Koppeln angehalten“ an, bitte melden; hat der Pi schon 0.8.0, ist genau das richtig. Den Befehl mit `--own` ausführen und noch einmal koppeln (derselbe Befehl, solange der Code gilt): läuft durch und meldet, dass HTTPS weiter das eigene Zertifikat nutzt ([`../pi/README.md`](../pi/README.md), S6 und S7).
 - [ ] **117.** Ein eigenes Zertifikat nach `cert --own`: noch einmal neu koppeln. Erwartet: Es bleibt, und die Geräte erreichen den Pi weiter über HTTPS.
 - [ ] **118.** „Verbindung prüfen“ auf der Karte des Pi: Die Zeile „HTTPS“ nennt „eigenes Zertifikat (Aussteller …) bis …“ bzw. „Zertifikat von Stowly bis …“, oder „aus“.
 - [ ] **119.** Ein Handy, das der CA nicht vertraut, über die https-Adresse des Pi: „Verbindung prüfen“ nennt „Dieses Gerät vertraut dem Zertifikat des Pi nicht, oder HTTPS am Pi ist aus.“ `https://<Adresse des Pi>:8443/v1/health` in einem neuen Tab zeigt die Warnung des Browsers.
 - [ ] **120.** App über HTTPS, der Pi nur mit http-Adresse (die https-Adresse unter „Bearbeiten“ vorübergehend entfernen): In Safari nennt „Verbindung prüfen“ „Der Browser sperrt die http-Adresse des Pi.“ In Chrome ab 142 fragt Chrome stattdessen nach dem lokalen Netzwerk, und nach „Zulassen“ druckt es. Danach die https-Adresse wieder eintragen.
 - [ ] **120a.** Freiwillig, nur mit Reverse Proxy unter einem öffentlichen Namen (etwa über NAT-Loopback) und Android mit Chrome ab 142, die CA von Stowly installiert: Einrichtung → „Sichere Verbindung“. Erwartet: „Nicht geprüft, ob dieses Gerät der CA von Stowly vertraut.“ mit „Prüfen“; Chrome fragt nicht von selbst, auch nicht nach dem Wechsel in eine andere App und zurück. „Prüfen“ tippen, die Frage nach dem lokalen Netzwerk erst nach etwa 10 Sekunden mit „Zulassen“ beantworten: „Dieses Gerät vertraut der CA von Stowly.“ Bitte melden, ob Chrome die Frage stehen lässt, wenn man länger als 15 Sekunden wartet (dann „Nicht bestätigt …“, und „Erneut prüfen“ hilft).
 - [ ] **120b.** Freiwillig, nur mit einem Reverse Proxy, der auf den HTTPS-Port von Stowly weiterleitet (in DSM etwa Ziel HTTPS, `localhost`, 8443): Ein Gerät, das der CA von Stowly nicht vertraut, öffnet Stowly über den Proxy → Einrichtung → „Sichere Verbindung“. Erwartet: „… nicht über das HTTPS von Stowly, sondern über einen anderen Weg …“, darunter die Prüfung, die mit „Nicht bestätigt, dass dieses Gerät der CA von Stowly vertraut.“ endet. Steht dort „Scannen, Offline-Betrieb und Direktdruck gehen damit auf diesem Gerät.“, setzt der Proxy keine der üblichen Kopfzeilen: bitte melden, welcher Proxy.
+
+**Stand 26.12.2026**, am Gerät mit 0.8.0 (Pi Zero W, eigenes Zertifikat):
+- **116 erledigt:** Das erste Koppeln erkannte das eigene Zertifikat, hielt mit Exit-Code 3 an, bevor es etwas änderte, und nannte beide Befehle. Nach `cert --own` und demselben Befehl aus der App lief es durch.
+- **118 mit eigenem Zertifikat erledigt:** Die Karte nennt „eigenes Zertifikat (Aussteller …) bis …“ und Druckdienst 0.8.0.
+- **119** entfiel: Die Geräte vertrauten der eigenen CA schon.
 
 ## AF. WLAN des Pi (0.8.0)
 
@@ -546,6 +571,11 @@ Automatisch geprüft, nur mit Attrappen von NetworkManager, hostapd, dnsmasq, iw
 - [ ] **125.** Nur mit eigenem WLAN aus 0.7.x, ohne Netzwerkkabel (U5): nach dem Aktualisieren und dem nächsten Neustart dasselbe WLAN unter der Adresse aus dem Zertifikat statt 10.71.83.1. Eine von Hand eingetragene Adresse 10.71.83.1 geht dann nicht mehr.
 - [ ] **125a.** Nur mit eigenem WLAN aus 0.7.x und Netzwerkkabel im Heimnetz (U5a): `install.sh` meldet „… feste Adresse 10.71.83.1/24 wie bisher (…)“, und nach dem Neustart ist der Pi im eigenen WLAN weiter unter 10.71.83.1 erreichbar; Umschalten aus der App geht.
 - [ ] **125b.** Freiwillig, mit Netzwerkkabel im Heimnetz und gespeichertem eigenem WLAN ohne `--address` (R12): neu starten. Zählt: Der Pi bleibt im Heim-WLAN unter seiner Adresse dort, und die App nennt den Grund.
+
+**Stand 26.12.2026**, am Gerät mit 0.8.0 (Pi Zero W, eigenes Zertifikat):
+- **121 teilweise:** `install.sh` richtete den WLAN-Helfer von selbst ein („Heim-WLAN, gilt auch nach Strom aus und an“), das eigene WLAN kam mit `access-point.sh` dazu und läuft. Offen: der Weg hin und zurück aus der App.
+- **122 mit eigenem Zertifikat erledigt:** Das iPhone tritt dem WLAN des Pi von selbst bei und druckt dort (F, 20). Offen: mit dem Zertifikat von Stowly.
+- **123 bis 125b** sind offen.
 
 ## AG. Funktionen ein- und ausschalten (0.8.0)
 
@@ -572,6 +602,9 @@ Automatisch geprüft: Ein Zugang gilt nur für seine Art und nur zum Lesen; Ger�
 - [ ] **137a.** In einem zweiten Browser am PC anmelden und dort eine Kalender-Adresse anlegen. Dann am iPhone unter „Geräte“ diesen Browser abmelden: Der Dialog nennt die Adresse, schon angekreuzt; danach „„…“ ist abgemeldet; 1 Zugang gelöscht“, und die Adresse fehlt unter „Zugänge für andere Programme“.
 - [ ] **137b.** Freiwillig, nur wenn vor dem Update unter 0.7.x zurückgespielt wurde und unter „Zurückspielen“ noch „Rückgängig“ steht ([`betrieb.md`](betrieb.md), 8.3): einen Zugang anlegen und mit curl prüfen, dann „Rückgängig“. Erwartet: Stowly startet neu, alle Geräte bleiben angemeldet, curl bekommt weiter 200, und unter „Funktionen“ sind alle vier Schalter an.
 - [ ] **137c.** Im zweiten Browser am PC (137a) eine neue Kalender-Adresse anlegen und dort über das Geräte-Menü „Abmelden“ wählen: Die Rückfrage nennt die Adresse mit Namen und sagt, dass sie weiter gilt und wo sie sich löschen lässt. „Abbrechen“, dann die Adresse unter „Zugänge für andere Programme“ löschen.
+
+**Stand 26.12.2026**, mit 0.8.0:
+- **132 auf anderem Weg:** Homepage zeigt die Zahlen aus `/api/ha/summary` (`total`, `state`, `expired`) mit dem Sensor-Token aus [`betrieb.md`](betrieb.md), Abschnitt 18, im Widget `customapi`. Auch das geht. Offen: der Weg mit einem eigenen Zugang (23.3).
 
 ## AI. Entnehmen ohne Rückfrage (0.8.0)
 

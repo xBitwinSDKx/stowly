@@ -302,73 +302,138 @@
   }
 }
 
-/* ---------------------------------------------------------------- Karten (Handy) */
-.cards {
-  display: grid;
-  gap: var(--space-3);
-}
+/* ---------------------------------------------------------------- Zeilen (Handy) */
 
-.card {
+/* Eine Karte für die ganze Liste, darin eine Zeile je Produkt */
+.lines {
+  min-width: 0;
+  border: var(--border-width) solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
   overflow: hidden;
-  /* Wie die Chargen-Ansichten der Tabelle: Karten außerhalb des Bildschirms legt der Browser erst an, wenn sie in die Nähe kommen. */
+}
+
+.item {
+  /* Wie die Chargen-Ansichten der Tabelle: Zeilen außerhalb des Bildschirms legt der Browser erst an, wenn sie in die Nähe kommen. */
   content-visibility: auto;
-  contain-intrinsic-block-size: auto 10rem;
+  contain-intrinsic-block-size: auto var(--control-lg);
 }
 
-.cardMain {
-  display: grid;
-  gap: var(--space-3);
-  padding: var(--space-4);
+.item + .item {
+  border-top: var(--border-width) solid var(--color-border);
 }
 
-.cardTitle {
-  font-size: var(--text-lg);
+.selected + .item {
+  border-top-color: transparent;
 }
 
-/* Drei beschriftete Werte: Zone, Menge, kritischstes MHD */
-.values {
-  display: grid;
-  gap: var(--space-3);
-  grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.6fr) minmax(0, 1.25fr);
-  margin: 0;
-}
-
-.twoValues {
-  grid-template-columns: minmax(0, 0.6fr) minmax(0, 1.4fr);
-}
-
-.values > div {
-  display: grid;
-  gap: 2px;
-  align-content: start;
-  min-width: 0;
-}
-
-.values dt {
-  color: var(--color-text-muted);
-  font-size: var(--text-xs);
-  white-space: nowrap;
-}
-
-.values dd {
-  min-width: 0;
-  font-weight: var(--weight-medium);
-}
-
-.cardActions {
+.line {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  min-height: var(--control-lg);
+  padding-left: var(--space-2);
 }
 
-/* „Details" links, „Bearbeiten" und „Löschen" rechts: mit dem Daumen erreichbar */
-.cardActions > :global(:first-child) {
-  margin-right: auto;
+/* Die ganze Zeile ist der Knopf für die Details; nur „⋯“ liegt darüber. */
+.lineButton {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.lineButton:active {
+  background: var(--color-hover);
+}
+
+.lineButton:focus-visible {
+  box-shadow: inset 0 0 0 2px var(--color-accent);
+}
+
+/* So hoch wie die Zeile, auch mit der Maus: Daneben klappte jeder knappe Tipp die Details auf. */
+.line > .lineMenu {
+  position: relative;
+  z-index: 1;
+  flex: none;
+  align-self: stretch;
+  width: var(--touch-target);
+  height: auto;
+  /* Die Fläche zum Tippen ist breiter als die drei Punkte: Sie rückt an das Datum heran. */
   margin-left: calc(-1 * var(--space-2));
+  color: var(--color-text-muted);
 }
 
-/* In der Karte bleibt „+1" neben dem Namen der ersten Zone; der Name wird notfalls gekürzt. */
-.values .zones {
+.amount {
+  flex: none;
+  min-width: 2rem;
+  color: var(--color-text-muted);
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* Der Name bekommt, was übrig bleibt. */
+.what {
+  flex: 1;
+  min-width: 0;
+  padding: var(--space-1) 0;
+}
+
+/* Klein unter dem Namen, nur Schrift in ihrer Farbe: Mit Marke ist die Zeile so nicht höher als ohne. */
+.marks {
+  overflow: hidden;
+  font-size: var(--text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.what > .marks > :global(*) {
+  display: inline;
+  padding: 0;
+  background: none;
+}
+
+.what > .marks > :global(* + *) {
+  margin-left: var(--space-2);
+}
+
+.lineTitle {
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-normal);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Aufgeklappt steht der Name ganz da. */
+.itemOpen .lineTitle {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.when {
+  flex: none;
+}
+
+/* Aufgeklappt nennt jede Charge ihre Zone: Der Platz gehört dann dem Namen. */
+.itemOpen .zoneIcons {
+  display: none;
+}
+
+/* Wo das Produkt liegt, nur als Symbole der Zonen: Die Namen stehen auf den Zonen-Karten darüber und in den Details. */
+.zoneIcons {
+  flex: none;
   flex-wrap: nowrap;
-  gap: var(--space-2);
+  gap: 2px;
+}
+
+/* Auf den schmalsten Handys (320 px) bliebe neben Symbolen und Datum vom Namen fast nichts übrig. */
+@media (max-width: 22rem) {
+  .zoneIcons {
+    display: none;
+  }
 }

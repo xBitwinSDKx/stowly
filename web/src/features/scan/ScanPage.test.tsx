@@ -110,11 +110,12 @@ describe("Einlagern", () => {
     expect(within(dialog).getByText(/Verstanden: 25\.03\.2027/)).toBeInTheDocument();
     // Fünf Ziffern sind kein Datum.
     await user.type(date, "2");
-    expect(within(dialog).getByRole("alert")).toHaveTextContent("Noch kein gültiges Datum");
+    expect(date).toHaveAccessibleDescription(/Noch kein Datum/);
+    expect(date).not.toBeInvalid();
     expect(submit).toBeUnavailable();
     await user.clear(date);
     await user.type(date, "250327");
-    expect(within(dialog).getByText("Verstanden: 25.03.2027")).toBeInTheDocument();
+    expect(date).toHaveAccessibleDescription(/^Verstanden: 25\.03\.2027/);
 
     await user.click(within(dialog).getByRole("button", { name: "Eine Packung mehr" }));
     await user.click(within(dialog).getByRole("button", { name: "Eine Packung mehr" }));
@@ -334,6 +335,19 @@ describe("Menge", () => {
     expect(screen.getByRole("status", { name: "Menge für das nächste Einlagern: 3" })).toBeInTheDocument();
     await user.click(less);
     expect(screen.getByRole("status", { name: "Menge für das nächste Einlagern: 2" })).toBeInTheDocument();
+  });
+});
+
+describe("Neue Fassung der App", () => {
+  it("lässt sich hier neu laden: Den Hinweis im Rahmen der App sieht man beim Scannen nicht", async () => {
+    const { core, user } = setup({ scenarios: ["update"] });
+    const applyUpdate = vi.spyOn(core.app, "applyUpdate");
+    const reload = await screen.findByRole("button", { name: "Neue Fassung der App: neu laden" });
+    // „Neue Version“ meint die Version des Servers.
+    expect(reload).toHaveTextContent(/^Neu laden$/);
+    await user.click(reload);
+    expect(applyUpdate).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(reload).not.toBeInTheDocument());
   });
 });
 

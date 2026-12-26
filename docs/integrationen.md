@@ -242,14 +242,14 @@ Die Nutzlast ist JSON im Format „Declarative Web Push" (WebKit, Push API der W
 ```
 
 - **Titel:** Er sagt, worum es geht („MHD-Hinweis", „Testnachricht"), nie „Stowly". iOS setzt unter den Titel einer Web-App selbst eine Zeile „from" mit dem Namen der App, nicht abschaltbar und nicht übersetzt; Android nennt die App ohnehin. Ein Titel „Stowly" stünde dort doppelt (am iPhone gesehen: „Stowly from Stowly").
-- `navigate` ist absolut: der `origin` des Abos plus der Pfad aus `PUSH_PATHS` (`server/stowly/contract/api.py`, in der App `PUSH_PATHS` aus `api.gen.ts`): `/warnungen` für die Tagesnachricht, `/einstellungen` für die Testnachricht.
+- `navigate` ist absolut: der `origin` des Abos plus der Pfad aus `PUSH_PATHS` (`server/stowly/contract/api.py`, in der App `PUSH_PATHS` aus `api.gen.ts`): `/warnungen` für die Tagesnachricht, `/einstellungen` für die Testnachricht, `/einstellungen#aktualisierung` für eine neue Version (10.2; bis 0.8.0 `/einstellungen`).
 - Kein `mutable` und kein `app_badge`.
 - **Warum Declarative Web Push:** Safari ab iOS 18.4 zeigt solche Nachrichten selbst an, auch wenn der Service Worker einmal fehlt oder scheitert. Andere Browser geben dieselben Bytes als `push` an den Service Worker, der sie anzeigt.
 
 **Der Service Worker** (`web/src/sw.ts`, `web/src/core/push/worker.ts`):
 
 - `push`: JSON lesen; nur bei `web_push === 8030` und einem `notification.title` zeigt er `registration.showNotification(title, { body, lang, dir, tag, silent, data: { navigate } })`, sonst nichts.
-- `notificationclick`: Nachricht schließen. Das Ziel steht in `notification.navigate` (wo der Browser die Mitteilung selbst angezeigt hat), sonst in `data.navigate`, sonst gilt es nach der Kennung (`stowly-daily` → `/warnungen`, `stowly-test` → `/einstellungen`).
+- `notificationclick`: Nachricht schließen. Das Ziel steht in `notification.navigate` (wo der Browser die Mitteilung selbst angezeigt hat), sonst in `data.navigate`, sonst gilt es nach der Kennung (`stowly-daily` → `/warnungen`, `stowly-test` → `/einstellungen`, `stowly-update` → `/einstellungen#aktualisierung`).
   - Einem offenen Fenster der App schickt der Service Worker die Nachricht `{ type: "stowly:navigate", url }` (`NAVIGATE_MESSAGE` in `web/src/contract/routes.ts`) und holt es nach vorn; die App wechselt die Ansicht ohne Neuladen (`web/src/app/notificationNavigation.ts`).
   - `WindowClient.navigate` nimmt er bewusst nicht: Safari kennt es nicht, und es lädt neu.
   - Ohne Fenster, oder wenn das Fenster keine Nachricht annimmt, öffnet `clients.openWindow` das Ziel.
@@ -761,7 +761,7 @@ Der Server fragt GitHub nach dem neuesten Release, die App bietet es an, und ins
   - **Weiterleitungen** (3xx) folgt der Server nicht: „GitHub antwortet mit <Status>."
 - **Gespeichert** in `job_runs`, Aufgabe `update_check`, mit `scheduler.record_success` bzw. `record_failure`. Der Zustand (`state`) enthält `latest`, `latest_name`, `notes`, `published_at`, `url` und `notified`. So übersteht er einen Neustart.
 - **Push, einmal je Version:** Ist `latest` neuer als der Server und noch nicht gemeldet (`notified` ≠ `latest`), geht eine Nachricht an alle Abos des Haushalts:
-  - Titel „Neue Version", Text „Stowly X.Y.Z ist verfügbar.", Tag `stowly-update`, Ziel `/einstellungen`.
+  - Titel „Neue Version", Text „Stowly X.Y.Z ist verfügbar.", Tag `stowly-update`, Ziel `/einstellungen#aktualisierung`.
   - Danach gilt `notified` = `latest`, auch wenn Push nicht eingerichtet ist. Ein späteres Einschalten meldet so nichts nach.
 
 ### 10.3 Dateien in `/data/update`
@@ -802,6 +802,8 @@ Der Austausch zwischen Server (uid 10001) und Updater (root) läuft über Dateie
 
   Bei `installing`, `done` und `failed` kommen `state_version` und `state_at` aus `state`, bei `requested` aus `request`.
 - **Nie** darin: Pfade des Rechners, der Inhalt von `log`.
+
+**Der Hinweis in der App** (seit 0.9.0) braucht diesen Zustand nicht: Jede Antwort des Abgleichs nennt die neuere Version als `update_version` ([`sync-protokoll.md`](sync-protokoll.md), 6.4), unter derselben Bedingung wie `available`, aber nur bei eingeschalteter Suche und nicht, solange ein Update angefordert ist oder läuft. Hakt es (mit `state_message`) oder ist es gescheitert, steht die Version wieder da. Die App macht daraus am PC den Verweis „Version X.Y.Z verfügbar“ über „Abmelden“, am Handy einen Punkt am Menü-Knopf und die erste Zeile im Menü. Beide führen zu Einstellungen → „Aktualisierung“.
 
 ### 10.5 Anfordern
 

@@ -205,6 +205,37 @@ describe("Sync", () => {
     expect(delta.body.changes.packages).toEqual([old]);
   });
 
+  it("nennt ab 0.9.0 eine neuere Version, zum Zustand eines Druckers das Gerät und nimmt die Version des Druckdienstes an; davor nicht", async () => {
+    const server = new FakeServer({ now: () => new Date(AT) });
+    const network = createFakeNetwork(server);
+    const token = await login(network);
+    server.act({ type: "printer.create", printer_id: ID, name: "Pi", connection: "direct", direct: { urls: ["https://10.71.83.1:8443"], token: "t", printer: null } });
+    server.updateVersion = "0.9.1";
+    const report = (id: string, version?: string) =>
+      sync(network, token, {
+        protocol: PROTOCOL_VERSION,
+        dataset_id: server.datasetId,
+        cursor: server.rev,
+        sent_at: AT,
+        commands: [{ id, at: AT, type: "printer.report", printer_id: ID, boot_id: id, ...(version === undefined ? {} : { version }) }],
+        id_pool: { have: 300 },
+      });
+
+    const { body } = await report("3f2b8c1e-5a47-4d09-9b6e-0c1d2e3f4a01", "0.8.0");
+    expect(body.results).toMatchObject([{ status: "applied" }]);
+    expect(body.update_version).toBe("0.9.1");
+    // Ohne Kopplung kennt der Server keine Version.
+    expect(body.changes.printer_status).toMatchObject([{ printer_id: ID, device_name: server.deviceList[0]?.name, version: null }]);
+
+    server.serverVersion = "0.8.0";
+    const refused = await report("3f2b8c1e-5a47-4d09-9b6e-0c1d2e3f4a02", "0.8.0");
+    expect(refused.body.results).toMatchObject([{ status: "rejected", code: "invalid", message: expect.stringContaining("printer.report.version") }]);
+    expect(refused.body).not.toHaveProperty("update_version");
+    const older = await report("3f2b8c1e-5a47-4d09-9b6e-0c1d2e3f4a03");
+    expect(older.body.results).toMatchObject([{ status: "applied" }]);
+    expect(older.body.changes.printer_status).toEqual([{ printer_id: ID, observed_at: AT, boot_id: "3f2b8c1e-5a47-4d09-9b6e-0c1d2e3f4a03", status: null, host: null }]);
+  });
+
   it("weist falsche Anfragen mit dem Fehlerformat des Servers zurück", async () => {
     const server = new FakeServer({ now: () => new Date(AT) });
     const network = createFakeNetwork(server);

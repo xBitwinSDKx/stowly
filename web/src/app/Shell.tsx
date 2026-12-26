@@ -1,12 +1,13 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, ScrollRestoration, useLocation, useNavigate } from "react-router";
 
-import { isOpenItem, ROUTES, setupPath, useCore, useLive } from "@/contract";
+import { isOpenItem, PUSH_PATHS, ROUTES, setupPath, useCore, useLive } from "@/contract";
 import { useLogout } from "@/features/auth/logout";
+import { usePrinterReach, type PrinterReach } from "@/features/printers/reach";
 import { UnknownLabelsBanner } from "@/features/printers/UnknownLabels";
 import { useOpenLabels } from "@/features/printers/usePrinting";
 import { useStock } from "@/features/stock/useStock";
-import { summarizeSync, type SyncSummary } from "@/features/sync/status";
+import { availableUpdate, summarizeSync, type SyncSummary } from "@/features/sync/status";
 import { DESKTOP_QUERY, Logo, Menu, Notice, plural, useMediaQuery } from "@/ui";
 import { Badge, Button, ButtonLink, cx, IconButton, TextField } from "@/ui/base";
 import {
@@ -18,19 +19,24 @@ import {
   CloudCheckIcon,
   CloudIcon,
   CloudOffIcon,
+  DownloadIcon,
   HistoryIcon,
   LockOpenIcon,
   LogOutIcon,
   MenuIcon,
   MonitorIcon,
   PlusIcon,
+  PrinterCheckIcon,
   PrinterIcon,
+  PrinterOffIcon,
+  PrinterXIcon,
   RefreshIcon,
   SearchIcon,
   SettingsIcon,
   StatsIcon,
 } from "@/ui/icons";
 
+import { useAnchor } from "./anchor";
 import { primaryDestinations, secondaryDestinations } from "./destinations";
 import { useFeatures } from "./features";
 import { CONTENT_ID, refocusContent } from "./focus";
@@ -74,6 +80,39 @@ function SyncIndicator({ summary, compact }: { summary: SyncSummary; compact: bo
       {showCount ? (
         <Badge tone="warn" solid={compact} className={compact ? styles.counter : undefined}>
           {summary.pending}
+        </Badge>
+      ) : null}
+    </NavLink>
+  );
+}
+
+function PrinterGlyph({ tone, size = 18 }: { tone: PrinterReach["tone"] | undefined; size?: number }) {
+  switch (tone) {
+    case "ready":
+      return <PrinterCheckIcon size={size} aria-hidden="true" />;
+    case "not_ready":
+      return <PrinterXIcon size={size} aria-hidden="true" />;
+    case "unreachable":
+      return <PrinterOffIcon size={size} />;
+    default:
+      return <PrinterIcon size={size} aria-hidden="true" />;
+  }
+}
+
+/** Drucker-Anzeiger: ob dieses Gerät ihn erreicht, mit Zahl nur, wenn eigene Etiketten auf ihn warten; führt zu den Druckern. */
+function PrinterIndicator({ reach, compact }: { reach: PrinterReach; compact: boolean }) {
+  const attention = reach.waiting > 0;
+  return (
+    <NavLink
+      to={ROUTES.printers}
+      className={cx(styles.pill, compact ? styles.compact : styles.round, attention && styles.attention)}
+      aria-label={`Drucker: ${reach.label}${attention ? `, ${plural(reach.waiting, "Etikett wartet", "Etiketten warten")}` : ""}`}
+      title={reach.detail}
+    >
+      <PrinterGlyph tone={reach.tone} />
+      {attention ? (
+        <Badge tone="warn" solid className={styles.counter}>
+          {reach.waiting}
         </Badge>
       ) : null}
     </NavLink>
@@ -161,11 +200,15 @@ function SearchField({ desktop }: { desktop: boolean }) {
  * Der Rahmen der App nach dem Entwurf.
  *
  * Desktop: schmale Seitenleiste (Logo, Navigation, unten „Abmelden" und eine Reihe kleiner
- * Symbole), Kopfzeile mit Suchfeld, Sync-Anzeiger, der Pille „MHD-Warnungen" und dem Geräte-Menü.
- * Handy: Suchfeld und Menü-Symbol oben, unten mittig der schwebende Plus-Knopf zum Scannen.
+ * Symbole), Kopfzeile mit Suchfeld, Sync- und Drucker-Anzeiger, der Pille „MHD-Warnungen" und dem
+ * Geräte-Menü. Handy: Suchfeld, beide Anzeiger und Menü-Symbol oben, unten mittig der schwebende
+ * Plus-Knopf zum Scannen.
  *
  * Seit 0.8.0 fehlt überall, was unter „Funktionen" aus ist (`useFeatures`): „Was koche ich?", die
  * Einkaufsliste samt ihrer Zahl, die Statistik samt Symbol. Die Adressen bleiben und zeigen einen Hinweis.
+ *
+ * Seit 0.9.0 weist er auf eine neue Version des Servers hin (`availableUpdate`): am Desktop über „Abmelden",
+ * am Handy mit einem Punkt am Menü-Knopf und als erste Zeile im Menü.
  */
 export function Shell() {
   return (
@@ -178,14 +221,19 @@ export function Shell() {
 function ShellFrame() {
   useNotificationNavigation();
   useSetupAutoOpen();
+  useAnchor();
   const core = useCore();
   const logout = useLogout();
   const desktop = useMediaQuery(DESKTOP_QUERY);
   const session = useLive(core.session.state);
   const app = useLive(core.app.state);
-  const sync = summarizeSync(useLive(core.sync.status));
+  const status = useLive(core.sync.status);
+  const sync = summarizeSync(status);
+  const version = availableUpdate(status);
+  const update = version === null ? null : `Version ${version} verfügbar`;
   const { warnings, multiZone } = useStock();
   const labels = useOpenLabels();
+  const reach = usePrinterReach();
   const features = useFeatures();
   const openItems = useLive(core.data.shoppingItems)?.filter(isOpenItem).length ?? 0;
   const shopping = features.shopping ? openItems : 0;
@@ -229,7 +277,7 @@ function ShellFrame() {
       await core.app.applyUpdate();
     } finally {
       setUpdating(false);
-      // Lädt die App nicht neu (keine wartende Version mehr), ist der Hinweis samt Schaltfläche fort.
+      // Lädt die App nicht neu (keine wartende Fassung mehr), ist der Hinweis samt Schaltfläche fort.
       refocusContent();
     }
   }
@@ -276,6 +324,12 @@ function ShellFrame() {
             })}
           </nav>
           <div className={styles.sidebarEnd}>
+            {update !== null ? (
+              <Link to={PUSH_PATHS.update} className={styles.update}>
+                <DownloadIcon size={18} aria-hidden="true" />
+                <span>{update}</span>
+              </Link>
+            ) : null}
             <Button block icon={<LogOutIcon />} onClick={logout}>
               Abmelden
             </Button>
@@ -286,7 +340,13 @@ function ShellFrame() {
                 const label = open > 0 ? `${item.label}: ${plural(open, "Etikett offen", "Etiketten offen")}` : item.label;
                 return (
                   <NavLink key={item.to} to={item.to} className={({ isActive }) => cx(styles.quickLink, isActive && styles.active)} aria-label={label} data-tip={label}>
-                    {item.to === ROUTES.sync ? <SyncGlyph tone={sync.tone} size={20} /> : <item.icon size={20} aria-hidden="true" />}
+                    {item.to === ROUTES.sync ? (
+                      <SyncGlyph tone={sync.tone} size={20} />
+                    ) : item.to === ROUTES.printers ? (
+                      <PrinterGlyph tone={reach?.tone} size={20} />
+                    ) : (
+                      <item.icon size={20} aria-hidden="true" />
+                    )}
                     {item.to === ROUTES.warnings && warnings.total > 0 ? <span className={styles.dot} /> : null}
                     {item.to === ROUTES.sync && (sync.tone === "offline" || sync.tone === "error") ? <span className={styles.dot} /> : null}
                     {open > 0 ? (
@@ -306,7 +366,10 @@ function ShellFrame() {
         <header className={styles.header}>
           <SearchField desktop={desktop} />
           <div className={styles.headerEnd}>
-            <SyncIndicator summary={sync} compact={!desktop} />
+            <div className={styles.states}>
+              <SyncIndicator summary={sync} compact={!desktop} />
+              {reach ? <PrinterIndicator reach={reach} compact={!desktop} /> : null}
+            </div>
             {desktop ? (
               <>
                 <NavLink to={ROUTES.warnings} className={cx(styles.pill, styles.warnings)}>
@@ -340,8 +403,9 @@ function ShellFrame() {
                 </Menu>
               </>
             ) : (
-              <IconButton label="Menü" aria-haspopup="dialog" onClick={() => setMenuOpen(true)}>
+              <IconButton label={update === null ? "Menü" : `Menü, ${update}`} className={styles.menuButton} aria-haspopup="dialog" onClick={() => setMenuOpen(true)}>
                 <MenuIcon />
+                {update !== null ? <span className={cx(styles.dot, styles.menuDot)} /> : null}
               </IconButton>
             )}
           </div>
@@ -353,14 +417,14 @@ function ShellFrame() {
             tone="accent"
             role="status"
             icon={<RefreshIcon />}
-            title="Neue Version"
+            title="Neue Fassung der App"
             action={
               <Button size="sm" variant="primary" busy={updating} onClick={() => void applyUpdate()}>
-                Jetzt aktualisieren
+                Neu laden
               </Button>
             }
           >
-            Eine neue Version von Stowly ist geladen und wartet auf den Neustart.
+            Sie ist geladen und gilt, sobald Stowly neu geladen ist.
           </Notice>
         ) : null}
         {app?.secure_context === false ? (
@@ -404,7 +468,9 @@ function ShellFrame() {
           warnings={warnings.total}
           shopping={shopping}
           labels={labels}
+          reach={reach}
           sync={sync}
+          update={update}
           onLogout={() => {
             setMenuOpen(false);
             logout();

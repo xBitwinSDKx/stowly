@@ -59,7 +59,8 @@ export interface SchedulerDeps {
   auto?: boolean;
 }
 
-const DEFAULT_TIMERS: SchedulerTimers = {
+/** Die Zeitgeber des Browsers. */
+export const DEFAULT_TIMERS: SchedulerTimers = {
   set: (callback, delayMs) => setTimeout(callback, delayMs),
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 };

@@ -1,6 +1,7 @@
 .card {
   --card-color: var(--color-accent);
 
+  position: relative;
   display: grid;
   gap: var(--space-3);
   min-width: 0;
@@ -49,9 +50,12 @@
   line-clamp: 2;
 }
 
+/* Am Handy unten rechts, in der Reihe von „Status“: Der Name der Zone hat so die ganze Breite. */
 .icon {
+  position: absolute;
+  right: var(--space-4);
+  bottom: var(--space-3);
   display: inline-flex;
-  flex: none;
   color: var(--card-color);
 }
 
@@ -86,8 +90,24 @@
   font-weight: var(--weight-medium);
 }
 
+/* Auf den schmalsten Handys (320 px) derselbe schmalere Rand wie bei den Kennzahl-Karten. */
+@media (max-width: 22rem) {
+  .card {
+    padding: var(--space-3);
+  }
+
+  .icon {
+    right: var(--space-3);
+  }
+}
+
 @media (min-width: 48rem) {
   .card {
     padding: var(--space-4) var(--space-5);
+  }
+
+  .icon {
+    position: static;
+    flex: none;
   }
 }

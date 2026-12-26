@@ -14,7 +14,7 @@ export interface StatCardProps {
   note?: ReactNode;
   /** Farbe der Zahl und des Symbols. Vorgabe "default". */
   tone?: StatTone;
-  /** Kleines Symbol rechts oben, gedämpft oder in der Farbe des Tons. */
+  /** Kleines Symbol rechts, am Handy unten, sonst oben; gedämpft oder in der Farbe des Tons. */
   icon?: ReactNode;
   /** Macht die ganze Karte zum Verweis auf eine Ansicht. */
   to?: string;

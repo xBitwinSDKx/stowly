@@ -17,19 +17,23 @@ describe("Kamera-Infos (?diagnose)", () => {
       video: "1920 × 1080",
       frame: 864,
       display: "390 × 560",
+      sizes: ["1920 × 1080 (0 ms)", "1080 × 1920 (510 ms)"],
+      nudges: 3,
       fps: 30,
       starts: 1,
       paused: false,
       detect_ms: { last: 12.3, average: 10.5 },
     };
-    const text = describeDiagnostics(info, "14.11.2026, 01:15");
+    const text = describeDiagnostics(info, "14.11.2026, 01:15", { viewfinder: "393 × 564", frame: "314 × 314", screen: "393 × 852", installed: true });
     expect(text).toContain("Stowly 0.0.0-test, Stand 14.11.2026, 01:15");
-    expect(text).toContain("iPhone/iPad erkannt: ja");
+    expect(text).toContain("iPhone/iPad erkannt: ja · installierte App: ja");
     expect(text).toContain("Erkennung: worker · zuletzt 12.3 ms · Mittel 10.5 ms");
     expect(text).toContain("Kamera: Rückseitige Kamera");
     expect(text).toContain("Wahl: Hauptkamera, erkannt am Namen");
     expect(text).toContain("Kameras: Rückseitige Kamera | Rückseitige Ultraweitwinkel-Kamera");
     expect(text).toContain("Bild: 1920 × 1080 · Ausschnitt 864 · angezeigt 390 × 560");
+    expect(text).toContain("Bildgrößen bisher: 1920 × 1080 (0 ms) → 1080 × 1920 (510 ms) · neu gesetzt: 3×");
+    expect(text).toContain("Fläche: 393 × 564 · Rahmen 314 × 314 · Bildschirm 393 × 852");
     expect(text).toContain("Bilder je Sekunde: 30 · Kamera geöffnet: 1× · wertet aus");
     expect(text).toContain("Zoom möglich: min 1 · max 10 · step 0.1");
     expect(text).toContain("Zoom eingestellt: 1");
@@ -49,6 +53,8 @@ describe("Kamera-Infos (?diagnose)", () => {
         video: null,
         frame: null,
         display: null,
+        sizes: [],
+        nudges: 0,
         fps: null,
         starts: 0,
         paused: true,
@@ -74,6 +80,8 @@ describe("Kamera-Infos (?diagnose)", () => {
       video: null,
       frame: null,
       display: null,
+      sizes: [],
+      nudges: 0,
       fps: null,
       starts: 1,
       paused: false,

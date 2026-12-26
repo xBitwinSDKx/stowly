@@ -542,6 +542,7 @@ def test_printer_status_is_written_and_throttled(client, make_device, settings, 
     status = other.printer_status[printer_id]
     assert status["status"] == {"reachable": True, "ready": True, "media_detected": True, "errors": []}
     assert (status["boot_id"], status["host"]) == (service.boot_id, None)
+    assert (status["device_name"], status["version"]) == (None, None)
 
     # Unverändert und binnen einer Minute: nicht noch einmal.
     service.printers(fresh=True)

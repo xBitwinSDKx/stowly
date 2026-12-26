@@ -22,6 +22,8 @@ export interface PrintRuntime {
   flush(): Promise<DeliveryOutcome>;
   /** Der Anwender hat einen Drucker erreicht: zustellen, sofern der Kern von selbst zustellt. */
   afterProbe(): void;
+  /** Seit 0.9.0: die Drucker jetzt leise nachfragen (src/core/print/watch.ts). Wirft nicht. */
+  refresh(): Promise<void>;
   /**
    * Gleicht jetzt ab, bevor ein Aufruf den Druckdienst des Servers anspricht, der einen Drucker
    * oder ein Etikett erst nach dem Abgleich kennt. Wartet darauf höchstens

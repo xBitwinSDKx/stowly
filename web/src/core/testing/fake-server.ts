@@ -79,7 +79,7 @@
  *   (`updateSwitch` null). Statt GitHub zu fragen, nimmt die Nachbildung `githubRelease` (oder
  *   scheitert mit `githubError`); den Updater auf dem Rechner spielt der Test über
  *   `updaterSeenAt`, `updaterState` und `updateRequest` nach, die Dateien in `/data/update`.
- *   `current` ist `updateCurrent` (Vorgabe 0.1.0), nicht `FAKE_VERSION`. Es gibt keine
+ *   `current` ist `updateCurrent` (Vorgabe 0.1.0), nicht `serverVersion`. Es gibt keine
  *   planmäßige Abfrage (nur `checkGithub()`) und keinen Push zu einer neuen Version; die Sperre
  *   von `UPDATE_CHECK_MIN_GAP_S` gilt nur zwischen zwei Abfragen auf Knopfdruck.
  * - `GET /api/stats` (fake-stats.ts) rechnet die Monate in `timezone` der Nachbildung (Vorgabe
@@ -120,6 +120,9 @@
  *   Server, mit Höchstzahl (409) und 404. Die Lese-Schnittstelle selbst (`/api/read/v1/…`) gibt es
  *   nicht: `useReadToken` spielt einen Abruf nach und schreibt `last_used_at` (ohne die Minute Abstand).
  *   Ereignisse gibt es ohnehin keine.
+ * - `serverVersion` vor 0.9.0 spielt einen älteren Server: `printer.report` mit der Version des Druckdienstes
+ *   lehnt er ab, zum Zustand eines Druckers nennt er weder Gerät noch Version, und `update_version` fehlt in
+ *   seinen Antworten. Sonst steht dort `updateVersion`, wie der Test sie vorgibt, ohne Bezug zu `githubRelease`.
  *
  * Ohne DOM und ohne Node: Die Datei läuft in den Tests (jsdom) und im Entwicklungsserver.
  */
@@ -144,6 +147,7 @@ import {
   type BackupFile,
   type BackupStatus,
   type Changes,
+  type CmdPrinterReport,
   type Command,
   type CommandResult,
   type CookFailure,
@@ -174,6 +178,7 @@ import {
   type PiPairing,
   type PiPairingState,
   type Printer,
+  type PrinterStatus,
   type Product,
   type PushSubscriptionInput,
   type PushTestResult,
@@ -225,7 +230,6 @@ import { fakeStats } from "./fake-stats";
 import { Draft, EMPTY_TABLES, keyOf, TABLE_NAMES, type MutableTables, type TableName, type TableRows, type Tables } from "../tables";
 
 export const FAKE_PASSWORD = "stowly";
-export const FAKE_VERSION = "0.0.0-fake";
 /** Neuabruf bei Open Food Facts: je Barcode höchstens einmal in dieser Zeit (`LOOKUP_REFRESH_GAP_S`). */
 export const FAKE_REFRESH_GAP_MS = 60_000;
 
@@ -460,7 +464,7 @@ const COMMAND_FIELDS: Record<(typeof COMMAND_TYPES)[number], Record<string, Fiel
   },
   "printer.update": { printer_id: req(uuid), changes: req(object({ name: opt(text(1, 60)), server: opt(serverConfig), direct: opt(directConfig) })) },
   "printer.delete": { printer_id: req(uuid) },
-  "printer.report": { printer_id: req(uuid), boot_id: opt(nullable(text(0, 80))), status: opt(loose), host: opt(loose) },
+  "printer.report": { printer_id: req(uuid), boot_id: opt(nullable(text(0, 80))), status: opt(loose), host: opt(loose), version: opt(nullable(text(1, 40))) },
   "print.request": {
     job_id: req(uuid),
     kind: req(oneOf("package", "zone")),
@@ -558,6 +562,11 @@ function refusedBefore080(command: unknown): string | null {
   }
   const more = unknown.length > 1 ? ` und ${String(unknown.length - 1)} weitere` : "";
   return `Der Befehl entspricht nicht dem Vertrag: settings.update.changes.${unknown[0] ?? ""} (extra_forbidden)${more}.`;
+}
+
+/** Wie ein Server vor 0.9.0 einen `printer.report` mit der Version des Druckdienstes ablehnt. */
+function refusedVersion(command: unknown): string | null {
+  return isRecord(command) && command.type === "printer.report" && "version" in command ? "Der Befehl entspricht nicht dem Vertrag: printer.report.version (extra_forbidden)." : null;
 }
 
 /** Die Einstellungen, wie ein Server vor 0.8.0 sie liefert: ohne die Schalter. */
@@ -804,6 +813,8 @@ export interface FakePairing {
   printer_id: string | null;
   pi: PiInfo | null;
   origin: string;
+  /** Wann der Pi fertig war; null bis dahin. */
+  paired_at: string | null;
 }
 
 /** Was der Test beim Abschluss einer Kopplung vorgeben kann: was der Pi meldet. */
@@ -1141,6 +1152,10 @@ export class FakeServer {
    * lehnt sie ab, die Einstellungen gehen ohne sie hinaus, Zugänge für andere Programme kennt sie nicht.
    */
   before080 = false;
+  /** Die Version, die `/api/health` nennt. Vor 0.9.0 verhält sich die Nachbildung wie ein älterer Server (siehe Kopf). */
+  serverVersion = "0.9.0";
+  /** Seit 0.9.0: die neuere Version, die der Abgleich nennt (`SyncResponse.update_version`); null = keine. */
+  updateVersion: string | null = null;
 
   private tables: Tables = EMPTY_TABLES;
   /** Was der Server an der Einkaufsliste selbst schreibt (7.6), samt Sperren und Uhren. */
@@ -1164,6 +1179,8 @@ export class FakeServer {
   /** Wie die App die Schritte des Assistenten markiert hat (11.6). */
   private readonly setupSteps = new Map<SetupStepId, { state: SetupStepState; changed_at: string }>();
   private readonly pairings = new Map<string, FakePairing>();
+  /** Welches Gerät den Druckdienst eines Druckers zuletzt gesehen hat (`printer_status.device_id`); null = der Server selbst. */
+  private readonly seenBy = new Map<string, string | null>();
   /** Sicherung aus der App: Schalter (null = nie geschaltet: an), Uhrzeit, öffentliche Schlüssel. */
   private backupSwitch: boolean | null = null;
   private backupTimeApp: string | null = null;
@@ -2327,8 +2344,14 @@ export class FakeServer {
     }
     const notAfter = pi.not_after ?? new Date(this.now().getTime() + PI_CERT_DAYS * DAY_MS).toISOString();
     pairing.state = "paired";
+    pairing.paired_at = this.stamp();
     pairing.printer_id = printerId;
     pairing.pi = { hostname, addresses: [address], model, printer_found: model !== null, version: pi.version ?? "0.3.0", not_after: notAfter };
+    if (this.tables.printer_status.has(printerId)) {
+      // Zum Zustand des Druckers gehört ab jetzt die Version aus dieser Kopplung: Er geht noch einmal hinaus.
+      this.rev += 1;
+      this.revs.set(`printer_status:${printerId}`, this.rev);
+    }
     const printer = this.tables.printers.get(printerId);
     if (!printer) {
       throw new Error("Der Drucker ließ sich nicht anlegen.");
@@ -2526,7 +2549,7 @@ export class FakeServer {
       return { ...known, duplicate: true };
     }
     let result: CommandResult;
-    const problem = validateCommand(command) ?? (this.before080 ? refusedBefore080(command) : null);
+    const problem = validateCommand(command) ?? (this.before080 ? refusedBefore080(command) : null) ?? (this.since090() ? null : refusedVersion(command));
     if (problem !== null) {
       result = { id, status: "rejected", code: "invalid", message: problem, duplicate: false };
     } else {
@@ -2555,12 +2578,49 @@ export class FakeServer {
         rollback();
         result = { id, status: "rejected", code: outcome.code, message: REJECT_MESSAGES[outcome.code], duplicate: false };
       } else {
-        this.commit(draft, command as Command);
+        const done = command as Command;
+        this.commit(draft, done);
+        if (done.type === "printer.report" && draft.touched().length > 0) {
+          this.sighted(done, device, effectiveAt);
+        }
         result = { id, status: outcome.status, code: null, message: null, duplicate: false };
       }
     }
     this.results.set(id, result);
     return result;
+  }
+
+  private since090(): boolean {
+    const match = /^(\d+)\.(\d+)/.exec(this.serverVersion);
+    return match !== null && (Number(match[1]) > 0 || Number(match[2]) >= 9);
+  }
+
+  /** Ein Gerät hat einen Druckdienst gesehen. Seine Version gilt für die jüngste Kopplung, wenn die nicht später war. */
+  private sighted(command: CmdPrinterReport, device: FakeDevice | null, at: string): void {
+    this.seenBy.set(command.printer_id, device?.id ?? null);
+    const pairing = this.latestPairing(command.printer_id);
+    if (pairing?.pi && pairing.paired_at !== null && pairing.paired_at <= at && command.version != null) {
+      pairing.pi = { ...pairing.pi, version: command.version };
+    }
+  }
+
+  private latestPairing(printerId: string): FakePairing | null {
+    // Die Kopplungen stehen in der Reihenfolge ihres Entstehens.
+    return [...this.pairings.values()].filter((pairing) => pairing.state === "paired" && pairing.printer_id === printerId).at(-1) ?? null;
+  }
+
+  /** Der Zustand eines Druckers, wie er hinausgeht: mit dem jetzigen Namen des Geräts und der Version aus der Kopplung. */
+  private describeStatus(status: PrinterStatus): PrinterStatus {
+    const { version: _version, ...rest } = status;
+    if (!this.since090()) {
+      return rest;
+    }
+    const seenBy = this.seenBy.get(status.printer_id) ?? null;
+    return {
+      ...rest,
+      device_name: seenBy === null ? null : (this.devices.get(seenBy)?.name ?? null),
+      version: this.latestPairing(status.printer_id)?.pi?.version ?? null,
+    };
   }
 
   private commit(draft: Draft, command: Command): void {
@@ -2861,6 +2921,7 @@ export class FakeServer {
       has_more: page.has_more,
       id_pool: { grant, target: ID_POOL_TARGET },
       lookup_enabled: this.lookupEnabled,
+      ...(this.since090() ? { update_version: this.updateVersion } : {}),
     };
     return json(200, response);
   }
@@ -2889,7 +2950,7 @@ export class FakeServer {
         if (full && table === "shopping_items" && isExpiredShoppingItem(row as ShoppingItem, packageLimit)) {
           continue;
         }
-        pending.push({ rev, table, row });
+        pending.push({ rev, table, row: table === "printer_status" ? this.describeStatus(row as PrinterStatus) : row });
       }
     }
     if (this.tables.settings && this.settingsRev > from) {
@@ -3392,6 +3453,7 @@ export class FakeServer {
       printer_id: printerId,
       pi: null,
       origin: input.origin,
+      paired_at: null,
     };
     this.pairings.set(pairing.id, pairing);
     // Die HTTP-Adresse im Befehl: der Ursprung, wenn er http ist, sonst sein Host mit dem gelernten HTTP-Port.
@@ -3454,7 +3516,7 @@ export class FakeServer {
       if (this.healthPolls > 0) {
         this.healthPolls -= 1;
       }
-      const health: ServerHealth = { app: "stowly", status: "ok", version: FAKE_VERSION, protocol: this.protocol, time: this.stamp(), configured };
+      const health: ServerHealth = { app: "stowly", status: "ok", version: this.serverVersion, protocol: this.protocol, time: this.stamp(), configured };
       return json(200, health);
     }
     if (path === "/api/restore" || path.startsWith("/api/restore/")) {

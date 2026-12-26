@@ -218,9 +218,9 @@ export interface SyncStatus {
   phase: "idle" | "syncing" | "error";
   /**
    * Änderungen, die noch nicht beim Server angekommen sind. Gezählt werden Befehle, nicht
-   * Vorgänge: Drei Packungen eines neuen Produkts einzulagern sind vier. Vom Zustand eines
-   * direkten Druckers zählt höchstens eine ungesendete Meldung je Drucker: Eine neue ersetzt die
-   * ältere (docs/sync-protokoll.md, 9.1).
+   * Vorgänge: Drei Packungen eines neuen Produkts einzulagern sind vier. Seit 0.9.0 zählt eine
+   * wartende Meldung über einen Drucker (`printer.report`) nicht mit: Sie geht von selbst mit dem
+   * nächsten Abgleich hinaus, und niemand hat dafür etwas geändert.
    */
   pending: number;
   /** Letzter erfolgreicher Abgleich (Vertrags-Zeitstempel) oder null. */
@@ -242,6 +242,14 @@ export interface SyncStatus {
    * verspricht die Oberfläche kein Nachschlagen; siehe `willLookUp` (barcode.ts).
    */
   lookup_enabled: boolean | null;
+  /**
+   * Seit 0.9.0: die neuere Version, die der Server auf GitHub gefunden hat, laut der letzten Antwort
+   * eines Abgleichs; der Kern merkt sie sich über Neustarts. null = keine, die Suche ist aus, ein
+   * Update läuft, oder der Server nennt keine (vor 0.9.0). Ob die Oberfläche darauf hinweist,
+   * entscheidet `availableUpdate` (src/features/sync/status.ts): Nach dem Update steht die Version
+   * hier noch, bis der nächste Abgleich antwortet.
+   */
+  update_version: string | null;
 }
 
 /** Ein Befehl, den der Server nicht (oder nicht wie gewünscht) ausgeführt hat. */
@@ -989,6 +997,8 @@ export interface DevicePrefs {
   scan_vibration: boolean;
   /** Gemerkte Kamera (`MediaDeviceInfo.deviceId`) oder null = automatisch wählen. */
   scan_camera_id: string | null;
+  /** Zuletzt gewählter Zoom des Scanners (1 oder 2) oder null = automatisch: am iPhone 2×, sonst wie die Kamera. */
+  scan_zoom: number | null;
   /** Zuletzt gewählte Zone im Modus „gleichwertig" oder null. */
   scan_zone_id: string | null;
 }
@@ -998,6 +1008,7 @@ export const DEFAULT_DEVICE_PREFS: DevicePrefs = {
   scan_sound: true,
   scan_vibration: true,
   scan_camera_id: null,
+  scan_zoom: null,
   scan_zone_id: null,
 };
 
@@ -1094,7 +1105,51 @@ export interface PrinterProbe {
   error: string | null;
 }
 
+/**
+ * Seit 0.9.0: wie es um die Verbindung zwischen diesem Gerät und einem Drucker steht, nach dem letzten
+ * eigenen Kontakt (Druck, „Verbindung prüfen“, WLAN des Pi, leise Nachfrage). Bleibt auf dem Gerät; was
+ * irgendein Gerät zuletzt gesehen hat, steht in `data.printerStatus`.
+ */
+export interface PrinterContact {
+  printer_id: string;
+  /**
+   * - "ready": Der Druckdienst hat geantwortet, und der Drucker kann drucken; auch während eines Drucks
+   *   und wenn ein Netzwerkdrucker seinen Zustand nicht nennt.
+   * - "not_ready": Der Druckdienst (am Server: der Server) hat geantwortet, drucken geht aber nicht:
+   *   Drucker aus, ohne oder mit falscher Rolle, offen, dem Dienst unbekannt, oder der Druckdienst ist zu
+   *   alt für die Etiketten des Haushalts.
+   * - "unreachable": keine gültige Antwort.
+   * - null: in dieser Sitzung noch nicht gefragt, oder es ging nichts hinaus, weil der Browser erst fragen
+   *   müsste.
+   */
+  state: "ready" | "not_ready" | "unreachable" | null;
+  /** Warum der Druckdienst nicht benutzbar ist; null, wenn er es ist (auch wenn nur der Drucker nicht bereit ist). */
+  problem: PrinterProblem | null;
+  /** `problem` als Satz, als Rückfall für die Anzeige; sonst null. */
+  error: string | null;
+  /** Wann `state` festgestellt wurde (Geräteuhr); null, solange `state` null ist. */
+  checked_at: string | null;
+  /**
+   * Wann dieses Gerät den Druckdienst zuletzt erreicht hat (Geräteuhr), auf eine Stunde genau über
+   * Neustarts gemerkt, bis zum Abmelden; null = noch nie.
+   */
+  reached_at: string | null;
+}
+
 export interface PrintersApi {
+  /**
+   * Seit 0.9.0: je nicht gelöschtem Drucker der letzte eigene Kontakt, in der Reihenfolge von
+   * `data.printers`. Die App fragt von selbst nach: beim Start, wenn sie sichtbar wird, wenn der Server
+   * erreichbar wird oder wegfällt, und solange sie sichtbar ist alle paar Minuten. Dabei löst sie nie die
+   * Nachfrage des Browsers aus (docs/etiketten.md, 4.1).
+   */
+  readonly contacts: Live<PrinterContact[]>;
+  /**
+   * Seit 0.9.0: fragt die Drucker jetzt leise nach (für die Drucker-Seite beim Öffnen), außer sie haben in
+   * der letzten Minute geantwortet. Das Ergebnis steht in `contacts`. Wirft nicht und löst die Nachfrage
+   * des Browsers nicht aus; das tut nur `probe`.
+   */
+  refresh(): Promise<void>;
   /** @throws CoreError invalid */
   create(input: NewPrinter): Promise<Printer>;
   /** Nur die vorhandenen Schlüssel werden geändert. @throws CoreError not_found | invalid */

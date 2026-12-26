@@ -2,6 +2,23 @@
 
 Jede Version, die auf GitHub erscheint, steht hier. Der Abschnitt einer Version wird zum Text ihres Releases; die App zeigt ihn unter Einstellungen → Aktualisierung. Muss beim Umstieg etwas von Hand geschehen (Compose-Datei, Umgebungsvariablen, der Updater), steht es unter „Von Hand“.
 
+## 0.9.0
+
+Von Hand: nichts. Der Pi braucht für 0.9.0 keinen neuen Druckdienst. Wer eine Version überspringt, braucht zusätzlich deren Schritte „Von Hand“ (Releases auf GitHub).
+
+Der Drucker auf allen Geräten im Blick, der Bestand am Handy in einer Zeile je Produkt, ein Hinweis auf neue Versionen.
+
+- **Drucker neben der Wolke:** Ein Symbol zeigt, wie dieses Gerät den Drucker erreicht: Haken bereit, Kreuz nicht bereit, durchgestrichen nicht erreichbar. Eine Zahl daneben sind eigene Etiketten, die auf ihn warten.
+- **Wer den Drucker zuletzt sah:** Die App sieht jetzt von selbst nach dem Drucker und meldet, was sie sieht. Die Karte zeigt auf allen Geräten „Zuletzt gesehen … durch „<Gerät>““ mit den Angaben von da, auch am PC, der das WLAN des Pi nie erreicht. Dort erscheint es, sobald das meldende Gerät den Server wieder erreicht.
+- **Veraltete Warnung behoben:** „Druckdienst 0.7.1 kann noch keine gedrehten Etiketten“ kam nach jedem Neuladen wieder, obwohl der Pi neuer war. Jetzt genügt es, dass ein Gerät den Pi einmal gesehen hat; bis dahin steht „(zuletzt bekannt)“ dabei.
+- **Koppeln mit eigenem Zertifikat:** Den Dialog zu schließen, während der Pi sich einrichtet, bricht das Koppeln nicht mehr ab.
+- **Bestand am Handy:** Hochkant steht jedes Produkt in einer Zeile. „Details“, „Bearbeiten“ und „Löschen“ sind im Menü „⋯“; Löschen braucht dort zwei Tipps. Sortieren geht jetzt auch hochkant, und die Kacheln brechen nicht mehr unnötig um.
+- **Sortierung:** Jedes Gerät merkt sich seine.
+- **MHD beim Bearbeiten:** dasselbe Feld wie beim Einlagern, mit Komma auf der Tastatur und „Verstanden: …“ (`231227` wird 23.12.2027). Ein leeres Feld lässt das Datum jetzt stehen; entfernt wird es mit „MHD entfernen“.
+- **Kamera am iPhone:** Der Rahmen springt beim Öffnen nicht mehr. Das Bild erscheint erst, wenn iOS es gedreht hat, etwa eine Sekunde nach dem Öffnen; gescannt wird schon vorher. Welche Kamera läuft, zeigen die „Kamera-Infos“ unter Einstellungen → Über, jetzt auch in der Web-App.
+- **Zoom:** Der Scanner beginnt mit dem zuletzt gewählten.
+- **Neue Version:** Gibt es eine, steht es auf jeder Seite, am PC über „Abmelden“, am Handy als Punkt am Menü. Das Band für neue Dateien der App heißt jetzt „Neue Fassung der App“ mit „Neu laden“.
+
 ## 0.8.0
 
 Von Hand: Liegt am Pi ein eigenes Zertifikat in `tls/`, installiert das erste Koppeln mit 0.8.0 den neuen Druckdienst und hält dann an, bevor es Zertifikat oder Konfiguration ändert. Es nennt die Befehle zum Behalten (`cert --own`) und zum Ersetzen (`cert --stowly`); danach den Befehl aus der App noch einmal ausführen, mit einem neuen Code, falls er abgelaufen ist. Hat der Pi ein eigenes WLAN aus 0.7.x und kein Kabel, muss er zum ersten Koppeln noch wie bis 0.7.x ins Heim-WLAN (pi/README.md, „Neu koppeln“). Nach seinem Aktualisieren (Koppeln oder `install.sh --offline`) hat er im eigenen WLAN ab dem Neustart danach die Adresse aus dem Heim-WLAN statt 10.71.83.1; erst dann eine von Hand eingetragene Adresse 10.71.83.1 beim Drucker entfernen; SSH geht dann auch dort über die Heimnetz-Adresse. Hängt er beim Aktualisieren zugleich per Kabel im Heimnetz, bleibt es bei 10.71.83.1. Sonst nichts: Den neuen Druckdienst bekommt der Pi wie gewohnt beim nächsten Koppeln. Sicherungen aus 0.8.0 lassen sich nicht mehr in 0.7.x zurückspielen. Wer eine Version überspringt, braucht zusätzlich deren Schritte „Von Hand“ (Releases auf GitHub).

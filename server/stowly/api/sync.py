@@ -107,7 +107,7 @@ async def sync(request: Request, device: CurrentDevice, con: Db) -> Response:
         device_id=device["id"],
         frame=frame,
         received=received,
-        off_enabled=get_settings(request).off_enabled,
+        settings=get_settings(request),
     )
     worker = getattr(request.app.state, "off_worker", None)
     if worker is not None and outcome.lookup_pending:

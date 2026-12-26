@@ -10,7 +10,7 @@
  *
  * Ohne DOM: Diese Datei läuft auch im Service Worker.
  */
-import { MAX_COMMANDS_PER_SYNC, PROTOCOL_VERSION, type ServerHealth, type SyncRequest, type SyncResponse } from "@/contract/api.gen";
+import { MAX_COMMANDS_PER_SYNC, PROTOCOL_VERSION, type Command, type ServerHealth, type SyncRequest, type SyncResponse } from "@/contract/api.gen";
 import type { SessionDevice } from "@/contract/core";
 import { CoreError } from "@/contract/errors";
 
@@ -47,6 +47,28 @@ const MAX_ROUNDS = 20;
 const MAX_PAGES = 2_000;
 const MAX_RESTARTS = 3;
 
+/** Seit dieser Version kennt der Server `printer.report.version`. */
+const SEEN_VERSION_SINCE: readonly [number, number] = [0, 9];
+
+/**
+ * Der Befehl, wie ihn dieser Server versteht. Ein älterer (nach dem Zurückgehen auf eine frühere Version) lehnte
+ * `printer.report` mit der Version des Druckdienstes ganz ab: unbekannte Felder verbietet der Vertrag. Ohne sie
+ * nimmt er den Rest wie bisher. Wiederholt werden darf der Befehl so oder so: Es zählt seine Kennung.
+ */
+export function forServer(command: Command, serverVersion: string | null): Command {
+  if (command.type !== "printer.report" || command.version == null) {
+    return command;
+  }
+  const match = /^(\d+)\.(\d+)/.exec(serverVersion ?? "");
+  const [major, minor] = [Number(match?.[1] ?? 0), Number(match?.[2] ?? 0)];
+  if (major > SEEN_VERSION_SINCE[0] || (major === SEEN_VERSION_SINCE[0] && minor >= SEEN_VERSION_SINCE[1])) {
+    return command;
+  }
+  const rest = { ...command };
+  delete rest.version;
+  return rest;
+}
+
 interface RoundResult {
   report: SyncApplyReport;
   /** Zahl der in dieser Runde gesendeten Befehle. */
@@ -70,6 +92,8 @@ function toCoreError(error: unknown): CoreError {
 
 export class SyncEngine {
   private lastContactMs: number | null = null;
+  /** Die Version des Servers aus der letzten Prüfung; vor dem ersten Abgleich geht immer eine voraus. */
+  private serverVersion: string | null = null;
 
   constructor(private readonly deps: SyncEngineDeps) {}
 
@@ -83,6 +107,7 @@ export class SyncEngine {
     const health = await this.deps.api.health();
     // Antwortet er nicht, geht dem nächsten Abgleich wieder eine Prüfung voraus.
     this.lastContactMs = health ? this.deps.now().getTime() : null;
+    this.serverVersion = health?.version ?? this.serverVersion;
     this.deps.onHealth?.(health);
     return health;
   }
@@ -193,7 +218,7 @@ export class SyncEngine {
       dataset_id: full ? null : state.meta.dataset_id,
       cursor: full ? 0 : state.meta.cursor,
       sent_at: now().toISOString(),
-      commands: batch.map((entry) => entry.command),
+      commands: batch.map((entry) => forServer(entry.command, this.serverVersion)),
       // Auf einen vollständigen Abzug folgt immer `reset`, und der verwirft den Vorrat: Er zählt schon jetzt nicht mehr.
       id_pool: { have: full ? 0 : state.pool.length },
     };

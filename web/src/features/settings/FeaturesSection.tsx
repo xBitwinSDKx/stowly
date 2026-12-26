@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { useLocation } from "react-router";
+import { useState } from "react";
 
 import { FEATURE_SWITCHES, useCore, useLive, type Command, type HouseholdSettings, type SettingsChanges, type SyncProblem } from "@/contract";
 import { featuresOf } from "@/app/features";
@@ -8,9 +7,6 @@ import { Button, Switch } from "@/ui/base";
 import { WarningIcon } from "@/ui/icons";
 
 import styles from "./SettingsPage.module.css";
-
-/** Das Sprungziel des Abschnitts: Die Hinweise der ausgeschalteten Seiten führen hierher. */
-export const FEATURES_ANCHOR = "funktionen";
 
 /** Was jeder Schalter sagt: was verschwindet, wenn er aus ist. */
 export const FEATURE_HINTS = {
@@ -57,18 +53,9 @@ export interface FeaturesSectionProps {
 export function FeaturesSection({ settings, onChange }: FeaturesSectionProps) {
   const core = useCore();
   const problems = useLive(core.sync.problems);
-  const { hash } = useLocation();
   const [dismissing, setDismissing] = useState(false);
   const features = featuresOf(settings);
   const refused = refusedSwitches(problems ?? []);
-
-  // Die Hinweise der ausgeschalteten Seiten führen hierher; die Einstellungen zeichnen erst, wenn sie geladen sind.
-  useEffect(() => {
-    const element = hash === `#${FEATURES_ANCHOR}` ? document.getElementById(FEATURES_ANCHOR) : null;
-    if (element && typeof element.scrollIntoView === "function") {
-      element.scrollIntoView({ block: "start" });
-    }
-  }, [hash]);
 
   async function dismiss() {
     setDismissing(true);
@@ -84,7 +71,7 @@ export function FeaturesSection({ settings, onChange }: FeaturesSectionProps) {
   return (
     <Section
       title="Funktionen"
-      id={FEATURES_ANCHOR}
+      id="funktionen"
       description="Gilt für alle Geräte des Haushalts: auf diesem sofort, auf den anderen beim nächsten Abgleich. Gelöscht wird dabei nichts."
     >
       {refused.length > 0 ? (

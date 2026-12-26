@@ -1,4 +1,4 @@
-import { formatDate, type ExpiryState } from "@/contract";
+import { formatDate, formatDateShort, type ExpiryState } from "@/contract";
 
 import { cx } from "./base";
 import styles from "./ExpiryLabel.module.css";
@@ -14,6 +14,8 @@ export interface ExpiryLabelProps {
   days: number | null;
   /** Zusatz in Worten zeigen: „läuft in 9 Tagen ab". */
   detail?: boolean;
+  /** Das Jahr zweistellig („25.03.27“): für eine Zeile mit wenig Platz. */
+  short?: boolean;
   /** Text ohne MHD. Vorgabe „–". */
   emptyText?: string;
   className?: string;
@@ -23,7 +25,7 @@ export interface ExpiryLabelProps {
  * Ein MHD in der Farbe seiner Warnstufe: bald ablaufend in Bernstein,
  * abgelaufen als rotes Abzeichen mit Warnzeichen.
  */
-export function ExpiryLabel({ date, state, days, detail = false, emptyText = "–", className }: ExpiryLabelProps) {
+export function ExpiryLabel({ date, state, days, detail = false, short = false, emptyText = "–", className }: ExpiryLabelProps) {
   if (date === null) {
     return (
       <span className={cx(styles.expiry, styles.none, className)}>
@@ -33,15 +35,16 @@ export function ExpiryLabel({ date, state, days, detail = false, emptyText = "�
     );
   }
   const text = expiryText(state, days);
+  const shown = short ? formatDateShort(date) : formatDate(date);
   return (
     <span className={cx(styles.expiry, styles[state], className)}>
       {state === "expired" ? (
         <span className={cx(styles.badge, "tabular")}>
           <WarningIcon size={14} aria-hidden="true" />
-          {formatDate(date)}
+          {shown}
         </span>
       ) : (
-        <span className={cx(styles.date, "tabular")}>{formatDate(date)}</span>
+        <span className={cx(styles.date, "tabular")}>{shown}</span>
       )}
       {detail && text !== "" ? (
         <span className={styles.detail}>{text}</span>

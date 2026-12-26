@@ -5,7 +5,7 @@
  * Filter und Sortierung stehen in src/contract/core.ts. Jeder Wert hängt nur an „seiner"
  * Tabelle: Eine Änderung an den Zonen lässt die Packungen in Ruhe.
  */
-import type { HouseholdSettings } from "@/contract/api.gen";
+import type { HouseholdSettings, Printer } from "@/contract/api.gen";
 import type { DataApi } from "@/contract/core";
 import { compareShoppingItems } from "@/contract/shopping";
 
@@ -14,7 +14,7 @@ import { imageUrl } from "../images";
 import { derived } from "../live";
 import type { Store } from "../store";
 import { isExpiredJob, isExpiredPackage, isExpiredShoppingItem, PRINT_JOB_RETENTION_DAYS, retentionLimit } from "../sync/retention";
-import { Draft } from "../tables";
+import { Draft, type Tables } from "../tables";
 
 /** Rückfall, falls der Server je keine Einstellungen geliefert hat: die Vorgaben des Protokolls (3.4). */
 const DEFAULT_SETTINGS: HouseholdSettings = {
@@ -31,6 +31,11 @@ const DEFAULT_SETTINGS: HouseholdSettings = {
   stats_enabled: true,
   updated_at: "1970-01-01T00:00:00.000Z",
 };
+
+/** Die nicht gelöschten Drucker in der Reihenfolge der Anzeige. */
+export function activePrinters(tables: Tables): Printer[] {
+  return [...tables.printers.values()].filter((printer) => printer.deleted_at === null).sort((a, b) => a.name.localeCompare(b.name, "de"));
+}
 
 export function createDataApi(store: Store, ready: Promise<void>): DataApi {
   const state = store.state;
@@ -74,10 +79,7 @@ export function createDataApi(store: Store, ready: Promise<void>): DataApi {
     printers: derived(
       state,
       (s) => [s.loaded, s.view.printers],
-      (s) =>
-        s.loaded
-          ? [...s.view.printers.values()].filter((printer) => printer.deleted_at === null).sort((a, b) => a.name.localeCompare(b.name, "de"))
-          : undefined,
+      (s) => (s.loaded ? activePrinters(s.view) : undefined),
     ),
     printerStatus: derived(
       state,

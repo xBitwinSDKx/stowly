@@ -600,7 +600,8 @@ fi
 if [ "$PAIR_STATUS" -eq "$STOPPED" ]; then
   # Ohne Selbsttest und Testetikett: Gekoppelt ist nichts. Beides kommt mit dem nächsten Lauf, wenn das Koppeln
   # durchgeht.
-  stopped "Angehalten (Meldung oben). Das Programm ist neu und der Dienst läuft damit; Konfiguration und Zertifikate sind unverändert."
+  stopped "Angehalten (Meldung oben). Das Programm ist neu und der Dienst läuft damit; Konfiguration und Zertifikate sind unverändert." \
+    "Gekoppelt ist der Pi erst, wenn nach dem Schritt oben derselbe Befehl aus Stowly noch einmal durchläuft; der Code gilt ab dem ersten Lauf 30 Minuten."
 elif [ -n "$PAIR_SERVER" ]; then
   step "Selbsttest: HTTP, HTTPS, Rolle, Testetikett"
   "$PREFIX/venv/bin/python" -P -m stowly_print selftest \

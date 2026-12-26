@@ -192,12 +192,13 @@ describe("Anmeldung nach einer Sperre oder dem Abmelden", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Der Name des Geräts ist zu lang (höchstens 60 Zeichen).");
   });
 
-  it("bietet auch vor der Anmeldung an, auf eine neue Version zu wechseln", async () => {
+  it("bietet auch vor der Anmeldung an, eine neue Fassung der App zu laden", async () => {
     const core = renderApp({ scenarios: ["signed-out", "update"] });
     const applyUpdate = vi.spyOn(core.app, "applyUpdate");
-    expect(screen.getByText("Neue Version")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Jetzt aktualisieren" }));
+    expect(screen.getByText("Neue Fassung der App")).toBeInTheDocument();
+    expect(screen.getByText("Sie ist geladen und gilt, sobald Stowly neu geladen ist.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Neu laden" }));
     expect(applyUpdate).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.queryByText("Neue Version")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("Neue Fassung der App")).not.toBeInTheDocument());
   });
 });

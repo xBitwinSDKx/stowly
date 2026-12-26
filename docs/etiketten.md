@@ -239,6 +239,8 @@ Die Daten des Etiketts entstehen beim ersten Absenden aus dem, was die App dann 
 
 **Zu alter Druckdienst** (seit 0.5.0): Vor dem Einreichen vergleicht die App das Format der Vorlage (`schema`) mit `ServiceHealth.template_schemas` (5.5; fehlt die Angabe, kann der Dienst nur Format 1). Kann er es nicht, stellt sie das Etikett nicht zu: Es bleibt `pending`, mit dem Grund `outdated` („Der Druckdienst auf dem Pi ist zu alt für dieses Papier. Neu koppeln aktualisiert ihn."; seit 0.8.0 bei Format 3: „Der Druckdienst <Version> kann noch keine gedrehten Etiketten. Neu koppeln aktualisiert ihn.“). So wird nie auf falschem Papier und nie falsch gedreht gedruckt. Aus der Vorlage liest die App nur `schema` und `media.id`; sonst bleibt sie undurchsichtig. Der Notweg über die Seite des Druckdienstes (5.7) reicht die Vorlage weiter wie bisher; ein alter Dienst lehnt sie dort sichtbar ab (`render_failed`).
 
+Ohne frische Antwort urteilt die App nach den Versionen, die sie kennt: der zuletzt gesehenen (`PrinterStatus.version`, seit 0.9.0) und der vom Koppeln. Kann eine davon das Format, gibt es keinen Hinweis. Sonst nennt sie die Version als „zuletzt bekannt“ und sagt dazu, dass einmal „Verbindung prüfen“ genügt, falls der Pi inzwischen neuer ist. Bis 0.8.0 galt allein die Version vom Koppeln, und der Hinweis kam nach einem Update des Pi mit jedem Neuladen wieder.
+
 Was die Antwort des Dienstes für das Etikett heißt:
 
 | Antwort | Etikett |
@@ -256,7 +258,38 @@ Zeitgrenzen der App: Zustand 1,5 Sekunden, Einreichen 10 Sekunden, Nachfragen mi
 
 **Fehlercodes eines Etiketts** (`PrintJob.error`): die Drucker-Codes aus 5.5 (`no_media`, `media_mismatch`, `cover_open`, `cutter_jam`, `overheated`, `busy`, `offline`, `config`, `unknown`), dazu `unknown_printer`, `invalid_request`, `render_failed`, `cancelled` (am Dienst verworfen), `interrupted` (bei `unknown`: mitten im Druck unterbrochen), `handoff` (bei `unknown`: an die Seite des Druckdienstes übergeben, 5.7) und `not_printed` (der Anwender hat auf die Nachfrage mit Nein geantwortet). Die Oberfläche hat zu jedem einen Satz und zeigt unbekannte Codes unverändert.
 
-**Zustand des Druckers weiterreichen:** Nach jeder gelungenen Abfrage eines direkten Druckers erzeugt die App `printer.report` mit `boot_id`, dem Zustand des angesprochenen Druckers (`status`) und dem des Rechners (`host`), aber höchstens einmal je Minute und Drucker, außer es hat sich etwas geändert (`boot_id`, `reachable`, `ready`, `media_detected`, `errors`) oder der Anwender hat ausdrücklich abgefragt. Für Drucker am Server meldet kein Gerät; der Server schreibt selbst (5.8).
+**Zustand des Druckers weiterreichen:** Nach einer gelungenen Abfrage eines direkten Druckers erzeugt die App `printer.report` mit `boot_id`, dem Zustand des angesprochenen Druckers (`status`), dem des Rechners (`host`) und seit 0.9.0 der Version des Dienstes (`version`). So sehen ihn auch die Geräte, die ihn selbst nicht erreichen. Wie oft:
+
+- „Verbindung prüfen“: immer.
+- Zustellen und Umschalten des WLANs: höchstens einmal je Minute und Drucker.
+- Die leise Nachfrage (4.2): höchstens alle 15 Minuten, gleich, welches Gerät zuletzt gemeldet hat, und ohne eigenen Abgleich; der nächste nimmt sie mit.
+- Hat sich etwas geändert, immer sofort: `boot_id`, `reachable`, `ready`, `media_detected`, `errors`, seit 0.9.0 auch eine andere Version als die zuletzt bekannte.
+
+Für Drucker am Server meldet kein Gerät; der Server schreibt selbst (5.8). Im Keller wartet die Meldung im Gerät, bis es den Server wieder erreicht. Erst dann sehen sie die anderen.
+
+### 4.2 Nach dem Drucker sehen
+
+Seit 0.9.0 fragt die App auch ohne Etikett leise nach, ob der Drucker da ist (`GET /v1/health`, nur lesend; `DeliveryEngine.look`, der Takt in `web/src/core/print/watch.ts`). Daraus entstehen das Drucker-Symbol neben der Wolke, die Zeile „Dieses Gerät: …“ auf der Karte des Druckers und die Meldung an den Server (4.1).
+
+- **Anlässe:** Start der App, wieder sichtbar, geänderte Erlaubnis fürs lokale Netzwerk, der Server wird erreichbar oder ist es nicht mehr (daran merkt die App den Wechsel ins WLAN des Pi und zurück), ein Drucker ist neu oder hat andere Adressen, die Drucker-Seite öffnet sich. Antwortet dann ein Drucker nicht, den dieses Gerät in den letzten 7 Tagen erreicht hat, fragt sie nach 5 und nach 15 Sekunden noch einmal.
+- **Takt:** dazu alle 5 Minuten, solange die App sichtbar ist, ohne Wiederholungen. Im Hintergrund und im Service Worker nie.
+- **Wer gefragt wird:** alle Drucker gleichzeitig, neben dem Zustellen her. Ausgelassen wird, wer in der letzten Minute geantwortet hat; bei Takt und Wiederholung auch ein direkter Drucker, den dieses Gerät 7 Tage lang nicht erreicht hat; und einer, der das Token abgelehnt hat (wie beim Zustellen).
+- **Nie mit einer Frage des Browsers:** Ist die Erlaubnis noch offen (5.6), unterbleibt die Nachfrage. Gibt der Browser darüber keine Auskunft (Safari, ältere Firefox), fragt die App nur, wenn sie installiert läuft oder dieses Gerät den Drucker schon einmal erreicht hat.
+- **Zeitgrenze:** 4 Sekunden je Drucker für alle Adressen zusammen. Zuerst kommt die Adresse des letzten Erfolgs, bei mehreren höchstens 2,5 Sekunden lang. Den zweiten Versuch ohne CORS (5.6) und Schlüsse auf Zertifikat oder gemischte Inhalte gibt es hier nicht.
+
+Was dabei herauskommt, merkt sich jedes Gerät für sich (`PrinterContact` in `web/src/contract/core.ts`), bei jedem Kontakt, auch durch „Verbindung prüfen“, das Zustellen und das Umschalten des WLANs:
+
+| `state` | Bedeutung |
+|---|---|
+| `ready` | Der Dienst hat geantwortet, der Drucker kann drucken; `busy` zählt mit. |
+| `not_ready` | Der Dienst hat geantwortet, der Drucker druckt so nicht: aus, falsche Rolle, dem Dienst unbekannt, oder der Dienst ist zu alt für das Papier des Haushalts (`outdated`). |
+| `unreachable` | Keine brauchbare Antwort. |
+| `null` | In diesem Lauf noch nicht gefragt, oder der Browser müsste erst fragen. |
+
+`reached_at` nennt die letzte Antwort an dieses Gerät. Es übersteht den Neustart, nicht das Abmelden. „Nicht erreichbar“ zeigt das Symbol nur, wenn dieses Gerät den Drucker in den letzten 7 Tagen erreicht hat, sonst „Zustand unbekannt“: Ein PC, der den Pi im Keller nie sieht, meldet keinen Fehler. Farbig wird das Symbol nur, wenn eigene Etiketten auf einen Drucker warten, der nicht bereit ist.
+
+- **Das Symbol** (`web/src/features/printers/reach.ts`) steht für alle Drucker zusammen: Warten eigene Etiketten auf einen, der nicht bereit ist, zeigt es diesen, sonst den besten Zustand. Die Zahl daneben zählt nur Etiketten dieses Geräts, denen ein Drucker zugeteilt ist. Der Tooltip hat eine Zeile je Drucker; am Handy steht der Zustand als Text in der Menüzeile „Drucker“.
+- **Die Karte** sagt in einer Zeile dasselbe in Worten: „Dieses Gerät: erreichbar und bereit.“, „… erreichbar, aber nicht bereit.“ mit dem Grund, „… gerade nicht erreichbar, zuletzt erreicht …“ oder „Dieses Gerät hat den Drucker noch nicht erreicht.“ Direkt nach „Verbindung prüfen“ fehlt die Zeile; dann gilt dessen Ergebnis.
 
 ### Drucker (`Printer`) und ihr Zustand (`PrinterStatus`)
 
@@ -268,7 +301,7 @@ Zeitgrenzen der App: Zustand 1,5 Sekunden, Einreichen 10 Sekunden, Nachfragen mi
 | `direct` | nur bei `direct`: `urls` (Adressen in der Reihenfolge der Versuche), `token`, `printer` (Name des Druckers im Druckdienst oder `null`) |
 | `created_at`, `updated_at`, `deleted_at` | |
 
-`PrinterStatus` hält je Drucker fest, was zuletzt gesehen wurde: `printer_id`, `observed_at`, `boot_id`, `status` (`DriverStatus`), `host` (`HostHealth`, nur beim Pi). Der Pi kann sich nicht selbst melden; **das Handy bringt seinen Zustand beim nächsten Sync mit** (Befehl `printer.report`). Das Dashboard zeigt deshalb „zuletzt gesehen", keinen Herzschlag. Gemeldet wird nur, wenn der Dienst erreicht wurde; „nicht erreichbar" ist keine Meldung, sondern das Ausbleiben einer.
+`PrinterStatus` hält je Drucker fest, was zuletzt gesehen wurde: `printer_id`, `observed_at`, `boot_id`, `status` (`DriverStatus`), `host` (`HostHealth`, nur beim Pi), seit 0.9.0 dazu `device_name` und `version`. `device_name` ist der Name des Geräts, das ihn gesehen hat, wie es jetzt heißt; `null` beim Drucker am Server und nach dem Zurückspielen einer Sicherung, die das Gerät nicht kennt. `version` ist die zuletzt bekannte Version des Druckdienstes, vom Koppeln oder aus einer Sichtung danach; `null` ohne Kopplung. Der Pi kann sich nicht selbst melden; **das Handy bringt seinen Zustand beim nächsten Sync mit** (Befehl `printer.report`). Die Karte zeigt deshalb „Zuletzt gesehen … durch „<Gerät>““, keinen Herzschlag. Ist der Stand älter als einen Tag, sagt das Kennzeichen „zuletzt …“ und verliert seine Farbe: Er ist dann eine Erinnerung, kein Urteil. Gemeldet wird nur, wenn der Dienst erreicht wurde; „nicht erreichbar" ist keine Meldung, sondern das Ausbleiben einer.
 
 Das Token eines direkten Druckers steht im Sync, weil alle Geräte des Haushalts dort drucken sollen. Es steht nie im Ereignisprotokoll.
 

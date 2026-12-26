@@ -739,24 +739,24 @@ describe("Drucker und Etiketten", () => {
     expect(await core.printers.probe(PRINTER_IDS.kitchen)).toMatchObject({ reachable: false, problem: "offline" });
   });
 
-  it("zählt ohne Server je direktem Drucker höchstens eine ungesendete Meldung seines Zustands", async () => {
+  it("zählt die Meldung zum Zustand eines direkten Druckers nicht als ungesendete Änderung", async () => {
     const core = mock({ scenarios: ["offline", "at-pi"] });
-    // Die erste Abfrage meldet den Zustand (und der Pi druckt, was für ihn aussteht).
+    // Beim ersten Kontakt druckt der Pi, was für ihn aussteht: Nur diese Ergebnisse zählen.
     expect(await core.printers.probe(PRINTER_IDS.cellar)).toMatchObject({ reachable: true });
-    const afterFirst = value(core.sync.status).pending;
-    // Jede weitere ersetzt nur die Meldung davor.
+    const printed = value(core.sync.status).pending;
     for (let probe = 0; probe < 3; probe += 1) {
       expect(await core.printers.probe(PRINTER_IDS.cellar)).toMatchObject({ reachable: true });
     }
-    expect(value(core.sync.status).pending).toBe(afterFirst);
+    expect(value(core.sync.status).pending).toBe(printed);
 
-    // Der Abgleich bringt sie zum Server; danach zählt die nächste wieder.
     core.control.setOnline(true);
     expect(value(core.sync.status).pending).toBe(0);
     core.control.setOnline(false);
     await core.printers.probe(PRINTER_IDS.cellar);
-    await core.printers.probe(PRINTER_IDS.cellar);
-    expect(value(core.sync.status).pending).toBe(1);
+    expect(value(core.sync.status).pending).toBe(0);
+    // Abmelden fragt deshalb auch nicht nach.
+    await core.session.logout();
+    expect(value(core.session.state).status).toBe("signed_out");
   });
 
   it("zeigt gestörte Drucker", async () => {
@@ -1471,6 +1471,34 @@ describe("Updates über GitHub", () => {
     expect(value(mock().sync.status).server_version).toBe("0.1.0");
   });
 
+  it("nennt die neuere Version auch im Abgleich, solange kein Update läuft (seit 0.9.0)", async () => {
+    const hint = (core: MockCore) => value(core.sync.status).update_version;
+    expect(hint(mock())).toBeNull();
+    expect(hint(mock({ scenarios: ["release-off"] }))).toBeNull();
+    expect(hint(mock({ scenarios: ["release-no-updater"] }))).toBe("0.2.0");
+
+    const core = mock({ scenarios: ["release-new"] });
+    expect(hint(core)).toBe("0.2.0");
+    const requested = await core.update.install("0.2.0");
+    expect(hint(core)).toBeNull();
+    // Hakt es oder ist es gescheitert, kommt der Hinweis wie beim Server wieder.
+    core.control.setIntegrations({ update: { ...requested, state_message: "Der Updater meldet sich nicht." } });
+    expect(hint(core)).toBe("0.2.0");
+    core.control.setIntegrations({ update: { ...requested, state: "installing" } });
+    expect(hint(core)).toBeNull();
+    core.control.setIntegrations({ update: { ...requested, state: "failed", state_message: "Die neue Version startete nicht, zurück auf 0.1.0." } });
+    expect(hint(core)).toBe("0.2.0");
+    await core.serverConfig.update({ update_enabled: false });
+    expect(hint(core)).toBeNull();
+    core.control.setIntegrations(null);
+    expect(hint(core)).toBe("0.2.0");
+
+    await core.session.logout();
+    expect(hint(core)).toBeNull();
+    await core.session.login(MOCK_PASSWORD, "Neues Gerät");
+    expect(hint(core)).toBe("0.2.0");
+  });
+
   it("sucht höchstens einmal je Minute und braucht den Server", async () => {
     let now = NOW;
     const core = mock({ now: () => now });
@@ -2103,6 +2131,163 @@ describe("Pi seit 0.8.0: Zertifikat, WLAN, Gründe", () => {
       error: "Der Browser sperrt die http-Adresse des Pi, weil diese Seite über HTTPS läuft.",
     });
     await expect(core.printers.network(PRINTER_IDS.cellar, { mode: "home" })).rejects.toMatchObject({ code: "offline", details: { problem: "mixed_content" } });
+  });
+});
+
+describe("Kontakt zum Drucker (seit 0.9.0)", () => {
+  const AT = NOW.toISOString();
+  const TWO_HOURS_AGO = "2026-11-13T08:00:00.000Z";
+  const contact = (core: MockCore, printerId: string = PRINTER_IDS.cellar) => value(core.printers.contacts).find((candidate) => candidate.printer_id === printerId);
+
+  it("beginnt mit dem Drucker am Server bereit und einem Pi, den dieses Gerät vor zwei Stunden zuletzt erreicht hat", () => {
+    expect(value(mock().printers.contacts)).toEqual([
+      { printer_id: PRINTER_IDS.cellar, state: "unreachable", problem: "unreachable", error: "Der Druckdienst antwortet auf keiner Adresse.", checked_at: AT, reached_at: TWO_HOURS_AGO },
+      { printer_id: PRINTER_IDS.kitchen, state: "ready", problem: null, error: null, checked_at: AT, reached_at: AT },
+    ]);
+  });
+
+  it.each<[MockScenario[], object]>([
+    [["at-pi"], { state: "ready", problem: null, error: null, reached_at: AT }],
+    [["at-pi", "pi-old"], { state: "ready", problem: null }],
+    // Der Druckdienst antwortet, nur der Drucker ist nicht bereit.
+    [["printer-off"], { state: "not_ready", problem: null, error: null, reached_at: AT }],
+    [["at-pi", "printer-trouble"], { state: "not_ready", problem: null }],
+    [["at-pi", "labels-die-cut"], { state: "not_ready", problem: null }],
+    [["at-pi", "pi-outdated"], { state: "not_ready", problem: "outdated", error: "Der Druckdienst auf dem Pi ist zu alt für dieses Papier. Neu koppeln aktualisiert ihn.", reached_at: AT }],
+    [["pi-outdated"], { state: "unreachable", problem: "unreachable", reached_at: TWO_HOURS_AGO }],
+  ])("zeigt den Pi mit %j", (scenarios, expected) => {
+    expect(contact(mock({ scenarios }))).toMatchObject(expected);
+  });
+
+  it("folgt den Eingriffen am Pi", async () => {
+    const core = mock();
+    core.control.setPiReachable(true);
+    expect(contact(core)).toMatchObject({ state: "ready", reached_at: AT });
+    core.control.setPiProblem("unknown_printer");
+    expect(contact(core)).toMatchObject({ state: "not_ready", problem: "unknown_printer", reached_at: AT });
+    core.control.setPiProblem("unavailable");
+    expect(contact(core)).toMatchObject({ state: "not_ready", problem: "unavailable" });
+    core.control.setPiReachedAt(TWO_HOURS_AGO);
+    core.control.setPiProblem("certificate");
+    expect(contact(core)).toMatchObject({ state: "unreachable", problem: "certificate", reached_at: TWO_HOURS_AGO });
+    core.control.setPiProblem(null);
+    expect(contact(core)).toMatchObject({ state: "ready", problem: null, error: null });
+
+    // Nach dem Umschalten seines WLANs ist der Pi weg.
+    await core.printers.network(PRINTER_IDS.cellar, { mode: "home" });
+    expect(contact(core)?.state).toBe("ready");
+    core.control.finishPiSwitch();
+    expect(contact(core)).toMatchObject({ state: "unreachable", problem: "unreachable", reached_at: AT });
+    // Der Drucker am Server hat mit alldem nichts zu tun.
+    expect(contact(core, PRINTER_IDS.kitchen)?.state).toBe("ready");
+
+    // Ein neues Koppeln bringt ihn zurück.
+    await core.printers.pair({ origin: "http://192.168.1.10:8010", printer_id: PRINTER_IDS.cellar });
+    core.control.completePairing();
+    expect(contact(core)?.state).toBe("ready");
+
+    // Ein aktualisierter Druckdienst kennt das Papier und meldet, dass die falsche Rolle eingelegt ist.
+    const outdated = mock({ scenarios: ["at-pi", "pi-outdated"] });
+    outdated.control.setPiVersion("0.8.0");
+    expect(contact(outdated)).toMatchObject({ state: "not_ready", problem: null });
+  });
+
+  it("folgt dem Server: ohne ihn ist sein Drucker nicht erreichbar", () => {
+    const core = mock();
+    core.control.setOnline(false);
+    expect(contact(core, PRINTER_IDS.kitchen)).toMatchObject({ state: "unreachable", problem: "offline", error: "Der Server ist nicht erreichbar.", reached_at: AT });
+    core.control.setOnline(true);
+    expect(contact(core, PRINTER_IDS.kitchen)).toMatchObject({ state: "ready", problem: null });
+    // Von Anfang an ohne Server: zuletzt beim letzten Abgleich.
+    expect(contact(mock({ scenarios: ["offline"] }), PRINTER_IDS.kitchen)).toMatchObject({ state: "unreachable", reached_at: "2026-11-13T07:00:00.000Z" });
+  });
+
+  it("fragt den Pi nicht, solange der Browser erst fragen müsste, bis der Anwender ihn prüft", async () => {
+    const core = mock({ data: { printJobs: [] } });
+    core.control.setLocalNetworkPermission("prompt");
+    const notAsked = { printer_id: PRINTER_IDS.cellar, state: null, problem: null, error: null, checked_at: null, reached_at: TWO_HOURS_AGO };
+    expect(contact(core)).toEqual(notAsked);
+    core.control.setPiReachable(true);
+    await core.printers.refresh();
+    expect(contact(core)).toEqual(notAsked);
+
+    expect(await core.printers.probe(PRINTER_IDS.cellar)).toMatchObject({ reachable: true });
+    expect(contact(core)).toMatchObject({ state: "ready", reached_at: AT });
+    core.control.setPiReachable(false);
+    expect(contact(core)?.state).toBe("unreachable");
+  });
+
+  it("kennt „noch nie erreicht“: auf Wunsch, bei einem neuen Drucker und nach dem Abmelden", async () => {
+    const core = mock();
+    core.control.setPiReachedAt(null);
+    expect(contact(core)).toMatchObject({ state: "unreachable", reached_at: null });
+
+    const other = mock();
+    const added = await other.printers.create({ name: "Garage", connection: "direct", direct: { urls: ["https://192.168.1.60:8443"], token: "t", printer: null } });
+    expect(contact(other, added.id)).toMatchObject({ state: "unreachable", reached_at: null });
+    expect(value(other.printers.contacts).map((entry) => entry.printer_id)).toEqual(value(other.data.printers).map((printer) => printer.id));
+    await other.printers.remove(added.id);
+    expect(contact(other, added.id)).toBeUndefined();
+
+    await other.session.logout();
+    expect(value(other.printers.contacts)).toEqual([]);
+    await other.session.login(MOCK_PASSWORD, "Neues Gerät");
+    expect(contact(other)).toMatchObject({ state: "unreachable", reached_at: null });
+    expect(contact(other, PRINTER_IDS.kitchen)).toMatchObject({ state: "ready", reached_at: AT });
+  });
+
+  it("hält jeden Kontakt fest, auch den beim Drucken, und bleibt sonst dieselbe Referenz", async () => {
+    let now = NOW;
+    const core = mock({ now: () => now });
+    const before = core.printers.contacts.get();
+    await core.printers.refresh();
+    expect(core.printers.contacts.get()).toBe(before);
+    now = new Date(NOW.getTime() + 60_000);
+    await core.stock.store({ product: { kind: "new", name: "Reis" }, zone_id: ZONE_IDS.shelf, best_before: null, count: 1, labels: false });
+    expect(core.printers.contacts.get()).toBe(before);
+    await core.print.requestZoneLabel(ZONE_IDS.shelf);
+    expect(contact(core, PRINTER_IDS.kitchen)).toMatchObject({ checked_at: now.toISOString(), reached_at: now.toISOString() });
+    expect(contact(core)?.checked_at).toBe(AT);
+    await core.printers.refresh();
+    expect(contact(core)?.checked_at).toBe(now.toISOString());
+  });
+
+  it("fragt mit Wartezeit erst nach dem Start: Bis dahin ist noch nichts bekannt", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const core = createMockCore({ latency: 10, now: () => NOW });
+      expect(value(core.printers.contacts).map((entry) => [entry.state, entry.checked_at])).toEqual([
+        [null, null],
+        [null, null],
+      ]);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(value(core.printers.contacts).map((entry) => entry.state)).toEqual(["unreachable", "ready"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("nennt am Zustand des Pi das Gerät, das ihn sah, und nach einer Kopplung die gesehene Version", async () => {
+    const seen = (core: MockCore) => value(core.data.printerStatus).find((entry) => entry.printer_id === PRINTER_IDS.cellar);
+    const core = mock({ scenarios: ["pi-outdated"] });
+    expect(seen(core)).toMatchObject({ device_name: "Handy Küche", version: "0.4.0" });
+    core.control.setPiReachable(true);
+    core.control.setPiVersion("0.8.0");
+    await core.printers.probe(PRINTER_IDS.cellar);
+    expect(seen(core)).toMatchObject({ device_name: "Dieses Gerät", version: "0.8.0" });
+    expect((await core.setup.load()).paired_printers[0]?.version).toBe("0.8.0");
+
+    // Neu koppeln bringt die Version ohne eine neue Sichtung.
+    const again = mock({ scenarios: ["pi-outdated"] });
+    await again.printers.pair({ origin: "http://192.168.1.10:8010", printer_id: PRINTER_IDS.cellar });
+    again.control.setPiProblem("permission");
+    again.control.completePairing();
+    expect(seen(again)).toMatchObject({ device_name: "Handy Küche", version: "0.8.0" });
+
+    // Ohne Kopplung kennt der Server keine Version.
+    const unpaired = mock({ scenarios: ["at-pi"] });
+    await unpaired.printers.probe(PRINTER_IDS.cellar);
+    expect(seen(unpaired)).toMatchObject({ device_name: "Dieses Gerät", version: null });
   });
 });
 

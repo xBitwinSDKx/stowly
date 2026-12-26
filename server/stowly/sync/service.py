@@ -15,7 +15,8 @@ from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
 
-from stowly import db, events, features
+from stowly import db, events, features, updates
+from stowly.config import Settings
 from stowly.contract import ID_POOL_TARGET, MAX_COMMANDS_PER_SYNC, PROTOCOL_VERSION, timeutil
 from stowly.contract.api import ErrorCode
 from stowly.contract.commands import Command
@@ -383,13 +384,23 @@ def _touch_device(con: sqlite3.Connection, device_id: str, received: datetime) -
     )
 
 
+def _update_version(settings: Settings, con: sqlite3.Connection, now: datetime) -> str | None:
+    """Der Hinweis auf eine neuere Version. Die Befehle sind hier schon verbucht: Ein Fehler kostet nur den
+    Hinweis, nie die Antwort."""
+    try:
+        return updates.hint(settings, con, now)
+    except Exception:
+        log.exception("Ob es eine neuere Version gibt, ließ sich nicht feststellen")
+        return None
+
+
 def run(
-    con: sqlite3.Connection, *, device_id: str, frame: Frame, received: datetime, off_enabled: bool
+    con: sqlite3.Connection, *, device_id: str, frame: Frame, received: datetime, settings: Settings
 ) -> Outcome:
     """Führt einen Sync-Aufruf aus. Gehört in den Thread-Pool, nicht in die Ereignisschleife."""
     request = frame.request
     now = timeutil.format_timestamp(received)
-    runner = CommandRunner(con, device_id=device_id, recorded_at=now, off_enabled=off_enabled)
+    runner = CommandRunner(con, device_id=device_id, recorded_at=now, off_enabled=settings.off_enabled)
 
     with db.transaction(con):
         # Das Token wurde vor der Transaktion geprüft; inzwischen kann es gesperrt worden sein.
@@ -433,7 +444,8 @@ def run(
         "has_more": page.has_more,
         "id_pool": {"grant": granted, "target": ID_POOL_TARGET},
         # Die App richtet danach, was sie verspricht und vorwegnimmt (Protokoll, Abschnitt 10).
-        "lookup_enabled": off_enabled,
+        "lookup_enabled": settings.off_enabled,
+        "update_version": _update_version(settings, con, received),
     }
     try:
         # Die Antwort gegen den Vertrag prüfen, bevor sie hinausgeht.

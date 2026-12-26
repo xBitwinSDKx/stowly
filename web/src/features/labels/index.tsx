@@ -26,7 +26,7 @@ import { Page, PageLoading } from "@/app/Page";
 import { useHasPrinter } from "@/features/printers/usePrinting";
 import { usePairedPrinters } from "@/features/printers/usePairedPrinters";
 import { rememberPapers, useHouseholdPaper } from "@/features/printers/paper";
-import { outdatedService, paperName, serviceOf } from "@/features/printers/verdict";
+import { lastKnownOutdatedText, outdatedService, paperName, serviceOf } from "@/features/printers/verdict";
 import { ConfirmDialog, errorText, FieldGroup, List, ListRow, Notice, Section, Select, Stepper } from "@/ui";
 import { Button, ButtonLink, cx, IconButton, SegmentedControl, Spinner, Switch, TextField, useToast } from "@/ui/base";
 import { ArrowDownIcon, ArrowUpIcon, CloudOffIcon, InfoIcon, PrinterIcon, QrCodeIcon, RefreshIcon, UndoIcon, WarningIcon } from "@/ui/icons";
@@ -181,6 +181,7 @@ export function LabelsPage() {
   const products = useLive(core.data.products);
   const zones = useLive(core.data.zones);
   const printers = useLive(core.data.printers);
+  const seen = useLive(core.data.printerStatus);
   const hasPrinter = useHasPrinter();
   const paired = usePairedPrinters();
   const household = useHouseholdPaper();
@@ -392,12 +393,12 @@ export function LabelsPage() {
     const entry = probes.get(printer.id);
     const probe = entry?.status === "done" ? entry.probe : undefined;
     if (printer.connection === "direct" && format > 1) {
-      const old = outdatedService(format, probe, paired.paired.find((candidate) => candidate.printer_id === printer.id));
+      const old = outdatedService(format, probe, paired.paired.find((candidate) => candidate.printer_id === printer.id), seen?.find((candidate) => candidate.printer_id === printer.id));
       if (old) {
         const service = `Der Druckdienst ${old.version ?? "auf dem Pi"}`;
         // Gedreht (Format 3) kann erst der Druckdienst 0.8.0; anderes Papier (Format 2) seit 0.5.0.
         const text = format === 3 ? `${service} kann noch keine gedrehten Etiketten.` : `${service} kann nur 62 mm endlos.`;
-        hints.push({ printer, text: `${text} Neu koppeln aktualisiert ihn.`, repair: true });
+        hints.push({ printer, text: `${old.fresh ? text : lastKnownOutdatedText(old.version, format)} Neu koppeln aktualisiert ihn.`, repair: true });
       }
     }
     const loaded = probe ? (serviceOf(probe, printer)?.loaded ?? null) : null;

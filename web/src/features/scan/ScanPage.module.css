@@ -36,8 +36,10 @@
   white-space: nowrap;
 }
 
+/* Wird es eng, gibt der Rückweg nach: „Neu laden“ und die Zahl am Zoom bleiben lesbar. */
 .tools {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-1);
 }
@@ -125,28 +127,35 @@
   overflow: hidden;
   background: var(--color-surface-2);
   touch-action: pan-y;
+  /* Der Rahmen misst sich an dieser Fläche (cqmin). */
+  container-type: size;
 }
 
+/*
+ * Das Video ragt ringsum ein oder zwei Pixel über seine Fläche; .viewfinder schneidet das ab. Warum
+ * der Scanner den Überstand wechselt, steht an `settlePicture` (src/core/scanner/scanner.ts).
+ */
 .video {
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
+  inset: calc(-1 * var(--video-bleed, 1px));
+  width: calc(100% + 2 * var(--video-bleed, 1px));
+  height: calc(100% + 2 * var(--video-bleed, 1px));
   max-width: none;
   object-fit: cover;
 }
 
+/* Durchsichtig statt `visibility: hidden`: Einem unsichtbaren Video gibt Safari keine Bilder, und gescannt wird schon. */
 .videoHidden {
-  visibility: hidden;
+  opacity: 0;
 }
 
-/* Der Rahmen zeigt, welchen Ausschnitt die Erkennung auswertet. */
+/* Alles im Rahmen wertet die Erkennung aus. Die Größe setzt die Ansicht (FRAME_SIZE); die hier gilt in Browsern ohne cqmin. */
 .frame {
   position: absolute;
   top: 50%;
   left: 50%;
-  width: var(--frame-size, min(70vw, 60vh));
-  height: var(--frame-size, min(70vw, 60vh));
+  width: min(70vw, 60vh);
+  height: min(70vw, 60vh);
   transform: translate(-50%, -50%);
   border-radius: var(--radius-lg);
   pointer-events: none;
@@ -180,25 +189,38 @@
   box-shadow: var(--shadow-sm);
 }
 
-/* `?diagnose` in der Adresse: was der Browser über Kamera und Erkennung meldet, zum Nachsehen am Gerät. */
+/* Kamera-Infos (`?diagnose`): was der Browser über Kamera und Erkennung meldet, zum Nachsehen am Gerät. */
 .diagnostics {
   position: absolute;
   top: var(--space-2);
   left: var(--space-2);
   right: var(--space-2);
   z-index: 5;
-  max-height: 45%;
+  max-height: calc(100% - 2 * var(--space-2));
   overflow: hidden;
-  margin: 0;
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-md);
   background: rgb(0 0 0 / 72%);
   color: #fff;
   font: 11px/1.35 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   white-space: pre-wrap;
-  word-break: break-all;
+  /* Bricht zwischen den Wörtern um, nicht mitten in einem Maß. */
+  overflow-wrap: anywhere;
   /* Nur zum Ablesen (Bildschirmfoto): Tippen geht durch auf das, was darunter liegt. */
   pointer-events: none;
+}
+
+.diagnostics pre {
+  margin: 0;
+  font: inherit;
+  white-space: inherit;
+}
+
+/* Oben rechts bleibt der Knopf auch dann erreichbar, wenn der Text nicht ganz in die Fläche passt (Querformat). */
+.diagnostics button {
+  float: right;
+  margin: 0 0 var(--space-1) var(--space-2);
+  pointer-events: auto;
 }
 
 /* „Näher ran": ein Etikett ist erkannt, aber zu klein im Bild. Deutlicher als der übliche Hinweis, ohne zu blinken. */

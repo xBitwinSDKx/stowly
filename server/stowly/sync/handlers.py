@@ -30,7 +30,7 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from stowly import db, events, off, records, shopping
+from stowly import db, events, off, pairing, records, shopping
 from stowly.contract import commands as c
 from stowly.contract.ids import is_store_internal_barcode, is_valid_barcode
 from stowly.contract.sync import CommandStatus, RejectCode
@@ -961,6 +961,8 @@ class CommandRunner:
                 self._rev(),
             ),
         )
+        if cmd.version is not None:  # Eine App vor 0.9.0 nennt keine: Dann bleibt die bekannte.
+            pairing.seen_version(con, cmd.printer_id, cmd.version, at=self.at)
         return APPLIED
 
     # ------------------------------------------------------------------ Etiketten

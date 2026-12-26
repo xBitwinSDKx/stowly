@@ -2,7 +2,8 @@
  * Updates über GitHub im echten Kern, gegen die Nachbildung des Servers (src/core/testing):
  * suchen, anfordern, die Fehler des Servers als CoreError (docs/integrationen.md 10.5,
  * docs/sync-protokoll.md 13) und der Zustand in `integrations.load`. Gespeichert wird davon
- * nichts: Jeder Aufruf fragt den Server.
+ * nichts: Jeder Aufruf fragt den Server. Nur den Hinweis auf eine neuere Version (seit 0.9.0) bringt
+ * der Abgleich, und den merkt sich der Kern.
  */
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -164,6 +165,73 @@ describe("Update anfordern", () => {
     const harness = await signedIn();
     const error = await expectCoreError(harness.core.update.install("0.2.0"), "not_configured");
     expect(error.message).toBe("Updates sind auf diesem Server aus. Einschalten unter Einstellungen → Aktualisierung.");
+  });
+});
+
+describe("Hinweis auf eine neuere Version (`sync.status.update_version`)", () => {
+  const hintOf = (harness: Pick<Harness, "core">) => value(harness.core.sync.status).update_version;
+
+  it("kommt mit dem Abgleich, überlebt den Neustart und ist nach dem Abmelden fort", async () => {
+    const harness = await signedIn();
+    expect(hintOf(harness)).toBeNull();
+    harness.server.updateVersion = "0.9.1";
+    await harness.core.sync.now();
+    expect(hintOf(harness)).toBe("0.9.1");
+
+    harness.network.offline = true;
+    const reloaded = await harness.another();
+    expect(hintOf({ core: reloaded })).toBe("0.9.1");
+
+    await harness.core.session.logout();
+    expect(hintOf(harness)).toBeNull();
+  });
+
+  it("verschwindet, sobald der Server keine mehr nennt, auch wenn er das Feld nicht kennt", async () => {
+    const harness = await signedIn();
+    const { core, server } = harness;
+    const gone: (() => void)[] = [
+      () => (server.updateVersion = null),
+      () => (server.updateVersion = ""),
+      () => (server.updateVersion = 9 as unknown as string),
+      // Auf eine frühere Version zurückgegangen: Das Feld fehlt in der Antwort.
+      () => (server.serverVersion = "0.8.0"),
+    ];
+    for (const change of gone) {
+      server.updateVersion = "0.9.1";
+      await core.sync.now();
+      expect(hintOf(harness)).toBe("0.9.1");
+      change();
+      await core.sync.now();
+      expect(hintOf(harness), String(change)).toBeNull();
+    }
+  });
+});
+
+describe("Der Server läuft mit einer anderen Version", () => {
+  it("lässt die App sofort nach ihren neuen Dateien suchen; der erste Kontakt nicht", async () => {
+    let checks = 0;
+    const harness = await signedIn({ core: { checkForUpdate: () => (checks += 1) } });
+    const { core, server, network, clock } = harness;
+    // Der Abgleich fragt den Server erst nach einer Weile wieder, wer er ist.
+    const syncLater = async () => {
+      clock.advance(60_000);
+      await core.sync.now();
+    };
+    await syncLater();
+    expect(value(core.sync.status).server_version).toBe("0.9.0");
+    expect(checks).toBe(0);
+
+    // Das Update: Der Server ist kurz weg und kommt mit einer neuen Version wieder.
+    network.offline = true;
+    await syncLater();
+    expect(checks).toBe(0);
+    server.serverVersion = "0.9.1";
+    network.offline = false;
+    await syncLater();
+    expect(value(core.sync.status).server_version).toBe("0.9.1");
+    expect(checks).toBe(1);
+    await syncLater();
+    expect(checks).toBe(1);
   });
 });
 

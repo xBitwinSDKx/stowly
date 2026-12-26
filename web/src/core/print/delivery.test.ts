@@ -16,7 +16,7 @@ import { SENDING_MARK_TTL_MS } from "../store";
 import type { SchedulerTimers } from "../sync/scheduler";
 import { FakePrintService, type FakeCall, type FakeLink, type FakePrintOptions } from "../testing/fake-api";
 import { FAKE_NETWORK, FAKE_PI_0_7 } from "../testing/fake-print";
-import { commandsOf, disposeAll, expectCoreError, firstZoneId, signedIn, value, type Harness } from "../testing/harness";
+import { commandsOf, disposeAll, expectCoreError, firstZoneId, signedIn, value, waitingCommands, type Harness } from "../testing/harness";
 import type { PermissionReading } from "./address";
 import { HEALTH_TIMEOUT_MS } from "./client";
 import { PrintServiceClient } from "./client";
@@ -1135,13 +1135,15 @@ describe("Fremde Etiketten und das Verwerfen", () => {
 });
 
 describe("Zustand des Druckers weiterreichen", () => {
+  /** Die Meldungen, die noch in der Outbox warten: `pending` zählt sie nicht. */
+  const waitingReports = async (harness: Harness) => (await waitingCommands(harness)).filter((command) => command.type === "printer.report");
+
   it("meldet einen direkten Drucker nach der Abfrage, gedrosselt, bei Änderung sofort", async () => {
     const harness = await withPi();
     const { core, pi, clock, printerId } = harness;
-    const reports = () => value(core.sync.status).pending;
     await storeLabelled(core);
     await core.sync.now();
-    expect(reports()).toBe(0);
+    expect(await waitingReports(harness)).toEqual([]);
 
     await core.print.flush();
     await core.sync.now();
@@ -1184,14 +1186,14 @@ describe("Zustand des Druckers weiterreichen", () => {
     // Im Keller: kein Server, aber der Pi. Jede Abfrage meldet seinen Zustand.
     network.offline = true;
     await core.printers.probe(printerId);
-    expect(value(core.sync.status).pending).toBe(1);
+    expect(await waitingReports(harness)).toHaveLength(1);
     pi.setStatus("brother", { ready: false, media_detected: false, errors: ["no_media"] });
     await core.printers.probe(printerId);
     pi.restart();
     pi.setStatus("brother", { ready: false, media_detected: false, errors: ["cover_open"] });
     await core.printers.probe(printerId);
     // Drei Meldungen, eine in der Outbox: die jüngste, und die Anzeige zeigt dasselbe wie ohne Ersetzen.
-    expect(value(core.sync.status).pending).toBe(1);
+    expect(await waitingReports(harness)).toMatchObject([{ status: { errors: ["cover_open"] } }]);
     expect(value(core.data.printerStatus)).toMatchObject([{ printer_id: printerId, boot_id: pi.bootId, status: { errors: ["cover_open"] } }]);
 
     // Auch beim Zustellen (gedrosselt, aber bei jeder Änderung) bleibt es bei einer.
@@ -1204,6 +1206,7 @@ describe("Zustand des Druckers weiterreichen", () => {
     network.offline = false;
     await core.sync.now();
     expect(value(core.sync.status)).toMatchObject({ pending: 0, phase: "idle" });
+    expect(await waitingCommands(harness)).toEqual([]);
     expect(sent(harness, "printer.report").slice(reportsBefore)).toMatchObject([{ printer_id: printerId, boot_id: pi.bootId, status: { ready: true, errors: [] } }]);
     expect(harness.server.data.printer_status.get(printerId)).toMatchObject({ boot_id: pi.bootId, status: { ready: true, errors: [] } });
   });
@@ -1232,7 +1235,7 @@ describe("Zustand des Druckers weiterreichen", () => {
     pi.setStatus("brother", { errors: ["no_media"], ready: false, media_detected: false });
     await tab.printers.probe(printerId);
     // Die gesendete bleibt; die beiden neuen ersetzen einander.
-    await vi.waitFor(() => expect(value(core.sync.status).pending).toBe(2));
+    expect(await waitingReports(harness)).toHaveLength(2);
     await vi.waitFor(() => expect(value(core.data.printerStatus)).toMatchObject([{ status: { errors: ["no_media"] } }]));
 
     network.beforeRequest = null;
@@ -1241,6 +1244,7 @@ describe("Zustand des Druckers weiterreichen", () => {
     // Die gesendete ist bestätigt; die jüngste ging mit der nächsten Runde desselben Abgleichs
     // hinaus. Kein Fehler, nichts verloren, nichts doppelt.
     expect(value(core.sync.status)).toMatchObject({ pending: 0, phase: "idle", last_error: null });
+    expect(await waitingCommands(harness)).toEqual([]);
     expect(value(core.data.printerStatus)).toMatchObject([{ status: { errors: ["no_media"] } }]);
     expect(sent(harness, "printer.report").slice(before).map((command) => (command.status as { errors: string[] }).errors)).toEqual([[], ["no_media"]]);
     expect(server.data.printer_status.get(printerId)?.status?.errors).toEqual(["no_media"]);
@@ -1266,7 +1270,7 @@ describe("Zustand des Druckers weiterreichen", () => {
     clock.advance(SENDING_MARK_TTL_MS + 1_000);
     pi.setStatus("brother", { errors: ["cover_open"], ready: false });
     await core.printers.probe(printerId);
-    expect(value(core.sync.status).pending).toBe(1);
+    expect(await waitingReports(harness)).toHaveLength(1);
 
     network.beforeRequest = null;
     slow.open();
@@ -1274,6 +1278,7 @@ describe("Zustand des Druckers weiterreichen", () => {
     // Das Ergebnis der ersetzten Meldung stört nicht: Der Abgleich gelingt, und die neue geht
     // mit seiner nächsten Runde hinaus.
     expect(value(core.sync.status)).toMatchObject({ pending: 0, phase: "idle", last_error: null });
+    expect(await waitingCommands(harness)).toEqual([]);
     expect(value(core.sync.problems)).toEqual([]);
     expect(sent(harness, "printer.report").slice(before)).toHaveLength(2);
     expect(server.data.printer_status.get(printerId)?.status?.errors).toEqual(["cover_open"]);
@@ -1287,15 +1292,17 @@ describe("Zustand des Druckers weiterreichen", () => {
     // Der Server verbucht die Meldung, die Antwort kommt nie an.
     network.dropResponses = 1;
     await core.sync.now();
-    expect(value(core.sync.status)).toMatchObject({ pending: 1, online: false });
+    expect(value(core.sync.status).online).toBe(false);
+    expect(await waitingReports(harness)).toHaveLength(1);
 
     network.offline = true;
     pi.setStatus("brother", { errors: ["no_media"], ready: false, media_detected: false });
     await core.printers.probe(printerId);
-    expect(value(core.sync.status).pending).toBe(1);
+    expect(await waitingReports(harness)).toHaveLength(1);
     network.offline = false;
     await core.sync.now();
     expect(value(core.sync.status)).toMatchObject({ pending: 0, phase: "idle" });
+    expect(await waitingCommands(harness)).toEqual([]);
     expect(sent(harness, "printer.report").slice(before)).toHaveLength(2);
     expect(server.data.printer_status.get(printerId)?.status?.errors).toEqual(["no_media"]);
   });

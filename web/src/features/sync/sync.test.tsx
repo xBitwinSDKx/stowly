@@ -10,7 +10,7 @@ import { renderApp } from "@/app/render.test-setup";
 import { createSampleData, PRINTER_IDS, sampleBarcode, sampleUuid, ZONE_IDS } from "@/mock";
 
 import { describeProblem, type ProblemLookup } from "./problems";
-import { pendingText, summarizeSync, syncErrorText } from "./status";
+import { availableUpdate, pendingText, summarizeSync, syncErrorText } from "./status";
 
 function value<T>(live: Live<T>): T {
   const current = live.get();
@@ -21,15 +21,42 @@ function value<T>(live: Live<T>): T {
 }
 
 const AT = "2026-11-13T10:15:30.123Z";
+/** Erreichbar, alles abgeglichen, der Server ist auf dem neuesten Stand. */
+const base: SyncStatus = {
+  online: true,
+  phase: "idle",
+  pending: 0,
+  last_synced_at: AT,
+  last_error: null,
+  server_version: "0.1.0",
+  lookup_enabled: true,
+  server_configured: true,
+  update_version: null,
+};
 
 /** Die ganze Zeile einer Liste zu ihrer Beschriftung. */
 function rowOf(label: string): HTMLElement | null | undefined {
   return screen.getByText(label).parentElement?.parentElement;
 }
 
-describe("summarizeSync", () => {
-  const base: SyncStatus = { online: true, phase: "idle", pending: 0, last_synced_at: AT, last_error: null, server_version: "0.1.0", lookup_enabled: true, server_configured: true };
+describe("availableUpdate", () => {
+  it.each<[string, Partial<SyncStatus>, string | null]>([
+    ["eine neuere Version", {}, "0.2.0"],
+    ["keine neuere Version", { update_version: null }, null],
+    ["noch die alte Antwort, gleich nach dem Update", { server_version: "0.2.0" }, null],
+    ["die Version des Servers ist noch unbekannt", { server_version: null }, "0.2.0"],
+    ["der Server ist nicht erreichbar", { online: false }, null],
+    ["noch nicht geprüft", { online: null }, null],
+  ])("%s", (_name, changes, expected) => {
+    expect(availableUpdate({ ...base, update_version: "0.2.0", ...changes })).toBe(expected);
+  });
 
+  it("nichts, solange der Zustand lädt", () => {
+    expect(availableUpdate(undefined)).toBeNull();
+  });
+});
+
+describe("summarizeSync", () => {
   it("beschreibt jeden Zustand", () => {
     expect(summarizeSync(undefined)).toMatchObject({ tone: "unknown", pending: 0 });
     expect(summarizeSync(base)).toMatchObject({ tone: "ok", label: "Aktuell" });

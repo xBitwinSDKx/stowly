@@ -364,6 +364,7 @@ def test_sync_request_and_response_round_trip():
             "has_more": False,
             "id_pool": {"grant": ["7K9QX"], "target": 300},
             "lookup_enabled": True,
+            "update_version": "0.9.0",
         }
     )
     dumped = response.model_dump(mode="json")

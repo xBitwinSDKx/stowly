@@ -6,7 +6,7 @@ import { willLookUp } from "./barcode";
 import { isPlaceholder, labelSubtitle, packageLabelData, printerIdForJob, productSubtitle, productTitle, zoneLabelData } from "./labels";
 import { daysUntil, expiryState, parseBestBefore, warnDaysFor } from "./mhd";
 import { classifyScan, PRODUCT_BARCODE_FORMATS, SCAN_FORMATS } from "./qr";
-import { addDays, daysBetween, formatDate, lastDayOfMonth, makeDate, toLocalDate } from "./time";
+import { addDays, daysBetween, formatDate, formatDateShort, lastDayOfMonth, makeDate, toLocalDate } from "./time";
 
 describe("classifyScan", () => {
   it("erkennt Produkt-Barcodes in allen drei Formaten", () => {
@@ -47,9 +47,13 @@ describe("parseBestBefore", () => {
     ["25.3.27", day("2027-03-25")],
     ["25/03/2027", day("2027-03-25")],
     ["25-03-2027", day("2027-03-25")],
+    ["25,03,27", day("2027-03-25")], // Komma der iPhone-Tastatur
+    ["25.03,2027", day("2027-03-25")],
+    ["23,12,26", day("2026-12-23")],
     ["25 03 2027", day("2027-03-25")],
     ["25032027", day("2027-03-25")],
     ["250327", day("2027-03-25")],
+    ["231227", day("2027-12-23")],
     ["2027-03-25", day("2027-03-25")],
     ["MHD 25.03.2027", day("2027-03-25")],
     ["29.02.2028", day("2028-02-29")],
@@ -62,12 +66,14 @@ describe("parseBestBefore", () => {
     ["3/2027", month("2027-03-31")],
     ["03/27", month("2027-03-31")],
     ["03.27", month("2027-03-31")],
+    ["03,27", month("2027-03-31")],
     ["0327", month("2027-03-31")],
     ["032027", month("2027-03-31")],
     ["2027-03", month("2027-03-31")],
     ["Ende 02/2028", month("2028-02-29")],
     ["02.27", month("2027-02-28")],
     ["12 26", month("2026-12-31")],
+    ["12,26", month("2026-12-31")],
   ])("liest %s als Monat und nimmt dessen letzten Tag", (input, expected) => {
     expect(parseBestBefore(input, today)).toEqual(expected);
   });
@@ -75,6 +81,7 @@ describe("parseBestBefore", () => {
   it.each([
     ["25.03.", day("2027-03-25")], // dieses Jahr schon vorbei
     ["25.3", day("2027-03-25")],
+    ["25,3", day("2027-03-25")],
     ["2503", day("2027-03-25")],
     ["13.11.", day("2026-11-13")], // heute zählt noch
     ["14.11", day("2026-11-14")],
@@ -92,6 +99,11 @@ describe("parseBestBefore", () => {
       expect(parseBestBefore(input, today)).toBeNull();
     },
   );
+
+  // Mit Komma gelten dieselben Grenzen; ein Barcode, der ins falsche Feld gerät, wird nie ein Datum.
+  it.each(["31,02,27", "13,27", "1,2,3,4", "4006381333931", "036000291452", "96385074"])("deutet %s nicht um", (input) => {
+    expect(parseBestBefore(input, today)).toBeNull();
+  });
 
   it("verlangt ein gültiges Heute", () => {
     expect(() => parseBestBefore("25.03.", "heute")).toThrow();
@@ -142,6 +154,8 @@ describe("Datumsrechnung", () => {
   it("formatiert für die Anzeige", () => {
     expect(formatDate("2027-03-05")).toBe("05.03.2027");
     expect(formatDate("kein Datum")).toBe("kein Datum");
+    expect(formatDateShort("2027-03-05")).toBe("05.03.27");
+    expect(formatDateShort("kein Datum")).toBe("kein Datum");
     expect(toLocalDate(new Date(2027, 2, 5, 23, 59))).toBe("2027-03-05");
   });
 });

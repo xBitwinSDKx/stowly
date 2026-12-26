@@ -539,6 +539,8 @@ function printerReport(ws: Draft, cmd: CmdPrinterReport, ctx: ApplyContext): App
     boot_id: cmd.boot_id ?? null,
     status: cmd.status ?? null,
     host: cmd.host ?? null,
+    // Fehlt die Version (Druckdienst ohne lesbare Angabe, ältere App), bleibt die bekannte.
+    version: cmd.version ?? known?.version ?? null,
   });
   return APPLIED;
 }

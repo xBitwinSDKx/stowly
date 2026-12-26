@@ -7,6 +7,7 @@
  * - welcher Drucker am Ende druckt (dieselbe Regel wie im Kern: `printerIdForJob`)
  * - wann das Zertifikat eines gekoppelten Pi bald abläuft
  * - seit 0.8.0: Zertifikat und WLAN des Pi, wie er sie beim Prüfen meldet, und die Sätze zum Umschalten
+ * - seit 0.9.0: die eigene Verbindung dieses Geräts zu einem Drucker, in einer Zeile
  *
  * Was der Rahmen der App braucht (offene Etiketten, `viewJob`), steht in jobs.ts: So bleiben diese
  * Sätze aus dem Hauptpaket. Von dort kommen hier nur Typen; zur Laufzeit hängt model.ts nicht an
@@ -22,6 +23,7 @@ import {
   type HostHealth,
   type HouseholdSettings,
   type Printer,
+  type PrinterContact,
   type PrinterErrorCode,
   type PrinterProblem,
   type PrinterStatus,
@@ -35,7 +37,7 @@ import {
   type ServiceRadioPower,
   type Zone,
 } from "@/contract";
-import { plural } from "@/ui";
+import { plural, timeAgo } from "@/ui";
 
 import type { JobView, PrintData } from "./jobs";
 
@@ -54,7 +56,7 @@ export const OVERLAY_FULL_PCT = 95;
 /** Freier Arbeitsspeicher in MB, unter dem es eng wird. */
 export const MEMORY_LOW_MB = 50;
 /** Nach so vielen Tagen ohne Kontakt gilt der gezeigte Zustand als alt: kein Fehler, aber sichtbar. */
-export const STALE_AFTER_DAYS = 7;
+export const STALE_AFTER_DAYS = 1;
 
 export type FactTone = "ok" | "neutral" | "warn" | "danger";
 
@@ -289,7 +291,7 @@ export interface PrinterHealth {
   summary: string;
   /** Wann zuletzt gesehen; null = nie. */
   observedAt: string | null;
-  /** Der Zeitpunkt liegt lange zurück: kein Fehler, aber der gezeigte Zustand ist alt. */
+  /** Der Zeitpunkt liegt länger als `STALE_AFTER_DAYS` zurück: kein Fehler, aber der gezeigte Zustand ist alt, und `summary` beginnt mit „zuletzt“. */
   stale: boolean;
   /** Verbunden, bereit, Etiketten. Was sich nicht feststellen lässt, steht neutral da. */
   facts: Fact[];
@@ -398,6 +400,16 @@ function driverFacts(status: DriverStatus, printer: Pick<Printer, "server"> | un
   return facts;
 }
 
+const UNKNOWN_STATE = "Zustand unbekannt";
+
+/** Das Urteil zu einem alten Stand: „zuletzt bereit“, vor einem Hauptwort mit Doppelpunkt („zuletzt: Etiketten leer“). */
+function lastKnown(summary: string): string {
+  if (summary === UNKNOWN_STATE) {
+    return summary;
+  }
+  return /^\p{Lu}/u.test(summary) ? `zuletzt: ${summary}` : `zuletzt ${summary}`;
+}
+
 /**
  * Was zuletzt von einem Drucker gesehen wurde, als Urteil und Angaben.
  * @param status Eintrag aus `data.printerStatus` oder undefined (noch nie gesehen)
@@ -416,7 +428,7 @@ export function describeHealth(status: PrinterStatus | undefined, printer: Pick<
   let errors: string[] = [];
 
   if (status.status === null) {
-    summary = "Zustand unbekannt";
+    summary = UNKNOWN_STATE;
     facts = [{ key: "reachable", label: "Drucker", value: "Der Dienst konnte seinen Zustand nicht melden", tone: "neutral" }];
   } else {
     const driver = status.status;
@@ -448,7 +460,31 @@ export function describeHealth(status: PrinterStatus | undefined, printer: Pick<
     // Der Drucker selbst ist in Ordnung, aber der Rechner zeigt ernste Anzeichen.
     summary = "Rechner auffällig";
   }
-  return { level, summary, observedAt: status.observed_at, stale, facts, errors, host };
+  return { level, summary: stale ? lastKnown(summary) : summary, observedAt: status.observed_at, stale, facts, errors, host };
+}
+
+/**
+ * Seit 0.9.0: die eigene Verbindung dieses Geräts zu einem Drucker (`printers.contacts`), die Zeile auf
+ * seiner Karte; null, wenn dieses Gerät nichts über ihn weiß. Zu einem Grund steht nur der Satz; der Rat
+ * bleibt „Verbindung prüfen“ vorbehalten.
+ * @param schema höchstes Format der Vorlagen des Haushalts, soweit bekannt
+ * @param now    jetzt, in Millisekunden
+ */
+export function contactText(contact: PrinterContact, printer: Pick<Printer, "connection">, schema: number | undefined, now: number): string | null {
+  const { problem } = contact;
+  const reached = contact.reached_at === null ? null : timeAgo(contact.reached_at, now);
+  // Bei "unreachable" sagte der Satz dasselbe noch einmal. Den Ursprung braucht nur der Rat.
+  const reason = problem === null || problem === "unreachable" ? "" : ` ${problemText(problem, printer, "", contact.error, { schema }).title}`;
+  switch (contact.state) {
+    case "ready":
+      return "Dieses Gerät: erreichbar und bereit.";
+    case "not_ready":
+      return `Dieses Gerät: erreichbar, aber nicht bereit.${reason}`;
+    case "unreachable":
+      return `${reached === null ? "Dieses Gerät hat den Drucker noch nicht erreicht." : `Dieses Gerät: gerade nicht erreichbar, zuletzt erreicht ${reached}.`}${reason}`;
+    case null:
+      return reached === null ? null : `Dieses Gerät: zuletzt erreicht ${reached}.`;
+  }
 }
 
 // --------------------------------------------------------------------------------------

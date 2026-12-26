@@ -188,8 +188,9 @@ export class AppUpdates {
 
   /**
    * Sucht sofort nach einer neuen Version, nicht erst nach Ablauf der Stunde: Der Server spricht
-   * ein neueres Protokoll (409 `protocol_mismatch`, docs/sync-protokoll.md 6.5). Findet sich eine,
-   * wird sie wie jede andere angeboten. Ist die Registrierung noch nicht da, sucht sie danach.
+   * ein neueres Protokoll (409 `protocol_mismatch`, docs/sync-protokoll.md 6.5) oder läuft inzwischen
+   * mit einer anderen Version. Findet sich eine, wird sie wie jede andere angeboten. Ist die
+   * Registrierung noch nicht da, sucht sie danach.
    */
   checkNow(): void {
     const registration = this.registration;

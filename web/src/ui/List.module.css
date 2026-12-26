@@ -46,6 +46,14 @@
   overflow: hidden;
 }
 
+/* Zeile als Knopf (`ListButton`). Vor den Trennlinien, damit deren Regel gilt. */
+.rowButton {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+}
+
 .list > * + * {
   border-top: var(--border-width) solid var(--color-border);
 }
@@ -123,6 +131,11 @@
 
 .rowLink .rowText {
   flex: 1 1 auto;
+}
+
+.danger,
+.danger .rowIcon {
+  color: var(--color-danger);
 }
 
 .rowIcon {

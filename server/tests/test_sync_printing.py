@@ -216,6 +216,8 @@ def test_the_phone_brings_the_state_of_the_pi(make_device, clock, con):
         "boot_id": "boot-1",
         "status": STATUS,
         "host": HOST,
+        "device_name": "Handy",
+        "version": None,  # ohne Kopplung unbekannt (test_printer_sightings.py)
     }
     tablet.sync()
     assert tablet.printer_status[pi] == phone.printer_status[pi]
@@ -235,6 +237,8 @@ def test_the_phone_brings_the_state_of_the_pi(make_device, clock, con):
         "boot_id": None,
         "status": None,
         "host": None,
+        "device_name": "Tablet",
+        "version": None,
     }
 
     # Zu häufig und ohne bleibenden Wert: kein Eintrag im Ereignisprotokoll.

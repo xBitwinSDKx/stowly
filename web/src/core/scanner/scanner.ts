@@ -11,7 +11,9 @@
  *   und nimmt sie bei der Rückkehr wieder,
  * - hält das Kamerabild am Laufen: Steht das Video (iOS hält es an, wenn sich über einem Dialog
  *   die Tastatur öffnet), startet er es wieder; kommen trotzdem keine neuen Bilder mehr, öffnet
- *   er die Kamera neu. Sonst sähe die Erkennung immer dasselbe stehende Bild.
+ *   er die Kamera neu. Sonst sähe die Erkennung immer dasselbe stehende Bild,
+ * - sagt, ab wann das Kamerabild zu sehen sein soll: am iPhone erst, wenn iOS es gedreht hat
+ *   (`settlePicture`).
  *
  * Start und Stopp dürfen sich überholen: React ruft Effekte im Entwicklungsmodus doppelt,
  * und `getUserMedia` braucht seine Zeit. Jeder Start bekommt deshalb eine Nummer; kommt
@@ -72,6 +74,21 @@ export const STALL_RESTART_MS = 3_000;
 export const STALL_RESTART_SPACING_MS = 15_000;
 /** So viele Auswertungen fließen in den Mittelwert von `diagnostics`. */
 const DIAGNOSTIC_SAMPLES = 20;
+/**
+ * iPhone und iPad: iOS liefert das Kamerabild nach dem Öffnen zuerst quer und dreht es etwa eine
+ * halbe Sekunde später (docs/recherche.md, Abschnitt 1). So lange nach dem ersten Bild wartet der
+ * Scanner höchstens darauf.
+ */
+export const PICTURE_TURN_MS = 1_000;
+/**
+ * So viel Zeit bekommt WebKit, eine neue Größe des Videos zu übernehmen. Laut Quelltext braucht es
+ * gut 0,35 Sekunden und fasst Änderungen in kürzerem Abstand zusammen.
+ */
+export const PICTURE_SETTLE_MS = 450;
+/** Wann nach einer Änderung von Bildgröße oder Zoom das Video neu gesetzt wird. */
+const PICTURE_NUDGES_MS: readonly number[] = [0, 500, 1_500];
+/** So viele Größen des Kamerabilds nennt `diagnostics`. */
+const DIAGNOSTIC_SIZES = 6;
 
 /**
  * Wie die laufende Kamera gewählt wurde (seit 0.8.0, für `/scan?diagnose`):
@@ -87,7 +104,7 @@ const DIAGNOSTIC_SAMPLES = 20;
 export type CameraChoice = "main_name" | "shortest_name" | "remembered" | "capabilities" | "browser" | "main_failed" | "switched";
 
 /**
- * Was die Scan-Ansicht mit `?diagnose` in der Adresse anzeigt: Kamera, Zoom und Erkennung, so wie
+ * Was die Scan-Ansicht als „Kamera-Infos“ anzeigt (`?diagnose`): Kamera, Zoom und Erkennung, so wie
  * der Browser sie meldet. Nur zum Nachsehen am Gerät; nichts davon steuert den Scanner.
  */
 export interface ScannerDiagnostics {
@@ -108,6 +125,12 @@ export interface ScannerDiagnostics {
   frame: number | null;
   /** So groß zeigt die Seite das Kamerabild, in CSS-Pixeln. */
   display: string | null;
+  /**
+   * Nur am iPhone und iPad: die letzten Größen des Kamerabilds, je mit den Millisekunden seit dem
+   * ersten Bild nach dem Öffnen, und wie oft das Video neu gesetzt wurde (`settlePicture`).
+   */
+  sizes: string[];
+  nudges: number;
   /** Neue Kamerabilder je Sekunde, gezählt über die letzten zwei Sekunden; null, solange keine kamen. */
   fps: number | null;
   /** So oft wurde die Kamera geöffnet (Start, Umschalten, Neustart nach stehendem Bild). */
@@ -146,6 +169,11 @@ export interface ScannerState {
   torch: { available: boolean; on: boolean };
   /** Zoom: null, wenn die Kamera keinen meldet. */
   zoom: { min: number; max: number; step: number; value: number } | null;
+  /**
+   * Das Kamerabild soll zu sehen sein: am iPhone und iPad, sobald es steht (`settlePicture`),
+   * überall sonst zugleich mit `running`. Gescannt wird schon vorher.
+   */
+  picture_ready: boolean;
   /** Der Bildschirm wird wach gehalten. */
   wake_lock: boolean;
   /**
@@ -169,6 +197,7 @@ const INITIAL_STATE: ScannerState = {
   cameras: [],
   torch: { available: false, on: false },
   zoom: null,
+  picture_ready: false,
   wake_lock: false,
   too_small: false,
   rescan: false,
@@ -204,6 +233,8 @@ export interface ScannerOptions {
   video: HTMLVideoElement;
   /** Gemerkte Kamera (`prefs.scan_camera_id`) oder null = selbst wählen. */
   cameraId: string | null;
+  /** Gemerkter Zoom (`prefs.scan_zoom`: 1 oder 2) oder null = wie die Kamera, am iPhone 2× (`startZoom`). */
+  zoom?: number | null;
   /** Wird für jeden neu erkannten Code gerufen, schon eingeordnet. */
   onScan: (result: ScanResult) => void;
   /**
@@ -274,8 +305,17 @@ export class Scanner {
   private readonly frameTimes: number[] = [];
   /** So oft wurde die Kamera geöffnet, seit es diesen Scanner gibt (Umschalten, Neustart). */
   private starts = 0;
-  /** Ändert das Video seine Größe, wird es neu gesetzt (`refreshVideoLayout`). */
-  private readonly onVideoResize = () => this.refreshVideoLayout();
+  /** Der gewählte Zoom, wie gewünscht und nicht begrenzt: Er gilt für jede Kamera und jeden Neustart. */
+  private zoomWish: number | null;
+  /**
+   * Das Kamerabild seit dem letzten Öffnen: seine Größe, wann das erste kam, wann sich zuletzt Größe
+   * oder Zoom änderten und wie oft es seither neu gesetzt wurde.
+   */
+  private picture: { size: string; first: number; since: number; nudges: number } | null = null;
+  private readonly sizes: string[] = [];
+  /** Wie oft und wann zuletzt das Video neu gesetzt wurde. */
+  private nudges = 0;
+  private nudgedAt = Number.NEGATIVE_INFINITY;
   /** Wann zuletzt ein neues Kamerabild kam (Uhr des Scanners). */
   private lastFrameAt = 0;
   /** Seit dem letzten Öffnen der Kamera kam schon ein neues Bild. */
@@ -300,6 +340,7 @@ export class Scanner {
   constructor(private readonly options: ScannerOptions) {
     this.video = options.video;
     this.cameraId = options.cameraId;
+    this.zoomWish = options.zoom ?? null;
     this.deps = {
       openCamera,
       listCameras,
@@ -342,7 +383,6 @@ export class Scanner {
   dispose(): void {
     this.stop();
     this.disposed = true;
-    this.video.removeEventListener?.("resize", this.onVideoResize);
     if (this.listening) {
       this.listening = false;
       document.removeEventListener("visibilitychange", this.onVisibility);
@@ -377,6 +417,8 @@ export class Scanner {
       video: this.video.videoWidth ? `${String(this.video.videoWidth)} × ${String(this.video.videoHeight)}` : null,
       frame: this.canvas?.width ?? null,
       display: this.video.clientWidth ? `${String(this.video.clientWidth)} × ${String(this.video.clientHeight)}` : null,
+      sizes: [...this.sizes],
+      nudges: this.nudges,
       fps: (() => {
         const times = this.frameTimes;
         if (times.length < 2) {
@@ -451,32 +493,67 @@ export class Scanner {
     }
   }
 
-  async setZoom(value: number): Promise<void> {
+  /**
+   * Stellt den Zoom, begrenzt auf das, was die Kamera kann. Er gilt danach auch für die nächste
+   * Kamera und nach jedem Neustart. Liefert, ob es gelungen ist: Dann merkt ihn der Aufrufer.
+   */
+  async setZoom(value: number): Promise<boolean> {
     const camera = this.camera;
     const zoom = this.state.get().zoom;
     if (!camera || !zoom) {
-      return;
+      return false;
     }
     const applied = await setZoom(camera.track, value, zoom);
-    if (applied !== null) {
-      this.patch({ zoom: { ...zoom, value: applied } });
-      this.refreshVideoLayout();
+    if (applied === null || this.camera !== camera) {
+      return false;
     }
+    this.zoomWish = value;
+    this.patch({ zoom: { ...zoom, value: applied } });
+    if (this.picture) {
+      this.picture.since = this.deps.now();
+      this.picture.nudges = 0;
+    }
+    return true;
   }
 
   /**
-   * Setzt das Kamerabild neu in seine Fläche. iOS zeigt es nach einer Änderung seiner Größe (Zoom,
-   * andere Kamera) mitunter weiter in der alten, zu kleinen Größe an, bis die Seite neu gesetzt
-   * wird; ein kurzer Wechsel von `object-fit` erzwingt das.
+   * iPhone und iPad: setzt das Kamerabild neu in seine Fläche und sagt, ab wann es zu sehen sein soll.
+   *
+   * Am iPhone erschien es kleiner als seine Fläche und saß erst, als sich die Seite neu setzte
+   * (eigener Befund am Gerät; verwandt: WebKit 330932). Deshalb wechselt der Überstand des Videos
+   * (`--video-bleed`, ScanPage.module.css) zwischen einem und zwei Pixeln; zu sehen ist davon nichts.
+   * Der neue Wert bleibt stehen: WebKit übernimmt laut Quelltext nur eine Größe, die sich ändert.
    */
-  private refreshVideoLayout(): void {
-    const video = this.video;
-    if (!video.style) {
+  private settlePicture(): void {
+    const { videoWidth, videoHeight } = this.video;
+    if (!videoWidth || !videoHeight || !this.deps.appleMobile()) {
       return;
     }
-    video.style.objectFit = "fill";
-    void video.offsetWidth;
-    video.style.removeProperty("object-fit");
+    const now = this.deps.now();
+    const size = `${String(videoWidth)} × ${String(videoHeight)}`;
+    if (this.picture?.size !== size) {
+      const first = this.picture?.first ?? now;
+      this.picture = { size, first, since: now, nudges: 0 };
+      this.sizes.push(`${size} (${String(Math.round(now - first))} ms)`);
+      if (this.sizes.length > DIAGNOSTIC_SIZES) {
+        this.sizes.shift();
+      }
+    }
+    const picture = this.picture;
+    const waited = now - picture.first;
+    const settled = now - this.nudgedAt >= PICTURE_SETTLE_MS;
+    // Die Höchstzeit gilt auch, wenn iOS das Bild immer wieder dreht: Verdeckt bleibt es nie.
+    if (!this.state.get().picture_ready && ((picture.nudges > 0 && settled) || waited >= PICTURE_TURN_MS + PICTURE_SETTLE_MS)) {
+      this.patch({ picture_ready: true });
+    }
+    const turned = (videoHeight > videoWidth) === (window.innerHeight > window.innerWidth);
+    const due = PICTURE_NUDGES_MS[picture.nudges];
+    if (settled && (turned || waited >= PICTURE_TURN_MS) && due !== undefined && now - picture.since >= due) {
+      picture.nudges += 1;
+      this.nudges += 1;
+      this.nudgedAt = now;
+      this.video.style.setProperty("--video-bleed", this.nudges % 2 === 1 ? "2px" : "1px");
+    }
   }
 
   // ---------------------------------------------------------------- Ablauf
@@ -490,6 +567,7 @@ export class Scanner {
     const run = this.generation;
     const current = () => run === this.generation && !this.disposed;
     this.patch({ status: "starting", error: null });
+    this.picture = null;
     let camera: OpenCamera | null = null;
     try {
       camera = await this.openPreferred(current);
@@ -505,7 +583,7 @@ export class Scanner {
       // Am iPhone beginnt der Scanner gezoomt: Dann hält man es weit genug weg, um scharf zu sehen.
       // Der Zoom kommt, bevor das Video das Bild zeigt: Ändert er es danach, zeigte iOS das
       // Kamerabild mitunter kleiner als die Fläche dafür.
-      const wanted = zoomUsable ? startZoom(camera.capabilities, this.deps.appleMobile()) : null;
+      const wanted = zoomUsable ? (this.zoomWish ?? startZoom(camera.capabilities, this.deps.appleMobile())) : null;
       if (zoomUsable && wanted !== null) {
         const applied = await setZoom(camera.track, wanted, zoom);
         if (!current()) {
@@ -535,6 +613,8 @@ export class Scanner {
         cameraId: camera.deviceId,
         torch: { available: camera.capabilities.torch === true, on: false },
         zoom: zoomUsable ? { min: zoom.min as number, max: zoom.max as number, step: zoom.step ?? 0.1, value: zoomValue } : null,
+        // Am iPhone und iPad erst, wenn es steht (`settlePicture`).
+        ...(this.deps.appleMobile() ? {} : { picture_ready: true }),
       });
       camera.track.addEventListener("ended", () => {
         // Das System hat die Kamera entzogen (anderer Tab, Anruf).
@@ -563,7 +643,7 @@ export class Scanner {
       }
       this.releaseCamera();
       const kind: ScannerErrorKind = error instanceof ScannerFailure ? error.kind : error instanceof CameraError ? error.kind : "failed";
-      this.patch({ status: "error", error: kind, engine: null, torch: { available: false, on: false }, zoom: null });
+      this.patch({ status: "error", error: kind, engine: null, torch: { available: false, on: false }, zoom: null, picture_ready: false });
     }
   }
 
@@ -577,7 +657,16 @@ export class Scanner {
     }
     this.releaseCamera();
     this.wakeLock.release();
-    this.patch({ status: "idle", error: null, torch: { available: false, on: false }, zoom: null, wake_lock: false, too_small: false, rescan: false });
+    this.patch({
+      status: "idle",
+      error: null,
+      torch: { available: false, on: false },
+      zoom: null,
+      picture_ready: false,
+      wake_lock: false,
+      too_small: false,
+      rescan: false,
+    });
   }
 
   /**
@@ -611,6 +700,7 @@ export class Scanner {
     while (this.frameTimes.length > 0 && this.lastFrameAt - (this.frameTimes[0] as number) > 2_000) {
       this.frameTimes.shift();
     }
+    this.settlePicture();
   }
 
   /** Steht das Video, wird es wieder gestartet, höchstens einmal je Sekunde. */
@@ -788,8 +878,6 @@ export class Scanner {
     video.playsInline = true;
     // iOS zeigt das Bild sonst im Vollbild-Player.
     video.setAttribute("playsinline", "");
-    // Dieselbe Funktion meldet sich nur einmal an, auch beim nächsten Öffnen.
-    video.addEventListener?.("resize", this.onVideoResize);
     video.srcObject = camera.stream;
     try {
       await video.play();
@@ -825,6 +913,8 @@ export class Scanner {
     let failures = 0;
     while (run === this.generation) {
       const started = this.deps.now();
+      // Auch ohne `requestVideoFrameCallback`, und falls iOS dem noch verdeckten Video keine Bilder meldet.
+      this.settlePicture();
       // Die Hinweise verschwinden kurz nachdem ihr Code nicht mehr zu sehen ist.
       if (this.state.get().too_small && (this.paused || started - this.tooSmallAt > TOO_SMALL_LINGER_MS)) {
         this.patch({ too_small: false });

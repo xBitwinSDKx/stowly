@@ -81,6 +81,19 @@ describe("Knöpfe", () => {
   });
 });
 
+describe("MHD", () => {
+  it("nimmt auch das Komma, das die Zahlentastatur am iPhone statt des Punkts hat", async () => {
+    const user = userEvent.setup();
+    const onConfirm = vi.fn();
+    render(<StoreSheet {...props({ onConfirm })} />);
+    const dialog = await screen.findByRole("dialog", { name: "Einlagern" });
+    const date = within(dialog).getByLabelText("Mindesthaltbarkeitsdatum");
+    expect(date).toHaveAccessibleDescription("Ziffern genügen: 250327 oder 0327 (Ende März 2027)");
+    await user.type(date, "25,3,27{Enter}");
+    expect(onConfirm).toHaveBeenCalledWith({ best_before: "2027-03-25", name: "", brand: "", quantity: "" });
+  });
+});
+
 describe("Nachschlagen beim Scannen", () => {
   it("sagt im Namensfeld, dass nachgeschlagen wird; einlagern geht trotzdem schon", async () => {
     const user = userEvent.setup();

@@ -3,6 +3,11 @@
   gap: var(--space-3);
 }
 
+/* Hinweis auf eine neue Version */
+.update {
+  color: var(--color-accent);
+}
+
 .device {
   display: flex;
   align-items: center;

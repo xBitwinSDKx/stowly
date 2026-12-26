@@ -130,6 +130,8 @@ export interface SyncMeta {
   full_resync: boolean;
   /** `lookup_enabled` der letzten Antwort: Schlägt der Server Barcodes nach? null = unbekannt. */
   lookup_enabled: boolean | null;
+  /** Seit 0.9.0: `update_version` der letzten Antwort, die neuere Version des Servers; null = keine oder nicht genannt. */
+  update_version: string | null;
 }
 
 export const INITIAL_SYNC_META: SyncMeta = {
@@ -139,6 +141,7 @@ export const INITIAL_SYNC_META: SyncMeta = {
   clock_offset_ms: 0,
   full_resync: false,
   lookup_enabled: null,
+  update_version: null,
 };
 
 /**
@@ -149,6 +152,14 @@ export const INITIAL_SYNC_META: SyncMeta = {
 export interface SendingMark {
   upto: number;
   at: number;
+}
+
+/** Seit 0.9.0: wann und worüber dieses Gerät den Druckdienst eines Druckers zuletzt erreicht hat. */
+export interface PrinterReached {
+  /** Geräteuhr. */
+  at: string;
+  /** Die Adresse, die geantwortet hat; null beim Drucker am Server. */
+  url: string | null;
 }
 
 export interface KvValues {
@@ -171,6 +182,8 @@ export interface KvValues {
    * fragt er gar nicht (src/core/print/connect.ts).
    */
   open_networks: readonly string[];
+  /** Seit 0.9.0: der letzte Erfolg je Drucker, auf eine Stunde genau; gelöscht beim Abmelden. */
+  printer_reached: Readonly<Record<string, PrinterReached>>;
 }
 
 export interface KvEntry<K extends keyof KvValues = keyof KvValues> {

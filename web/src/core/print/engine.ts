@@ -37,18 +37,23 @@
  *                Will jemand anderes die Sperre (ein neuer Versuch dieses oder eines anderen
  *                Tabs), bricht das Nachfragen ab, die laufende Abfrage auch: Sie ändert am Dienst
  *                nichts, und der neue Versuch fragt selbst wieder nach.
+ *
+ * Seit 0.9.0 hält jeder Kontakt zu einem Druckdienst fest, wie es um die Verbindung steht
+ * (`contact`), und die leise Nachfrage (`look`) sieht auch dann nach, wenn nichts zu drucken ist.
+ * Sie braucht die Sperre nicht: Sie reicht nichts ein und verwirft nichts.
  */
 import type { DriverStatus, Printer, PrintJob, PrintJobState, ServiceHealth, ServiceJob, ServiceNetworkRequest } from "@/contract/api.gen";
-import type { PiNetworkResult, PrinterProbe, PrinterProblem, PrintFlushReport } from "@/contract/core";
+import type { PiNetworkResult, PrinterContact, PrinterProbe, PrinterProblem, PrintFlushReport } from "@/contract/core";
 import { CoreError } from "@/contract/errors";
-import { progressAfterOutcome } from "@/contract/labels";
+import { printerTrouble, progressAfterOutcome } from "@/contract/labels";
 
 import type { DeliveryEntry } from "../db";
+import { Signal } from "../live";
 import type { Store, StoreState } from "../store";
 import { onLockWanted, withLock } from "../sync/lock";
 import type { PermissionReader } from "./address";
 import type { PrintServiceClient, ServiceReply } from "./client";
-import { connect, type Connection, type ConnectResult } from "./connect";
+import { connect, type Connection, type ConnectOptions, type ConnectResult } from "./connect";
 import { buildContent, byRequestOrder, householdPaper, printerFor, templateFor, templateNeeds } from "./content";
 import { NETWORK_TEXTS, outdatedText, PRINT_TEXTS, PROBLEM_TEXTS } from "./texts";
 
@@ -72,6 +77,12 @@ const MAX_FOLLOW_UPS = FOLLOW_UP_BUDGET_MS / (FOLLOW_UP_WAIT_S * 1_000);
 const MAX_UNKNOWN_CHECKS = 20;
 /** Der Zustand eines direkten Druckers geht höchstens so oft in den Sync, solange sich nichts ändert. */
 export const PRINTER_REPORT_INTERVAL_MS = 60_000;
+/** Seit 0.9.0: dasselbe bei der leisen Nachfrage. Sie läuft auch ohne Anlass, und der Server behält jede Meldung. */
+export const QUIET_REPORT_INTERVAL_MS = 15 * 60_000;
+/** Hat der Druckdienst in dieser Zeit geantwortet, fragt die leise Nachfrage ihn nicht noch einmal. */
+const FRESH_CONTACT_MS = 60_000;
+/** Hat dieses Gerät einen direkten Drucker in dieser Zeit erreicht, fragt es ihn auch im Takt und nach einem Fehlschlag noch einmal. */
+const REACHED_RECENTLY_MS = 7 * 86_400_000;
 
 /** Zustände des Etiketts, nach denen nichts mehr zu tun ist. */
 const SETTLED: ReadonlySet<PrintJobState> = new Set(["printed", "sent", "failed", "cancelled"]);
@@ -90,6 +101,8 @@ export interface DeliveryDeps {
    */
   isHttpsPage: () => boolean;
   readPermission: PermissionReader;
+  /** Läuft die App installiert, etwa vom Home-Bildschirm? Dann fragt sie auch ohne Auskunft über die Erlaubnis leise nach (`look`). */
+  isInstalled: () => boolean;
   /** Ein Befehl ist in die Outbox gekommen: Abgleich vormerken. */
   onChange(): void;
   /** Der Druckdienst des Servers hat das Geräte-Token abgelehnt: Das Gerät ist abgemeldet. */
@@ -152,6 +165,22 @@ interface Plan {
   outstanding: number;
 }
 
+/**
+ * Seit 0.9.0: warum die leise Nachfrage läuft (src/core/print/watch.ts). "occasion": ein Anlass, etwa der Start.
+ * "repeat": eine Wiederholung nach einem Fehlschlag, oder der Takt.
+ */
+export type LookKind = "occasion" | "repeat";
+
+/** Woher eine Meldung über einen Drucker kommt: „Verbindung prüfen“, eine Benutzung (Zustellen, WLAN des Pi) oder die leise Nachfrage. */
+type ReportKind = "probe" | "use" | "look";
+
+/** Der letzte Kontakt zu einem Drucker in dieser Sitzung. */
+interface SeenContact {
+  /** Für wen er gilt (`contactKey`). */
+  key: string;
+  contact: PrinterContact;
+}
+
 interface Attempt {
   manual: boolean;
   deviceId: string;
@@ -179,6 +208,25 @@ function accessOf(printer: Printer): string {
   return JSON.stringify(printer.direct ?? printer.server ?? null);
 }
 
+/** Für wen ein Kontakt gilt: dieses Gerät, dieser Drucker, diese Angaben. Ändert sich etwas davon, sagt er nichts mehr. */
+export function contactKey(state: StoreState, printer: Printer): string {
+  return `${state.session?.device?.id ?? ""} ${printer.id} ${accessOf(printer)}`;
+}
+
+/**
+ * Seit 0.9.0: die Drucker, die sich fragen lassen, solange das Gerät angemeldet ist. Einen neuen oder geänderten
+ * Drucker am Server kennt dieser erst nach dem Abgleich.
+ */
+export function askablePrinters(state: StoreState): Printer[] {
+  if (state.session?.status !== "signed_in") {
+    return [];
+  }
+  return [...state.view.printers.values()].filter((printer) => {
+    const synced = state.base.printers.get(printer.id);
+    return printer.deleted_at === null && (printer.connection === "direct" || (synced !== undefined && accessOf(synced) === accessOf(printer)));
+  });
+}
+
 /**
  * Kann der Dienst eine Vorlage dieses Formats rendern? `template_schemas` fehlt bei einem
  * Druckdienst vor 0.5.0: Der kann nur Format 1 (docs/etiketten.md, 3.4).
@@ -191,6 +239,11 @@ function renders(health: ServiceHealth, template: { [key: string]: unknown }): b
 function schemaOf(template: { [key: string]: unknown }): number {
   const schema = templateNeeds(template).schema;
   return typeof schema === "number" ? schema : 1;
+}
+
+/** Die Version des Druckdienstes, in den Grenzen des Vertrags; sonst null. */
+function versionOf(health: ServiceHealth): string | null {
+  return typeof health.version === "string" && health.version.length > 0 && health.version.length <= 40 ? health.version : null;
 }
 
 function sameStatus(a: DriverStatus | null, b: DriverStatus | null): boolean {
@@ -211,6 +264,8 @@ export class DeliveryEngine {
   private readonly refused = new Map<string, string>();
   /** Wann dieses Gerät den Zustand eines direkten Druckers zuletzt gemeldet hat (Geräteuhr). */
   private readonly reportedAt = new Map<string, number>();
+  /** Seit 0.9.0: der letzte Kontakt je Drucker, nur im Arbeitsspeicher; gelesen über `contact`. */
+  readonly seen = new Signal<ReadonlyMap<string, SeenContact>>(new Map());
   /** Bricht das Nachfragen des Versuchs ab, der in diesem Tab gerade nachfragt; sonst null. */
   private followingUp: AbortController | null = null;
   private stopped = false;
@@ -408,12 +463,15 @@ export class DeliveryEngine {
     }
   }
 
-  private connect(printerId: string, token: string, manual: boolean): Promise<ConnectResult> | null {
-    const printer = this.deps.store.snapshot.view.printers.get(printerId);
+  /** Jeder Kontakt zu einem Druckdienst geht hier hindurch und steht danach in `contact`. */
+  private async connect(printerId: string, token: string, manual: boolean, quiet?: ConnectOptions["quiet"]): Promise<ConnectResult | null> {
+    const state = this.deps.store.snapshot;
+    const printer = state.view.printers.get(printerId);
     if (!printer) {
       return null;
     }
-    return connect(printer, {
+    const before = this.seen.get().get(printerId);
+    const result = await connect(printer, {
       client: this.deps.client,
       deviceToken: token,
       secureContext: this.deps.isSecureContext(),
@@ -424,9 +482,12 @@ export class DeliveryEngine {
         void this.deps.store.markNetworkOpen(space).catch(() => undefined);
       },
       // Der Dienst vergleicht die eingelegte Rolle mit dem Papier des Haushalts.
-      media: householdPaper(this.deps.store.snapshot.view),
+      media: householdPaper(state.view),
       httpsPage: this.deps.isHttpsPage(),
+      quiet,
     });
+    this.note(printerId, contactKey(state, printer), before, result);
+    return result;
   }
 
   /**
@@ -460,7 +521,7 @@ export class DeliveryEngine {
     }
     this.refused.delete(printer.id);
     const connection = result.connection;
-    await this.reportPrinter(connection, false);
+    await this.reportPrinter(connection, "use");
     if (result.problem) {
       this.problem(attempt, printer.id, result.problem);
     }
@@ -804,13 +865,13 @@ export class DeliveryEngine {
   }
 
   /**
-   * Reicht den Zustand eines direkten Druckers weiter (`printer.report`): höchstens einmal je
-   * Minute und Drucker, außer es hat sich etwas geändert oder der Anwender hat abgefragt. Eine
-   * neue Meldung ersetzt eine ältere, die noch ungesendet in der Outbox wartet
-   * (`Mutation.reportPrinter`): Im Keller ohne Server steht je Drucker höchstens eine dort.
-   * Für Drucker am Server meldet kein Gerät; der Server schreibt selbst.
+   * Reicht den Zustand eines direkten Druckers weiter (`printer.report`): sofort, wenn sich etwas geändert oder der
+   * Anwender abgefragt hat; sonst je Drucker höchstens einmal je Minute, bei der leisen Nachfrage höchstens alle
+   * 15 Minuten und ohne eigenen Abgleich (der nächste nimmt sie mit). Eine neue Meldung ersetzt eine ältere, die noch
+   * ungesendet in der Outbox wartet (`Mutation.reportPrinter`): Im Keller ohne Server steht je Drucker höchstens eine
+   * dort. Für Drucker am Server meldet kein Gerät; der Server schreibt selbst.
    */
-  private async reportPrinter(connection: Connection, force: boolean): Promise<void> {
+  private async reportPrinter(connection: Connection, kind: ReportKind): Promise<void> {
     if (connection.endpoint.kind !== "direct") {
       return;
     }
@@ -818,13 +879,18 @@ export class DeliveryEngine {
     const printerId = connection.printer.id;
     const status = connection.service?.status ?? null;
     const boot = connection.health.boot_id;
+    const version = versionOf(connection.health);
     const known = store.snapshot.view.printer_status.get(printerId);
-    const changed = !known || known.boot_id !== boot || !sameStatus(known.status, status);
+    // Eine veraltete Version verschwindet so mit der ersten Sichtung. Ist keine bekannt, zählt das nicht als Änderung:
+    // Ein Server vor 0.9.0 nennt nie eine.
+    const otherVersion = typeof known?.version === "string" && version !== null && known.version !== version;
+    const changed = !known || known.boot_id !== boot || !sameStatus(known.status, status) || otherVersion;
+    const interval = kind === "look" ? QUIET_REPORT_INTERVAL_MS : PRINTER_REPORT_INTERVAL_MS;
     const nowMs = this.deps.now().getTime();
     const last = this.reportedAt.get(printerId);
-    const recentlyHere = last !== undefined && Math.abs(nowMs - last) < PRINTER_REPORT_INTERVAL_MS;
-    const recentlySeen = known !== undefined && Math.abs(store.serverNowMs() - Date.parse(known.observed_at)) < PRINTER_REPORT_INTERVAL_MS;
-    if (!force && !changed && (recentlyHere || recentlySeen)) {
+    const recentlyHere = last !== undefined && Math.abs(nowMs - last) < interval;
+    const recentlySeen = known !== undefined && Math.abs(store.serverNowMs() - Date.parse(known.observed_at)) < interval;
+    if (kind !== "probe" && !changed && (recentlyHere || recentlySeen)) {
       return;
     }
     try {
@@ -832,13 +898,131 @@ export class DeliveryEngine {
         if (!mutation.draft.get("printers", printerId)) {
           return;
         }
-        mutation.reportPrinter({ printer_id: printerId, boot_id: boot, status, host: connection.health.host ?? null });
+        mutation.reportPrinter({ printer_id: printerId, boot_id: boot, status, host: connection.health.host ?? null, ...(version === null ? {} : { version }) });
       });
       this.reportedAt.set(printerId, nowMs);
-      this.deps.onChange();
+      if (kind !== "look" || changed) {
+        this.deps.onChange();
+      }
     } catch {
       // Der Zustand ist eine Zugabe; am Zustellen ändert sein Fehlen nichts.
     }
+  }
+
+  // ---------------------------------------------------------------- Kontakt zum Drucker (seit 0.9.0)
+
+  /** Hält fest, wie ein Kontakt ausging. `key` und `before`: für wen er galt und was vor ihm bekannt war. */
+  private note(printerId: string, key: string, before: SeenContact | undefined, result: ConnectResult): void {
+    const { store } = this.deps;
+    const printer = store.snapshot.view.printers.get(printerId);
+    if (!printer || contactKey(store.snapshot, printer) !== key || (!result.ok && result.waiting_for_permission)) {
+      return;
+    }
+    const meanwhile = this.seen.get().get(printerId);
+    if (!result.ok && meanwhile !== before && meanwhile?.key === key && meanwhile.contact.state !== "unreachable") {
+      // Zustellen und leise Nachfrage laufen zugleich: Der andere Kontakt hat eben eine Antwort bekommen.
+      return;
+    }
+    const at = this.deps.now().toISOString();
+    const reachedAt = result.ok ? at : this.contact(printer).reached_at;
+    this.seen.update((seen) => new Map(seen).set(printerId, { key, contact: { printer_id: printerId, ...this.verdict(result), checked_at: at, reached_at: reachedAt } }));
+    if (result.ok) {
+      void store.markPrinterReached(printerId, result.connection.url).catch(() => undefined);
+    }
+  }
+
+  /** Was eine Antwort oder ihr Ausbleiben über den Drucker sagt. */
+  private verdict(result: ConnectResult): Pick<PrinterContact, "state" | "problem" | "error"> {
+    if (!result.ok) {
+      return { state: result.problem === "unavailable" ? "not_ready" : "unreachable", problem: result.problem, error: PROBLEM_TEXTS[result.problem] };
+    }
+    const { problem, error } = this.serviceProblem(result.connection, result.problem);
+    const status = result.connection.service?.status;
+    const trouble = status ? printerTrouble(status) : null;
+    return { state: problem === null && (trouble === null || trouble === "busy") ? "ready" : "not_ready", problem, error };
+  }
+
+  /**
+   * Warum ein Druckdienst, der antwortet, trotzdem nicht zu gebrauchen ist: Er kennt den Drucker nicht (`problem`),
+   * oder er ist zu alt für das Papier, weil er das Format einer Vorlage des Haushalts nicht kennt.
+   */
+  private serviceProblem({ health }: Connection, problem: PrinterProblem | null): Pick<PrinterContact, "problem" | "error"> {
+    if (problem) {
+      return { problem, error: PROBLEM_TEXTS[problem] };
+    }
+    // Der Satz nennt das höchste fehlende Format: Das braucht den neuesten Druckdienst.
+    const view = this.deps.store.snapshot.view;
+    let missing = 0;
+    for (const kind of ["package", "zone"] as const) {
+      const template = templateFor(view, kind);
+      if (template !== null && !renders(health, template)) {
+        missing = Math.max(missing, schemaOf(template));
+      }
+    }
+    return missing > 0 ? { problem: "outdated", error: outdatedText(missing, health.version) } : { problem: null, error: null };
+  }
+
+  /** Der letzte eigene Kontakt zu einem Drucker (`printers.contacts`). */
+  contact(printer: Printer): PrinterContact {
+    const state = this.deps.store.snapshot;
+    const seen = this.seen.get().get(printer.id);
+    const stored = state.printerReached[printer.id]?.at ?? null;
+    if (seen?.key !== contactKey(state, printer)) {
+      return { printer_id: printer.id, state: null, problem: null, error: null, checked_at: null, reached_at: stored };
+    }
+    // Gespeichert ist der letzte Erfolg auf eine Stunde genau, hier auf die Sekunde; jünger ist der gespeicherte,
+    // wenn ihn ein anderer Tab erreicht hat.
+    const { reached_at: here } = seen.contact;
+    return { ...seen.contact, reached_at: here !== null && (stored === null || here > stored) ? here : stored };
+  }
+
+  private isWithin(at: string | null, ms: number): boolean {
+    return at !== null && Math.abs(this.deps.now().getTime() - Date.parse(at)) < ms;
+  }
+
+  /**
+   * Die leise Nachfrage: fragt alle Drucker, die an der Reihe sind, gleichzeitig nach ihrem Zustand. Löst nie die
+   * Nachfrage des Browsers aus und wirft nie. Was antwortet, geht wie beim Zustellen an den Server; so sehen ihn auch
+   * Geräte, die nie in das WLAN des Pi kommen. Liefert, ob es sich lohnt, gleich noch einmal zu fragen.
+   */
+  async look(kind: LookKind): Promise<boolean> {
+    const { store } = this.deps;
+    const session = this.session();
+    if (!session || store.superseded || this.stopped) {
+      return false;
+    }
+    const due = askablePrinters(store.snapshot).filter((printer) => this.isDue(printer, kind));
+    const worthwhile = await Promise.all(due.map((printer) => this.ask(printer, session.token).catch(() => false)));
+    return worthwhile.includes(true);
+  }
+
+  private isDue(printer: Printer, kind: LookKind): boolean {
+    const { checked_at: checkedAt, reached_at: reachedAt } = this.contact(printer);
+    // Hat er beim letzten Mal geantwortet, stehen beide Zeitpunkte gleich.
+    const answered = checkedAt === reachedAt && this.isWithin(checkedAt, FRESH_CONTACT_MS);
+    if (answered || this.refused.get(printer.id) === accessOf(printer)) {
+      return false;
+    }
+    // Einen Pi, in dessen WLAN dieses Gerät nie oder lange nicht war, sucht es nur auf einen Anlass hin.
+    return kind === "occasion" || printer.connection === "server" || this.isWithin(reachedAt, REACHED_RECENTLY_MS);
+  }
+
+  /** Fragt einen Drucker leise. Liefert, ob er nur gerade nicht erreichbar ist. */
+  private async ask(printer: Printer, token: string): Promise<boolean> {
+    const { reached_at: reachedAt } = this.contact(printer);
+    const first = this.deps.store.snapshot.printerReached[printer.id]?.url ?? null;
+    // Gibt der Browser über die Erlaubnis keine Auskunft, könnte die Anfrage seine Nachfrage auslösen: dann nur in der
+    // installierten App oder bei einem Drucker, den dieses Gerät schon einmal erreicht hat.
+    const result = await this.connect(printer.id, token, false, { first, askUnknown: this.deps.isInstalled() || reachedAt !== null });
+    if (result?.ok) {
+      await this.reportPrinter(result.connection, "look");
+      return false;
+    }
+    if (result?.unauthorized) {
+      await this.deps.onUnauthorized(token);
+      return false;
+    }
+    return !result?.waiting_for_permission && this.contact(printer).state === "unreachable" && this.isWithin(reachedAt, REACHED_RECENTLY_MS);
   }
 
   // ---------------------------------------------------------------- Auf Wunsch des Anwenders
@@ -874,31 +1058,12 @@ export class DeliveryEngine {
     }
     this.refused.delete(printer.id);
     const connection = result.connection;
-    await this.reportPrinter(connection, true);
+    await this.reportPrinter(connection, "probe");
     if (connection.endpoint.kind === "server") {
       // Den Zustand seiner Drucker schreibt der Server selbst fort; der Abgleich bringt ihn.
       this.deps.requestSync();
     }
-    // Kennt der Dienst das Format einer Vorlage des Haushalts nicht, ist er zu alt für das Papier.
-    // Der Satz nennt das höchste fehlende Format: Das braucht den neuesten Druckdienst.
-    const view = this.deps.store.snapshot.view;
-    let missing = 0;
-    for (const kind of ["package", "zone"] as const) {
-      const template = templateFor(view, kind);
-      if (template !== null && !renders(connection.health, template)) {
-        missing = Math.max(missing, schemaOf(template));
-      }
-    }
-    if (result.problem) {
-      return { reachable: true, url: connection.url, health: connection.health, problem: result.problem, error: PROBLEM_TEXTS[result.problem] };
-    }
-    return {
-      reachable: true,
-      url: connection.url,
-      health: connection.health,
-      problem: missing > 0 ? "outdated" : null,
-      error: missing > 0 ? outdatedText(missing, connection.health.version) : null,
-    };
+    return { reachable: true, url: connection.url, health: connection.health, ...this.serviceProblem(connection, result.problem) };
   }
 
   /**
@@ -927,7 +1092,7 @@ export class DeliveryEngine {
     }
     this.refused.delete(printer.id);
     const connection = result.connection;
-    await this.reportPrinter(connection, true);
+    await this.reportPrinter(connection, "use");
     const reply = await this.deps.client.network(connection.endpoint, { mode, power });
     if (reply.ok) {
       return { outcome: reply.status === 202 ? "accepted" : "unchanged", network: reply.value };
@@ -1009,7 +1174,7 @@ export class DeliveryEngine {
       return unreachable();
     }
     const connection = result.connection;
-    await this.reportPrinter(connection, false);
+    await this.reportPrinter(connection, "use");
     const attempt: Attempt = { manual: true, deviceId: session.deviceId, token: session.token, aborted: false, outcome: emptyOutcome() };
     const reply = await this.deps.client.cancel(connection.endpoint, jobId);
     if (reply.ok) {
@@ -1077,7 +1242,7 @@ export class DeliveryEngine {
       }
       throw new CoreError("offline", PRINT_TEXTS.image_offline);
     }
-    await this.reportPrinter(result.connection, false);
+    await this.reportPrinter(result.connection, "use");
     const reply = await this.deps.client.image(result.connection.endpoint, jobId);
     if (reply.ok) {
       return reply.value;

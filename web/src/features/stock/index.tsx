@@ -4,7 +4,7 @@ import { isOpenItem, normalizePackageId, ROUTES, useCore, useLive, type Product 
 import { useFeatures } from "@/app/features";
 import { PageBody, PageLoading, usePageTitle } from "@/app/Page";
 import { useSearch } from "@/app/search";
-import { EmptyState, FilterCard, Notice, packagesText, plural, ROOMY_QUERY, StatCard, useMediaQuery, useProgressiveCount, useUiFlag, WIDE_QUERY } from "@/ui";
+import { EmptyState, FilterCard, Notice, packagesText, plural, ROOMY_QUERY, Select, StatCard, useMediaQuery, useProgressiveCount, useUiChoice, useUiFlag, WIDE_QUERY } from "@/ui";
 import { Button, ButtonLink, cx, IconButton, zoneColor, ZoneIcon } from "@/ui/base";
 import {
   CloseIcon,
@@ -16,6 +16,7 @@ import {
   ScanIcon,
   SearchIcon,
   ShoppingIcon,
+  SortIcon,
   StockIcon,
   WarningIcon,
   ZonesIcon,
@@ -24,20 +25,23 @@ import {
 import { useStockDialogs } from "./dialogs";
 import {
   countBelowMinStock,
-  DEFAULT_SORT,
+  DEFAULT_SORT_CHOICE,
   indexStock,
   isFiltered,
+  nextSort,
   NO_FILTER,
   reuseGroups,
+  SORT_CHOICES,
+  SORT_VALUES,
   sortGroups,
+  sortOrderOf,
   stockGroups,
   zoneFill,
   type ProductGroup,
   type SortKey,
-  type SortOrder,
   type StockFilter,
 } from "./model";
-import { StockCards, StockTable } from "./StockList";
+import { StockLines, StockTable } from "./StockList";
 import styles from "./StockPage.module.css";
 import { useStock } from "./useStock";
 
@@ -47,7 +51,7 @@ const NO_ROWS: ReadonlyMap<string, boolean> = new Map();
 /**
  * Übersicht und Bestand nach dem Entwurf: Kennzahl-Karten, Überschrift mit „Jetzt scannen",
  * Zonen-Karten als Filter, darunter die nach Produkt gruppierte Bestandsliste mit
- * aufklappbarer Chargen-Ansicht (am Handy als Karten).
+ * aufklappbarer Chargen-Ansicht (am Handy eine Zeile je Produkt mit dem Menü „⋯“).
  *
  * Seit Stufe 2: Produkte unter dem Mindestbestand tragen „fehlt n", auch ohne Packung im
  * Bestand (dann mit Menge 0), und lassen sich herausfiltern. Eine Kennzahl führt zur Einkaufsliste;
@@ -70,7 +74,9 @@ export function StockPage() {
   const [zoneFilter, setZoneFilter] = useState<string | null>(null);
   const [expiring, setExpiring] = useState(false);
   const [belowMin, setBelowMin] = useState(false);
-  const [sort, setSort] = useState<SortOrder>(DEFAULT_SORT);
+  // Dieses Gerät merkt sich die Reihenfolge, aber keinen Filter: Ein gemerkter Filter sähe aus wie fehlender Bestand.
+  const [sortChoice, setSortChoice] = useUiChoice("stock.sort", SORT_VALUES, DEFAULT_SORT_CHOICE);
+  const sort = sortOrderOf(sortChoice);
   // „Details" im Tabellenkopf zeigt alle Chargen-Ansichten; `chosen` hält fest, was der Anwender
   // an einzelnen Zeilen selbst auf- oder zugeklappt hat. Das geht der Vorgabe vor.
   const [detailsAll, setDetailsAll] = useUiFlag("stock.details", false);
@@ -105,7 +111,7 @@ export function StockPage() {
   // gleich der Anfang da, und der Rest folgt, statt dass alle Zeilen auf einmal gezeichnet werden.
   const shownCount = useProgressiveCount(
     groups.length,
-    `${String(detailsAll)}|${sort.key}|${String(sort.descending)}|${filter.query}|${filter.zone_id ?? ""}|${String(filter.expiring)}|${String(filter.below_min)}`,
+    `${String(detailsAll)}|${sortChoice}|${filter.query}|${filter.zone_id ?? ""}|${String(filter.expiring)}|${String(filter.below_min)}`,
   );
   const shownGroups = useMemo(() => (shownCount >= groups.length ? groups : groups.slice(0, shownCount)), [groups, shownCount]);
   // Die Liste braucht von den Dialogen nur das Öffnen; so bleibt die Eigenschaft über das Zeichnen hinweg dieselbe.
@@ -118,9 +124,7 @@ export function StockPage() {
     },
     [setDetailsAll],
   );
-  const changeSort = useCallback((key: SortKey) => {
-    setSort((current) => (current.key === key ? { key, descending: !current.descending } : { key, descending: false }));
-  }, []);
+  const changeSort = useCallback((key: SortKey) => setSortChoice(nextSort(sortChoice, key)), [sortChoice, setSortChoice]);
   const fill = useMemo(() => zoneFill(entries, zones), [entries, zones]);
   const productCount = useMemo(() => new Set(entries.map((entry) => entry.pkg.product_id)).size, [entries]);
   const shownPackages = useMemo(() => groups.reduce((sum, group) => sum + group.count, 0), [groups]);
@@ -336,15 +340,14 @@ export function StockPage() {
                   <span className="sr-only">Filter zurücksetzen</span>
                 </button>
               ) : null}
+              {/* Am Handy hat die Liste keine Spaltenköpfe: Reihenfolge und „Details" stehen darüber. */}
               {!wide && groups.length > 0 ? (
-                <button
-                  type="button"
-                  className={cx(styles.chip, styles.toggle, styles.end, detailsAll && styles.chipOn)}
-                  aria-pressed={detailsAll}
-                  onClick={() => onDetailsAll(!detailsAll)}
-                >
-                  Details
-                </button>
+                <div className={styles.listTools}>
+                  <Select label="Sortieren nach" hideLabel leading={<SortIcon size={16} />} options={SORT_CHOICES} value={sortChoice} onChange={setSortChoice} className={styles.sortSelect} />
+                  <button type="button" className={cx(styles.chip, styles.toggle, detailsAll && styles.chipOn)} aria-pressed={detailsAll} onClick={() => onDetailsAll(!detailsAll)}>
+                    Details
+                  </button>
+                </div>
               ) : null}
             </div>
           ) : null}
@@ -381,7 +384,7 @@ export function StockPage() {
               onDetailsAll={onDetailsAll}
             />
           ) : (
-            <StockCards
+            <StockLines
               groups={shownGroups}
               multiZone={multiZone}
               isOpen={isOpen}

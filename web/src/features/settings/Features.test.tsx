@@ -107,14 +107,15 @@ describe("Funktionen", () => {
     expect(value(core.sync.status).pending).toBe(pending + 1);
   });
 
-  it("springt hierher, wenn ein Hinweis auf „Funktionen“ führt", async () => {
+  it("ist das Ziel der Hinweise auf „Funktionen“: Der Rahmen springt hierher (`useAnchor`)", async () => {
     const scroll = vi.fn();
     Object.defineProperty(Element.prototype, "scrollIntoView", { value: scroll, configurable: true, writable: true });
     try {
-      open([], `${ROUTES.settings}#funktionen`);
-      await features();
-      await waitFor(() => expect(scroll).toHaveBeenCalled());
-      expect(scroll.mock.contexts.some((element) => (element as Element).id === "funktionen")).toBe(true);
+      open(["features-off"], ROUTES.cook);
+      await userEvent.click(await screen.findByRole("link", { name: "Zu den Einstellungen" }));
+      const region = await features();
+      await waitFor(() => expect(scroll).toHaveBeenCalledWith({ block: "start" }));
+      expect(scroll.mock.contexts.at(-1)).toBe(region);
     } finally {
       delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
     }

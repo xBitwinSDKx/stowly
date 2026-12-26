@@ -1,6 +1,7 @@
 import type { Zone } from "@/contract";
 
 import { cx, zoneColor, ZoneIcon } from "./base";
+import { QuestionIcon } from "./icons";
 import styles from "./ZoneLabel.module.css";
 
 export interface ZoneLabelProps {
@@ -13,20 +14,27 @@ export interface ZoneLabelProps {
    * In Tabellen false: Dort richtet sich die Spalte nach dem Namen.
    */
   truncate?: boolean;
+  /** Nur das Symbol zeigen, bei einer unbekannten Zone ein Fragezeichen; der Name bleibt für Screenreader. */
+  iconOnly?: boolean;
   className?: string;
 }
 
 /** Name einer Zone mit ihrem Symbol in ihrer Farbe. Unbekannte Zonen bekommen einen Platzhalter. */
-export function ZoneLabel({ zone, size = 16, truncate = true, className }: ZoneLabelProps) {
+export function ZoneLabel({ zone, size = 16, truncate = true, iconOnly = false, className }: ZoneLabelProps) {
   if (!zone) {
-    return <span className={cx(styles.zone, styles.unknown, !truncate && styles.full, className)}>Unbekannte Zone</span>;
+    return (
+      <span className={cx(styles.zone, styles.unknown, !truncate && styles.full, className)}>
+        {iconOnly ? <QuestionIcon size={size} aria-hidden="true" /> : null}
+        <span className={iconOnly ? "sr-only" : undefined}>Unbekannte Zone</span>
+      </span>
+    );
   }
   return (
     <span className={cx(styles.zone, !truncate && styles.full, className)}>
       <span className={styles.icon} style={{ color: zoneColor(zone.color) }}>
         <ZoneIcon icon={zone.icon} size={size} />
       </span>
-      <span className={styles.name}>{zone.name}</span>
+      <span className={iconOnly ? "sr-only" : styles.name}>{zone.name}</span>
     </span>
   );
 }

@@ -228,7 +228,7 @@ describe("notificationclick", () => {
       web_push: 8030,
       notification: { title: "Neue Version", body: "Stowly 0.2.0 ist verfügbar.", navigate: `${ORIGIN}${PUSH_PATHS.update}`, lang: "de-DE", dir: "ltr", tag: "stowly-update", silent: false },
     };
-    expect(parsePushPayload({ json: () => update })).toMatchObject({ title: "Neue Version", options: { tag: "stowly-update", data: { navigate: `${ORIGIN}/einstellungen` } } });
+    expect(parsePushPayload({ json: () => update })).toMatchObject({ title: "Neue Version", options: { tag: "stowly-update", data: { navigate: `${ORIGIN}/einstellungen#aktualisierung` } } });
 
     // Gibt der Browser beim Tipp weder `navigate` noch `data` mit, gilt das Ziel nach der Kennung.
     const targets: [string, string][] = [
@@ -244,7 +244,7 @@ describe("notificationclick", () => {
       await Promise.all(work);
       expect(opened, tag).toEqual([`${ORIGIN}${path}`]);
     }
-    expect(PUSH_PATHS.update).toBe("/einstellungen");
+    expect(PUSH_PATHS.update).toBe("/einstellungen#aktualisierung");
   });
 
   it("nimmt relative Ziele im eigenen Ursprung", () => {

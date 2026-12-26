@@ -34,6 +34,11 @@
   box-shadow: 0 0 0 1px var(--color-danger);
 }
 
+/* Gesperrt sieht das Feld aus wie ein gesperrtes Auswahlfeld (Field.module.css). */
+.control:has(> .input:disabled) {
+  opacity: 0.5;
+}
+
 .input {
   flex: 1;
   min-width: 0;

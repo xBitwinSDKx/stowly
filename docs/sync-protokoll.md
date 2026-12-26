@@ -272,7 +272,8 @@ Der Server hebt verarbeitete Befehle mindestens 90 Tage auf.
   "cursor": 1240,
   "has_more": false,
   "id_pool": { "grant": ["7K9QX", "…"], "target": 300 },
-  "lookup_enabled": true
+  "lookup_enabled": true,
+  "update_version": null
 }
 ```
 
@@ -283,6 +284,7 @@ Der Server hebt verarbeitete Befehle mindestens 90 Tage auf.
 - **`dataset_id`** kennzeichnet den Datenbestand. **`reset: true`** kommt, wenn die `dataset_id` der Anfrage nicht die des Servers ist (auch beim ersten Sync) oder der `cursor` der Anfrage größer ist als der Stand des Servers vor den Befehlen dieser Anfrage. Die Antwort ist dann ein vollständiger Abzug ab `cursor = 0`; die App leert ihre Kopie vorher (Abschnitt 9.3). Die Befehle der Anfrage sind trotzdem verarbeitet, ihre Wirkung steckt im Abzug. Eine neue Kennung bekommt der Bestand mit jeder Sicherung (Abschnitt 11), beim Zurückspielen in der App und beim Rückgängig (11.9) und mit `python -m stowly --new-dataset`, nachdem eine Kopie der Datenbank auf anderem Weg zurückgespielt wurde.
 - **Was ein vollständiger Abzug weglässt:** Eine Antwort mit `reset: true` enthält keine entnommenen Packungen, deren `removed_at` länger zurückliegt als `trash_retention_days`, keine Einträge der Einkaufsliste, die länger als `trash_retention_days` erledigt oder gelöscht sind (gemessen am späteren von `done_at` und `deleted_at`), und keine Etiketten in einem Endzustand (`printed`, `sent`, `failed`, `cancelled`), deren `updated_at` länger als 30 Tage zurückliegt. **Jede andere Antwort liefert ausnahmslos alles mit `rev > cursor`, egal wie alt**, auch die Folgeseiten eines Abzugs. Ein Gerät, das länger offline war als die Aufbewahrungsdauer, muss erfahren, dass eine Packung inzwischen entnommen, ein Eintrag erledigt oder ein Etikett erledigt ist: Sonst zeigte es die Packung für immer im Bestand, den Eintrag auf der Liste und stellte das Etikett noch einmal zu. Die App verwirft alles drei nach derselben Regel, beim Empfang und beim Start; was sie so verwirft, verschwindet auch dann aus ihrer Kopie, wenn es dort bis eben noch als Bestand, offen oder ausstehend geführt war. Gelöschte Zonen und zusammengeführte Produkte kommen immer mit: Die App braucht sie, um alten Verweisen zu folgen.
 - **`lookup_enabled`** sagt in jeder Antwort, ob dieser Server unbekannte Barcodes bei Open Food Facts nachschlägt (`STOWLY_OFF_ENABLED`, Abschnitt 10). Die App merkt sich den Wert über Neustarts und richtet danach, was sie verspricht und vorwegnimmt; bis zur ersten Antwort gilt er als unbekannt und wird wie „eingeschaltet" behandelt. Beim Abmelden vergisst sie ihn.
+- **`update_version`** (seit 0.9.0) nennt die neuere Version von Stowly, die auf GitHub bereitsteht ([`integrationen.md`](integrationen.md), 10.2 und 10.4), sonst `null`: keine neuere gefunden, die Suche ist aus, ein Update ist angefordert oder läuft, oder der Server konnte es nicht feststellen. Der Server fragt dafür nie GitHub, und der Abgleich scheitert daran nie. Die App merkt sich den Wert über Neustarts und zeigt den Hinweis, solange sie den Server erreicht und die Version eine andere ist als seine. Fehlt das Feld, ist der Server älter: Der Hinweis verschwindet. Beim Abmelden vergisst sie ihn.
 - **Längere Aufbewahrung:** Vergrößert sich `trash_retention_days` in der Kopie der App (durch eine eigene Änderung oder durch eine Antwort), holt sie den Bestand beim nächsten Abgleich einmal vollständig neu (`dataset_id: null`, `cursor: 0`; der Server antwortet mit `reset: true`). Nur so reicht ihre Lösch-Historie wieder so weit zurück wie die des Servers.
 
 ### 6.5 Protokollversion
@@ -306,6 +308,11 @@ Derzeit `2`. Jede Änderung, die eine ältere App oder einen älteren Server fal
 - Die vier Schalter (3.4) sind neue Schlüssel in `HouseholdSettings` und in `settings.update` (6.6). Eine ältere App sendet ihre Befehle ohne sie und ändert sie damit nicht; die zusätzlichen Felder in den Antworten stören sie nicht.
 - Läuft nach einem Rückweg ein Server vor 0.8.0, lehnt er nur den Befehl ab, der einen der neuen Schlüssel enthält (`invalid`, ein unbekanntes Feld). Die übrigen Befehle gelten wie sonst. Die App nimmt den Schalter dann zurück und sagt es.
 - Die Lese-Schnittstelle (11.14) liegt außerhalb des Sync.
+
+**Auch seit 0.9.0 bleibt es bei Protokoll 2:**
+
+- `printer.report` darf die Version des Druckdienstes nennen (`version`, 6.6). Ein Server vor 0.9.0 lehnte den ganzen Befehl damit ab (unbekanntes Feld). Die App lässt die Angabe deshalb weg, solange sie nicht weiß, dass der Server 0.9.0 oder neuer ist.
+- `PrinterStatus` trägt dazu `device_name` und `version` ([`etiketten.md`](etiketten.md), Abschnitt 4), die Antwort `update_version` (6.4). Eine ältere App stören die zusätzlichen Felder nicht.
 
 ### 6.6 Katalog der Befehle
 
@@ -331,7 +338,7 @@ Jeder Befehl hat `id` (UUID, vom Gerät erzeugt), `at` (Geräteuhr im Moment der
 | `printer.create` | `printer_id`, `name`, `connection`, `server` oder `direct` | Legt den Drucker an | `id_conflict` |
 | `printer.update` | `printer_id`, `changes { name?, server?, direct? }` | Feldänderungen (7.1); die Art der Verbindung ändert sich nie | `not_found` (auch gelöscht), `invalid` (Objekt passt nicht zur Verbindung) |
 | `printer.delete` | `printer_id` | Markiert den Drucker als gelöscht und setzt Verweise in Zonen und Einstellungen auf `null`; ohne Wirkung, wenn schon gelöscht | `not_found` |
-| `printer.report` | `printer_id`, `boot_id`, `status`, `host` | Ersetzt den zuletzt gesehenen Zustand, wenn die Beobachtung neuer ist als die gespeicherte | `not_found` |
+| `printer.report` | `printer_id`, `boot_id`, `status`, `host`, `version` (null; seit 0.9.0) | Ersetzt den zuletzt gesehenen Zustand, wenn die Beobachtung neuer ist als die gespeicherte. `version` wird die zuletzt bekannte Version des Druckdienstes, wenn die Beobachtung nicht älter ist als die letzte Kopplung; ohne Kopplung merkt sich der Server keine. | `not_found` |
 | `print.request` | `job_id`, `kind`, `package_id` oder `zone_id`, `printer_id` (null) | Legt ein Etikett im Zustand `pending` an | `id_conflict`, `not_found` |
 | `print.report` | `job_id`, `state`, `printer_id`, `boot_id`, `error` | Setzt den Zustand des Etiketts, wenn die Meldung neuer ist als die gespeicherte | `not_found` |
 | `shopping_item.create` | `item_id`, `product_id` (null), `text` (""), `quantity` (null) | Legt einen eigenen Eintrag an (`origin = manual`), genau eines von Produkt und Text; `created_at` ist der wirksame Zeitpunkt | `id_conflict`, `not_found` (Produkt), `invalid` (weder Produkt noch Text, oder beides) |
@@ -481,6 +488,7 @@ Eine gedruckte ID lässt sich nicht mehr ändern, also dürfen zwei Geräte offl
 - Die Outbox wird in der Reihenfolge der Entstehung gesendet, höchstens 500 Befehle je Aufruf. Ein Befehl verlässt sie erst, wenn sein Ergebnis da ist (Ausnahme: der Zustand eines Druckers, unten). Hat sie mehr als 500 Befehle, folgen weitere Aufrufe im selben Abgleich (höchstens 20; der Rest geht mit dem nächsten Anlass).
 - **Was die App anzeigt, ist immer: Stand des Servers plus die noch nicht bestätigten Befehle, in ihrer Reihenfolge.** Nach jeder Antwort übernimmt die App die gelieferten Datensätze und wendet die Befehle, die inzwischen neu in der Outbox stehen, erneut darauf an. Bestätigte Befehle stecken bereits in den gelieferten Datensätzen.
 - **Ausnahme: der Zustand eines Druckers.** Ein `printer.report` ist ein Schnappschuss; es gilt immer die jüngste Meldung (Druckerzustand als Ganzes, 7.1). Eine neue Meldung ersetzt deshalb eine ältere desselben Druckers, die noch ungesendet in der Outbox wartet: Die ältere fällt ohne Ergebnis heraus, die neue steht am Ende. So steht je Drucker höchstens ein noch nicht gesendeter `printer.report` in der Outbox, auch nach einer Stunde im Keller. Was ein Abgleich gerade sendet, bleibt unberührt, auch der eines anderen Tabs oder des Service Workers: Jede Runde hält in der lokalen Datenbank fest, bis zu welchem Befehl der Outbox sie sendet, in derselben Transaktion, in der sie die Befehle nimmt, und gibt das nach der Antwort oder dem Fehlschlag wieder frei. Eine Markierung, die ein mitten im Abgleich beendeter Tab nicht mehr freigibt, verfällt nach zwei Minuten. Die Anzeige ist dieselbe wie ohne Ersetzen. Kommt doch ein Ergebnis zu einem inzwischen ersetzten Befehl, zählt es nur als Antwort des Servers auf das Gesendete und ändert sonst nichts.
+- **Was als ungesendet zählt:** jeder Befehl der Outbox außer `printer.report` (seit 0.9.0). Der Zustand eines Druckers ist nichts, was jemand eingegeben hat: Er steht weder in der Zahl an der Kopfzeile noch in der Rückfrage beim Abmelden. Gesendet wird er wie jeder andere Befehl, auch im Hintergrund.
 
 ### 9.2 Ergebnisse
 
@@ -524,7 +532,7 @@ Es läuft immer nur ein Abgleich je Gerät, auch über mehrere Tabs und den Serv
 
 ### 9.5 Ist der Server erreichbar?
 
-`navigator.onLine` meldet auf jeder Verbindung `true`, auch im WLAN des Pi ohne Internet. Nur `false` ist verlässlich. Die App prüft deshalb selbst: `GET /api/health` mit `cache: "no-store"`, Abbruch nach 3 Sekunden, und die Antwort gilt nur, wenn `app === "stowly"` ist. Einem Abgleich geht die Prüfung voraus, wenn der letzte Kontakt zum Server länger als 30 Sekunden zurückliegt, der letzte Versuch ihn nicht erreicht hat oder das Gerät nicht angemeldet ist.
+`navigator.onLine` meldet auf jeder Verbindung `true`, auch im WLAN des Pi ohne Internet. Nur `false` ist verlässlich. Die App prüft deshalb selbst: `GET /api/health` mit `cache: "no-store"`, Abbruch nach 3 Sekunden, und die Antwort gilt nur, wenn `app === "stowly"` ist. Nennt sie eine andere `version` als zuvor, wurde der Server aktualisiert: Die App sucht dann sofort nach ihren eigenen neuen Dateien (seit 0.9.0), nicht erst beim stündlichen Nachsehen. Einem Abgleich geht die Prüfung voraus, wenn der letzte Kontakt zum Server länger als 30 Sekunden zurückliegt, der letzte Versuch ihn nicht erreicht hat oder das Gerät nicht angemeldet ist.
 
 **Prüfung nebenbei.** Solange die App sichtbar und das Gerät angemeldet ist, prüft sie so auch ohne Anlass, ob der Server erreichbar ist, sobald 15 Sekunden lang kein Kontakt zu ihm bestand. Kontakt ist jeder Abgleich, jede Prüfung und jeder Aufruf, der den Server braucht (Geräte, Sicherung, Vorschau, Nachschlagen beim Scannen, Statistik, Zustand der Integrationen, Push), auch der eines anderen Tabs desselben Geräts: Die Tabs sagen es einander über einen BroadcastChannel (`stowly-contact`). So entsteht höchstens eine kleine Anfrage je 15 Sekunden, bei mehreren sichtbaren Tabs meist nur in einem, und die App merkt Ausfall und Rückkehr binnen etwa 15 Sekunden (dazu höchstens die 3 Sekunden Zeitgrenze), auch wenn niemand etwas ändert.
 
@@ -785,7 +793,7 @@ Ein Raspberry Pi wird mit einem Befehl zum Druckdienst. Ablauf, Paket und Skript
 - Die HTTP-Adresse im Befehl: der Ursprung der Anfrage, wenn er http ist; sonst der Host aus `origin` mit dem gelernten externen HTTP-Port (11.6).
 - 422 bei ungültigem `origin` oder `printer_id`; 503 `not_configured` ohne nutzbare CA oder ohne Paket.
 
-**Stand:** `GET /api/pi/pairings/{pairing_id}` liefert `PiPairing` ohne `code` und `command`, `DELETE` bricht eine wartende Kopplung ab (204, wiederholbar). Unbekannt: 404.
+**Stand:** `GET /api/pi/pairings/{pairing_id}` liefert `PiPairing` ohne `code` und `command`, `DELETE` bricht eine Kopplung ab, die noch nicht fertig ist (204, wiederholbar), auch in `installing`; die App schickt es deshalb nur, solange sie `waiting` ist. Unbekannt: 404.
 - `state`: `waiting`, `installing` (der Pi hat sich gemeldet), `paired`, `expired`, `cancelled`.
 - `pi`: was der Pi gemeldet hat, ab `installing`.
 - `printer_id`: der gewählte bzw. gekoppelte Drucker. Ist er gekoppelt, kommt er wie jeder Drucker über den Sync.
@@ -809,7 +817,7 @@ Ein Raspberry Pi wird mit einem Befehl zum Druckdienst. Ablauf, Paket und Skript
      - Gewählt oder bekannt: Der Server übernimmt den gewählten (`printer_id` der Kopplung) bzw. bekannten Drucker, sonst legt er einen neuen an. Die Wahl in der App geht vor; gelöschte Drucker kommen nicht wieder. Die `printer_id`, die der Pi selbst nennt (aus `pairing.json`), gilt nur, wenn sein Token zu diesem Drucker passt.
      - Verbindung `direct` mit `urls` `https://<IP>:8443`, `https://<hostname>.local:8443` (nur mit Namen, siehe oben) und `http://<IP>:8080`, dazu dem Token.
      - Beim Übernehmen ändert sich nur die Verbindung, der Name bleibt. Die Feld-Uhr der Verbindung geht auf die Serverzeit, damit eine ältere Änderung eines Geräts die Kopplung nicht überschreibt (7.1).
-     - Die Zeile bekommt einen neuen `rev`; die Geräte erfahren es beim nächsten Sync.
+     - Die Zeile bekommt einen neuen `rev`; die Geräte erfahren es beim nächsten Sync. Seit 0.9.0 gilt das auch für den Zustand des Druckers, sofern es einen gibt: Zu ihm gehört die Version des Druckdienstes aus der Kopplung.
    - **Antwort:** 200 `PiPairResult` mit Zertifikat, CA, Ursprüngen (der aus der Kopplung und die HTTPS-Ursprünge der App), Adressen und Ablauf, `Cache-Control: no-store`. Ein Geheimnis steht nicht darin.
    - **Derselbe Antrag noch einmal**, etwa nach einem Netzaussetzer, bekommt dieselbe Antwort. Ein anderer Antrag mit einem benutzten Code: 409.
 - **Fehler:**

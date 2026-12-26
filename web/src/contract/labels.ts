@@ -4,7 +4,7 @@
  * Die App schickt dem Druckdienst fertig formatierte Zeichenketten: Der Pi im Keller
  * hat keine Uhr und kennt keine Sprache. Die Vorlage setzt die Werte nur noch ein.
  */
-import type { HouseholdSettings, Package, PackageLabelData, Printer, PrintJob, PrintJobState, Product, Zone, ZoneLabelData } from "./api.gen";
+import type { DriverStatus, HouseholdSettings, Package, PackageLabelData, Printer, PrintJob, PrintJobState, Product, Zone, ZoneLabelData } from "./api.gen";
 import { packageQr, zoneQr } from "./qr";
 import { formatDate, toLocalDate } from "./time";
 
@@ -127,4 +127,24 @@ const OUTCOME_STATES: ReadonlySet<PrintJobState> = new Set(["printed", "sent", "
  */
 export function progressAfterOutcome(current: PrintJobState, reported: PrintJobState): boolean {
   return PROGRESS_STATES.has(reported) && OUTCOME_STATES.has(current);
+}
+
+/**
+ * Was mit einem Drucker nicht stimmt, laut dem Zustand, den sein Druckdienst meldet, als Code
+ * (`PRINTER_ERROR_CODES` oder "not_ready"); null = bereit. Die eine Regel für das Urteil nach
+ * „Verbindung prüfen“ und für `PrinterContact.state`; dort zählt "busy" als bereit, weil der Drucker
+ * dann gerade druckt oder ein anderes Gerät seinen Zustand abfragt.
+ */
+export function printerTrouble(status: DriverStatus): string | null {
+  if (!status.reachable) {
+    return "offline";
+  }
+  const first = status.errors[0];
+  if (first !== undefined) {
+    return first;
+  }
+  if (status.media_detected === false) {
+    return "no_media";
+  }
+  return status.ready === false ? "not_ready" : null;
 }

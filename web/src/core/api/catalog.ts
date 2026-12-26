@@ -263,6 +263,7 @@ const PREF_CHECKS: { [K in keyof DevicePrefs]: (value: unknown) => boolean } = {
   scan_sound: (value) => typeof value === "boolean",
   scan_vibration: (value) => typeof value === "boolean",
   scan_camera_id: (value) => value === null || typeof value === "string",
+  scan_zoom: (value) => value === null || (typeof value === "number" && value >= 1 && value <= 10),
   scan_zone_id: (value) => value === null || typeof value === "string",
 };
 

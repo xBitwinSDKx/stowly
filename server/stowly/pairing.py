@@ -944,6 +944,9 @@ def pair(
             "UPDATE pi_pairings SET paired_at = ?, pi = ?, csr_sha256 = ?, result = ?, printer_id = ? WHERE id = ?",
             (stamp, _dumps(pi), digest, _dumps(result), printer_id, row["id"]),
         )
+        # Zum Zustand des Druckers gehört ab jetzt die Version aus dieser Kopplung (seit 0.9.0): Ohne neuen
+        # ``rev`` erführen die Geräte sie erst mit der nächsten Sichtung.
+        con.execute("UPDATE printer_status SET rev = ? WHERE printer_id = ?", (db.next_rev(con), printer_id))
         events.record(
             con,
             at=stamp,
@@ -973,3 +976,23 @@ def pair(
         not_after,
     )
     return result
+
+
+def seen_version(con: sqlite3.Connection, printer_id: str, version: str, *, at: str) -> None:
+    """Ein Gerät hat den Druckdienst um ``at`` mit dieser Version gesehen (``printer.report``, seit 0.9.0).
+
+    Der Pi selbst nennt sie dem Server nur beim Koppeln, bekommt aber auch ohne Koppeln eine neue: install.sh
+    hält vor einem eigenen Zertifikat an oder läuft ohne ``--pair``. Die Version steht deshalb bei der jüngsten
+    gelungenen Kopplung des Druckers (``wizard.paired_printers``); eine Sichtung von davor ändert sie nicht.
+    """
+    row = con.execute(
+        "SELECT id, paired_at, pi FROM pi_pairings WHERE printer_id = ? AND paired_at IS NOT NULL "
+        "ORDER BY paired_at DESC, id DESC LIMIT 1",
+        (printer_id,),
+    ).fetchone()
+    if row is None or at < row["paired_at"]:
+        return
+    pi = _pi_info(row["pi"])
+    if pi is not None and pi["version"] != version:
+        pi["version"] = version
+        con.execute("UPDATE pi_pairings SET pi = ? WHERE id = ?", (_dumps(pi), row["id"]))

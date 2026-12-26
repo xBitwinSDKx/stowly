@@ -9,8 +9,8 @@ import { createMemoryRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { describe, expect, it, vi } from "vitest";
 
-import { CoreError, ROUTES, type Core } from "@/contract";
-import { createMockCore, createSampleData, DEVICE_IDS, MOCK_PASSWORD, MockScanPage, sampleUuid } from "@/mock";
+import { CoreError, PUSH_PATHS, ROUTES, type Core } from "@/contract";
+import { createMockCore, createSampleData, DEVICE_IDS, MOCK_PASSWORD, MockScanPage, PRINTER_IDS, sampleUuid, type MockCore, type MockScenario } from "@/mock";
 import { setTestViewport } from "@/ui/testing";
 
 import { App } from "./App";
@@ -300,13 +300,14 @@ describe("Hinweise des Rahmens", () => {
     expect(document.querySelector(`a[href="${ROUTES.scan}"]`)).toBeNull();
   });
 
-  it("meldet eine neue Version und wechselt auf Wunsch", async () => {
+  it("meldet eine neue Fassung der App und lädt auf Wunsch neu", async () => {
     const core = renderApp({ scenarios: ["update"] });
     const applyUpdate = vi.spyOn(core.app, "applyUpdate");
-    expect(await screen.findByText("Neue Version")).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Jetzt aktualisieren" }));
+    expect(await screen.findByText("Neue Fassung der App")).toBeInTheDocument();
+    expect(screen.getByText("Sie ist geladen und gilt, sobald Stowly neu geladen ist.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Neu laden" }));
     expect(applyUpdate).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(screen.queryByText("Neue Version")).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText("Neue Fassung der App")).not.toBeInTheDocument());
   });
 
   it("zeigt im Sync-Anzeiger, ob der Server erreichbar ist und was noch wartet", async () => {
@@ -585,6 +586,130 @@ describe("Etiketten im Rahmen", () => {
   });
 });
 
+describe("Neue Version des Servers (seit 0.9.0)", () => {
+  const HINT = "Version 0.2.0 verfügbar";
+
+  it("steht am Desktop über „Abmelden“ und führt zum Abschnitt „Aktualisierung“", async () => {
+    renderApp({ scenarios: ["release-new"] });
+    const hint = await screen.findByRole("link", { name: HINT });
+    expect(hint.nextElementSibling).toBe(screen.getByRole("button", { name: "Abmelden" }));
+    expect(hint).toHaveAttribute("href", PUSH_PATHS.update);
+    await userEvent.click(hint);
+    expect(await screen.findByRole("region", { name: "Aktualisierung" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#aktualisierung");
+  });
+
+  it("steht am Handy als Punkt am Menü-Knopf und als erste Zeile im Menü", async () => {
+    setTestViewport(375);
+    renderApp({ scenarios: ["release-new"] });
+    const button = await screen.findByRole("button", { name: `Menü, ${HINT}` });
+    expect(button.querySelector(".menuDot")).toBeInTheDocument();
+    await userEvent.click(button);
+    const menu = screen.getByRole("dialog", { name: "Menü" });
+    const [first, second] = within(menu).getAllByRole("link");
+    expect(first).toHaveAccessibleName(HINT);
+    expect(second).toHaveAccessibleName("Bestand");
+    // Eine eigene Gruppe, nicht die erste Zeile der Navigation.
+    expect(first?.parentElement?.childElementCount).toBe(1);
+    await userEvent.click(first as HTMLElement);
+    expect(await screen.findByRole("region", { name: "Aktualisierung" })).toBeInTheDocument();
+    expect(window.location.hash).toBe("#aktualisierung");
+    expect(screen.queryByRole("dialog", { name: "Menü" })).not.toBeInTheDocument();
+  });
+
+  it.each<[string, MockScenario[]]>([
+    ["nichts Neues", []],
+    ["der Server sucht nicht", ["release-off"]],
+    ["ohne Verbindung", ["release-new", "offline"]],
+  ])("fehlt sonst (%s), und Leiste und Menü bleiben, wie sie sind", async (_name, scenarios) => {
+    renderApp({ scenarios });
+    await screen.findByRole("heading", { name: "Bestand" });
+    expect(screen.queryByText(/verfügbar$/)).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Abmelden" }).previousElementSibling).toBeNull();
+    cleanup();
+
+    setTestViewport(375);
+    renderApp({ scenarios });
+    const button = await screen.findByRole("button", { name: "Menü" });
+    expect(button.querySelector(".menuDot")).toBeNull();
+    await userEvent.click(button);
+    expect(within(screen.getByRole("dialog", { name: "Menü" })).getAllByRole("link")[0]).toHaveAccessibleName("Bestand");
+  });
+});
+
+describe("Erreicht dieses Gerät den Drucker? (seit 0.9.0)", () => {
+  const sample = createSampleData();
+  /** Nur der Drucker am Pi, ohne Etiketten: So bestimmt er allein, was das Symbol zeigt. */
+  const pi = { printers: sample.printers.filter((printer) => printer.id === PRINTER_IDS.cellar), printJobs: [] };
+
+  const states: [string, MockScenario[], (core: MockCore) => void, string][] = [
+    ["bereit", ["at-pi"], () => undefined, ".lucide-printer-check"],
+    ["nicht bereit", ["at-pi", "printer-trouble"], () => undefined, ".lucide-printer-x"],
+    ["nicht erreichbar", [], () => undefined, 'path[d="m2 2 20 20"]'],
+    ["Zustand unbekannt", [], (core) => core.control.setPiReachedAt(null), ".lucide-printer"],
+  ];
+
+  /** Der Drucker-Anzeiger in der Kopfzeile; in der Seitenleiste steht am Drucker die Zahl der offenen Etiketten. */
+  const NAME = /^Drucker: (bereit|nicht|Zustand)/;
+  const indicator = () => screen.getByRole("link", { name: NAME });
+
+  it.each(states)("zeigt „%s“ neben der Wolke und in der Seitenleiste mit derselben Form", async (label, scenarios, prepare, shape) => {
+    const core = renderApp({ scenarios, data: pi });
+    await screen.findByRole("heading", { name: "Bestand" });
+    act(() => prepare(core));
+    expect(indicator()).toHaveAccessibleName(`Drucker: ${label}`);
+    expect(indicator()).toHaveAttribute("title", expect.stringContaining("„Keller (Pi)“"));
+    expect(indicator()).not.toHaveClass("attention");
+    expect(indicator().previousElementSibling).toHaveAccessibleName("Sync-Status: Aktuell");
+    expect(indicator().querySelector(shape)).toBeInTheDocument();
+    // Die Seitenleiste behält ihre Beschriftung.
+    expect(within(screen.getByRole("navigation", { name: "Weitere Bereiche" })).getByRole("link", { name: "Drucker" }).querySelector(shape)).toBeInTheDocument();
+
+    await userEvent.click(indicator());
+    expect(await screen.findByRole("heading", { name: "Drucker", level: 1 })).toBeInTheDocument();
+  });
+
+  it.each(states)("zeigt „%s“ auch am Handy, im Menü als Text", async (label, scenarios, prepare, shape) => {
+    setTestViewport(375);
+    const core = renderApp({ scenarios, data: pi });
+    await screen.findByRole("heading", { name: "Bestand" });
+    act(() => prepare(core));
+    expect(indicator()).toHaveAccessibleName(`Drucker: ${label}`);
+    expect(indicator().querySelector(shape)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Menü" }));
+    const row = within(screen.getByRole("dialog", { name: "Menü" })).getByRole("link", { name: /^Drucker/ });
+    expect(row).toHaveTextContent(label === "Zustand unbekannt" ? /^Drucker$/ : `Drucker${label}`);
+  });
+
+  it.each([1280, 375])("wird bei %i px nur für eigene wartende Etiketten bernsteinfarben, mit ihrer Zahl", async (width) => {
+    setTestViewport(width);
+    renderApp({ data: { printers: pi.printers } });
+    await screen.findByRole("heading", { name: "Bestand" });
+    // Zwei eigene Etiketten warten; das dritte gehört einem anderen Gerät, beim vierten fragt die App nach.
+    expect(indicator()).toHaveAccessibleName("Drucker: nicht erreichbar, 2 Etiketten warten");
+    expect(indicator()).toHaveClass("attention");
+    expect(indicator()).toHaveTextContent("2");
+    cleanup();
+
+    renderApp({ data: { printers: pi.printers, printJobs: sample.printJobs.filter((job) => job.device_id !== DEVICE_IDS.current) } });
+    await screen.findByRole("heading", { name: "Bestand" });
+    expect(indicator()).toHaveAccessibleName("Drucker: nicht erreichbar");
+    expect(indicator()).not.toHaveClass("attention");
+    expect(indicator()).toHaveTextContent("");
+  });
+
+  it.each([1280, 375])("fehlt bei %i px ohne Drucker", async (width) => {
+    setTestViewport(width);
+    renderApp({ data: { printers: [], printJobs: [] } });
+    await screen.findByRole("heading", { name: "Bestand" });
+    expect(screen.queryByRole("link", { name: NAME })).not.toBeInTheDocument();
+    if (width < 1024) {
+      await userEvent.click(screen.getByRole("button", { name: "Menü" }));
+      expect(within(screen.getByRole("dialog", { name: "Menü" })).getByRole("link", { name: "Drucker" })).toHaveTextContent(/^Drucker$/);
+    }
+  });
+});
+
 describe("App-Lebenslauf", () => {
   it("sperrt die ganze App, wenn ein anderer Tab aktualisiert hat: eine einzige Schaltfläche", async () => {
     const core = renderApp({ scenarios: ["update-required", "update"] });
@@ -593,8 +718,8 @@ describe("App-Lebenslauf", () => {
     expect(lock).toHaveTextContent("Stowly wurde in einem anderen Tab aktualisiert.");
     expect(within(lock).getAllByRole("button")).toHaveLength(1);
     expect(within(lock).queryByRole("button", { name: "Schließen" })).not.toBeInTheDocument();
-    // Der ruhige Hinweis „Neue Version" tritt hinter die Sperre zurück.
-    expect(screen.queryByText("Neue Version")).not.toBeInTheDocument();
+    // Der ruhige Hinweis „Neue Fassung der App" tritt hinter die Sperre zurück.
+    expect(screen.queryByText("Neue Fassung der App")).not.toBeInTheDocument();
 
     // Escape schließt die Sperre nicht.
     await userEvent.keyboard("{Escape}");

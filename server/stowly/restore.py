@@ -948,10 +948,7 @@ def update_busy(settings: Settings, now: datetime) -> bool:
     """Ist ein Update angefordert oder in Arbeit (docs/integrationen.md, 10.4)? Eine Anforderung, die der
     Updater seit 10 Minuten nicht abholt, und ein Update, zu dem er seit 15 Minuten schweigt, zählen nicht:
     Sonst sperrte ein verschwundener Updater das Zurückspielen für immer."""
-    files = updates.read_files(settings.update_dir)
-    seen = updates.parse_time((files.updater or {}).get("seen_at"))
-    ready = seen is not None and now - seen <= updates.READY_WITHIN
-    state = updates.update_state(files, now, updater_ready=ready)
+    state = updates.update_state(updates.read_files(settings.update_dir), now)
     if state["state"] not in (UpdateState.REQUESTED, UpdateState.INSTALLING):
         return False
     return state["state_message"] not in (updates.REQUEST_NOT_PICKED_UP, updates.UPDATER_QUIET)

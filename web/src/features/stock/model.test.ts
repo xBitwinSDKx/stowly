@@ -15,10 +15,14 @@ import {
   indexStock,
   isFiltered,
   matchesSearch,
+  nextSort,
   NO_FILTER,
   reuseGroups,
   searchTokens,
+  SORT_CHOICES,
+  SORT_VALUES,
   sortGroups,
+  sortOrderOf,
   stockGroups,
   warningGroups,
   zoneFill,
@@ -452,5 +456,21 @@ describe("warningGroups", () => {
 
   it("ist leer, wenn nichts abläuft", () => {
     expect(warningGroups(entries([pkg("A2B3C", RICE, CELLAR, 132), pkg("G7G7G", CHEESE, FRIDGE, null)]), ZONES)).toEqual([]);
+  });
+});
+
+describe("Reihenfolge der Liste", () => {
+  it("führt jede Spalte in beiden Richtungen, jeden Namen einmal", () => {
+    expect(SORT_VALUES).toEqual(["title", "title-desc", "critical", "critical-desc", "count", "count-desc"]);
+    expect(new Set(SORT_CHOICES.map((choice) => choice.label)).size).toBe(SORT_CHOICES.length);
+    expect(sortOrderOf("title")).toEqual(DEFAULT_SORT);
+    expect(sortOrderOf("count-desc")).toEqual({ key: "count", descending: true });
+  });
+
+  it("dreht am selben Spaltenkopf um und beginnt an einem anderen aufsteigend", () => {
+    expect(nextSort("title", "title")).toBe("title-desc");
+    expect(nextSort("title-desc", "title")).toBe("title");
+    expect(nextSort("title-desc", "critical")).toBe("critical");
+    expect(nextSort("critical", "critical")).toBe("critical-desc");
   });
 });

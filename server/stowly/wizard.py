@@ -507,7 +507,8 @@ def paired_printers(con: sqlite3.Connection) -> list[dict[str, str | None]]:
 
     Daran warnt jedes Gerät vor dem Ablauf des Zertifikats (``PI_CERT_WARN_DAYS``), nicht nur das, das
     gekoppelt hat, und sieht ohne Abfrage, welchen Druckdienst der Pi hat (seit 0.5.0: ``version``,
-    ``model``). Gelesen wird ``pi_pairings.pi`` (``PiInfo``); was dort nicht passt, bleibt weg.
+    ``model``; seit 0.9.0 hält ``pairing.seen_version`` die Version nach). Gelesen wird ``pi_pairings.pi``
+    (``PiInfo``); was dort nicht passt, bleibt weg.
     """
     rows = con.execute(
         "SELECT p.printer_id, p.pi FROM pi_pairings AS p "

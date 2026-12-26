@@ -322,7 +322,8 @@ def test_a_stop_at_pair_after_installing_restarts_the_service_without_selftest(p
     assert "Fertig" not in result.stdout
     assert result.stderr.rstrip().endswith(
         "Angehalten (Meldung oben). Das Programm ist neu und der Dienst läuft damit; Konfiguration und "
-        "Zertifikate sind unverändert."
+        "Zertifikate sind unverändert. Gekoppelt ist der Pi erst, wenn nach dem Schritt oben derselbe Befehl aus "
+        "Stowly noch einmal durchläuft; der Code gilt ab dem ersten Lauf 30 Minuten."
     )
 
 

@@ -7,23 +7,44 @@
  * Schnittstelle (docs/etiketten.md, Abschnitte 4 und 5).
  */
 import type { PrinterChanges, PrintJob } from "@/contract/api.gen";
-import { MAX_HANDOFF_JOBS, type NewPrinter, type PrintApi, type PrintersApi, type PrintFlushReport } from "@/contract/core";
+import { MAX_HANDOFF_JOBS, type Live, type NewPrinter, type PrintApi, type PrinterContact, type PrintersApi, type PrintFlushReport } from "@/contract/core";
 import { CoreError } from "@/contract/errors";
 import { newUuid } from "@/contract/ids";
 import { ROUTES } from "@/contract/routes";
 
 import type { DeliveryEntry } from "../db";
+import { Signal } from "../live";
 import { baseOf } from "../print/address";
 import { byRequestOrder, labelData, labelIdsInOrder, printerFor, templateFor } from "../print/content";
+import type { DeliveryEngine } from "../print/engine";
 import { PRINT_TEXTS } from "../print/texts";
-import type { Mutation } from "../store";
-import type { Tables } from "../tables";
+import type { Mutation, Store } from "../store";
+import { deepEqual, type Tables } from "../tables";
+import { activePrinters } from "./data";
 import { toCoreError, type CoreRuntime, type PrintRuntime } from "./runtime";
 import { activePrinter, activeZone, checkDirectConfig, checkServerConfig, existingPackages, invalid, LIMITS, notFound, requiredText, requirePrinter } from "./validate";
+
+/** `printers.contacts`: der letzte eigene Kontakt je Drucker; abgemeldet leer. */
+function createContacts(store: Store, engine: DeliveryEngine): Live<PrinterContact[]> {
+  const contacts = new Signal<PrinterContact[] | undefined>(undefined);
+  const update = () => {
+    const { loaded, session, view } = store.snapshot;
+    const printers = session?.status === "signed_in" ? activePrinters(view) : [];
+    const next = printers.map((printer) => engine.contact(printer));
+    if (loaded && !deepEqual(next, contacts.get())) {
+      contacts.set(next);
+    }
+  };
+  store.state.subscribe(update);
+  engine.seen.subscribe(update);
+  return contacts;
+}
 
 /** Die Drucker selbst; das Koppeln eines Pi braucht den Server und hängt in src/core/index.ts daran. */
 export function createPrintersApi(runtime: CoreRuntime, print: PrintRuntime): Omit<PrintersApi, "pair" | "pairing" | "cancelPairing"> {
   return {
+    contacts: createContacts(runtime.store, print.engine),
+
     create(input: NewPrinter) {
       return runtime.change((mutation) => {
         const name = requiredText(input.name, LIMITS.printer_name, "Der Drucker");
@@ -98,6 +119,11 @@ export function createPrintersApi(runtime: CoreRuntime, print: PrintRuntime): Om
         print.afterProbe();
       }
       return result;
+    },
+
+    async refresh() {
+      await runtime.ready;
+      await print.refresh();
     },
   };
 }

@@ -245,6 +245,14 @@ describe("Über und Abmelden", () => {
     expect(section("Über")).toHaveTextContent("ohne sicheren Kontext");
     expect(section("Über")).toHaveTextContent("Scannen, Offline-Betrieb und Installation verweigert der Browser hier");
     expect(section("Diese App")).toHaveTextContent("Über eine http-Adresse lässt der Browser keine Installation zu.");
+    expect(within(section("Über")).queryByRole("link", { name: /Kamera-Infos/ })).not.toBeInTheDocument();
+  });
+
+  it("öffnet mit „Kamera-Infos“ den Scanner samt Anzeige (seit 0.9.0)", async () => {
+    renderApp({}, ROUTES.settings);
+    await ready();
+    await userEvent.click(within(section("Über")).getByRole("link", { name: /^Kamera-Infos/ }));
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/scan?diagnose"));
   });
 
   it("meldet nach Rückfrage ab", async () => {

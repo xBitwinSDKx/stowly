@@ -3,8 +3,8 @@ import { useId, useMemo, useState, type FormEvent } from "react";
 import { formatDate, productSubtitle, productTitle, useCore, type PackageChanges } from "@/contract";
 import { LabelStatus } from "@/features/printers/LabelStatus";
 import { useHasPrinter } from "@/features/printers/usePrinting";
-import { BestBeforeField, Checkbox, errorText, FieldGroup, Notice, PackageId, packagesText, readBestBefore, Select, ZoneLabel } from "@/ui";
-import { Button, Dialog, dialogFocus, useToast } from "@/ui/base";
+import { Checkbox, errorText, FieldGroup, Notice, PackageId, packagesText, Select, ZoneLabel } from "@/ui";
+import { BestBeforeField, Button, Dialog, dialogFocus, readBestBefore, useToast } from "@/ui/base";
 import { PrinterIcon } from "@/ui/icons";
 
 import styles from "./dialogs.module.css";
@@ -22,7 +22,9 @@ const MIXED = "";
 
 /**
  * MHD und Zone für eine Charge oder einzelne Packungen ändern (`core.stock.update`).
- * Ein geleertes MHD-Feld entfernt das MHD. Geändert wird nur, was im Dialog angefasst wurde.
+ * Das MHD-Feld beginnt leer wie beim Einlagern; das bisherige MHD steht als Hinweis darüber. Leer
+ * gelassen bleibt es, entfernen lässt es sich mit dem Ankreuzfeld. Geändert wird nur, was im Dialog
+ * angefasst wurde.
  * Gibt es einen Drucker, lässt sich für die gewählten Packungen auch ein Etikett nachdrucken.
  */
 export function PackagesDialog({ stock, packageIds, onClose }: PackagesDialogProps) {
@@ -44,13 +46,13 @@ export function PackagesDialog({ stock, packageIds, onClose }: PackagesDialogPro
     return {
       /** undefined = verschiedene MHD */
       date,
-      text: date ? formatDate(date) : "",
       zone: zones.size === 1 ? (entries[0]?.pkg.zone_id ?? MIXED) : MIXED,
     };
   });
 
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set(packageIds));
-  const [text, setText] = useState(initial.text);
+  const [text, setText] = useState("");
+  const [removeDate, setRemoveDate] = useState(false);
   const [zoneId, setZoneId] = useState(initial.zone);
   const [busy, setBusy] = useState(false);
   const [tried, setTried] = useState(false);
@@ -63,20 +65,18 @@ export function PackagesDialog({ stock, packageIds, onClose }: PackagesDialogPro
   const first = entries[0];
   const sameProduct = new Set(entries.map((entry) => entry.pkg.product_id)).size === 1;
   const input = readBestBefore(text, stock.today);
-  const dateTouched = text !== initial.text;
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setTried(true);
-    if (chosen.length === 0 || (dateTouched && input.kind === "invalid")) {
+    if (chosen.length === 0 || (!removeDate && input.kind === "invalid")) {
       return;
     }
     const changes: PackageChanges = {};
-    if (dateTouched) {
-      const next = input.kind === "date" ? input.date : null;
-      if (next !== initial.date) {
-        changes.best_before = next;
-      }
+    if (removeDate) {
+      changes.best_before = null;
+    } else if (input.kind === "date" && input.date !== initial.date) {
+      changes.best_before = input.date;
     }
     if (zoneId !== MIXED && zoneId !== initial.zone) {
       changes.zone_id = zoneId;
@@ -188,20 +188,30 @@ export function PackagesDialog({ stock, packageIds, onClose }: PackagesDialogPro
             </FieldGroup>
           )}
 
-          <BestBeforeField
-            ref={dialogFocus}
-            value={text}
-            onChange={setText}
-            today={stock.today}
-            showError={tried}
-            emptyHint={
-              initial.date === undefined
-                ? "Die Packungen haben verschiedene MHD. Leer lassen, um sie nicht zu ändern."
-                : initial.date === null
-                  ? "Bisher kein MHD. Leer lassen = weiterhin keines."
-                  : "Leer = das MHD wird entfernt."
-            }
-          />
+          <div>
+            <BestBeforeField
+              ref={dialogFocus}
+              value={removeDate ? "" : text}
+              onChange={setText}
+              today={stock.today}
+              showError={tried}
+              disabled={removeDate}
+              emptyHint={
+                removeDate
+                  ? "Das MHD wird entfernt."
+                  : initial.date === undefined
+                    ? "Bisher verschiedene MHD. Leer lassen = bleiben so."
+                    : initial.date === null
+                      ? "Bisher kein MHD. Leer lassen = bleibt so."
+                      : `Bisher ${formatDate(initial.date)}. Leer lassen = bleibt so.`
+              }
+            />
+            {initial.date === null ? null : (
+              <Checkbox checked={removeDate} onChange={setRemoveDate}>
+                MHD entfernen
+              </Checkbox>
+            )}
+          </div>
 
           {stock.multiZone ? (
             <Select

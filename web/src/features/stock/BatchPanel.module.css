@@ -33,8 +33,16 @@
   margin-left: auto;
 }
 
-/* Mindestbestand und „Nichts im Bestand": eine ruhige Zeile unter der Überschrift */
+/* Am Handy statt der Überschrift: Der Name steht schon in der Zeile darüber. */
+.about {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+/* Marke und Größe, Mindestbestand, „Nichts im Bestand": ruhige Zeilen */
 .note {
+  min-width: 0;
   color: var(--color-text-muted);
   font-size: var(--text-sm);
 }
@@ -76,15 +84,18 @@
   padding-right: var(--space-3);
 }
 
-/* Am Handy: jede Charge als Block */
+/* Am Handy: jede Charge als Block, nie breiter als die Fläche (sonst schöben ihn die Schaltflächen bei 320 px hinaus) */
 .list {
   display: grid;
   gap: var(--space-2);
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
 }
 
 .item {
   display: grid;
   gap: var(--space-2);
+  grid-template-columns: minmax(0, 1fr);
   padding: var(--space-3);
   border: var(--border-width) solid var(--color-border);
   border-radius: var(--radius-md);
@@ -114,12 +125,14 @@
   gap: var(--space-2);
 }
 
-.itemActions > :global(*) {
+/* Sie füllen ihren Teil der Reihe ohnehin: Mit schmalem Innenrand stehen beide Wörter auch bei 320 px ganz da. */
+.item > .itemActions > :global(*) {
   flex: 1;
+  padding: 0 var(--space-1);
 }
 
 /* „Etikett drucken" nur als Symbol: so breit wie hoch, den Rest teilen sich die beiden Wörter. */
-.itemActions > .labelButton {
+.item > .itemActions > .labelButton {
   flex: none;
 }
 

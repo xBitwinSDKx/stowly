@@ -341,6 +341,7 @@ export function createSampleData(now: Date = new Date()): MockData {
       printer_id: PRINTER_IDS.cellar,
       observed_at: at(2.2),
       boot_id: "c0ffee00-0000-4000-8000-000000000001",
+      device_name: "Handy Küche",
       status: { reachable: true, ready: true, media_detected: true, errors: [] },
       host: {
         uptime_s: 86_400 * 12.5,

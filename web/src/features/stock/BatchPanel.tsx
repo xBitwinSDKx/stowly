@@ -1,3 +1,5 @@
+import type { ReactNode } from "react";
+
 import { formatDate } from "@/contract";
 import { useHasPrinter } from "@/features/printers/usePrinting";
 import { ShoppingButton } from "@/features/shopping/ShoppingButton";
@@ -8,10 +10,10 @@ import table from "@/ui/Table.module.css";
 
 import styles from "./BatchPanel.module.css";
 import type { StockDialogs } from "./dialogs";
+import type { Batch, ProductGroup } from "./model";
 
 /** Die Chargen-Ansicht öffnet Dialoge, mehr braucht sie von ihnen nicht. */
 type DialogOpener = Pick<StockDialogs, "open">;
-import type { Batch, ProductGroup } from "./model";
 
 export interface BatchPanelProps {
   /** Für `aria-controls` der Schaltfläche „Details". */
@@ -21,8 +23,11 @@ export interface BatchPanelProps {
   multiZone: boolean;
   /** Genug Platz für eine Tabelle; sonst eine Liste aus Karten. */
   wide: boolean;
+  /** Nur am Handy: das Produktbild. In der Zeile darüber hat es keinen Platz. */
+  image?: ReactNode;
   dialogs: DialogOpener;
-  onCollapse: () => void;
+  /** „Einklappen“ in der Überschrift der Tabelle; am Handy klappt die Zeile selbst zu. */
+  onCollapse?: () => void;
 }
 
 /** Eine Charge in Worten, für die Beschriftung ihrer Schaltflächen. */
@@ -58,9 +63,10 @@ function minStockText(group: ProductGroup): string | null {
  * eine Zeile je Kombination aus MHD und Zone, mit Menge und Packungs-IDs.
  * Die Charge, die als Nächstes dran ist, trägt eine Marke; „Auf die Einkaufsliste" setzt das Produkt
  * auf die Liste oder sagt, dass es dort schon steht (seit 0.8.0 nur mit eingeschalteter Einkaufsliste).
+ * Am Handy steht das im Menü „⋯“ der Zeile, ebenso „Weitere einlagern“ (`ProductMenu`).
  * „Entnehmen" nimmt eine einzelne Packung sofort; bei mehreren fragt das Blatt „Welche?".
  */
-export function BatchPanel({ id, group, multiZone, wide, dialogs, onCollapse }: BatchPanelProps) {
+export function BatchPanel({ id, group, multiZone, wide, image, dialogs, onCollapse }: BatchPanelProps) {
   // Ohne Drucker fordert Stowly keine Etiketten an: Dann gibt es auch keinen Nachdruck.
   const hasPrinter = useHasPrinter();
   // Die nächste Charge zu markieren lohnt sich nur, wenn es mehr als eine gibt.
@@ -108,26 +114,33 @@ export function BatchPanel({ id, group, multiZone, wide, dialogs, onCollapse }: 
 
   return (
     <section id={id} className={styles.panel} aria-label={`Bestand im Detail: ${group.title}`}>
-      <header className={styles.head}>
-        <h3 className={styles.title}>
-          Bestand im Detail: <span className={styles.name}>{group.title}</span>
-        </h3>
-        <div className={styles.headActions}>
-          <ShoppingButton product={group.product} />
-          <Button
-            size="sm"
-            variant="ghost"
-            icon={<PackagePlusIcon />}
-            disabled={!group.product}
-            onClick={() => dialogs.open({ kind: "store", product_id: group.product_id, zone_id: group.zone_ids.length === 1 ? group.zone_ids[0] : null })}
-          >
-            {group.count === 0 ? "Einlagern" : "Weitere einlagern"}
-          </Button>
-          <Button size="sm" variant="ghost" iconRight={<ChevronUpIcon />} onClick={onCollapse}>
-            Einklappen
-          </Button>
+      {wide ? (
+        <header className={styles.head}>
+          <h3 className={styles.title}>
+            Bestand im Detail: <span className={styles.name}>{group.title}</span>
+          </h3>
+          <div className={styles.headActions}>
+            <ShoppingButton product={group.product} />
+            <Button
+              size="sm"
+              variant="ghost"
+              icon={<PackagePlusIcon />}
+              disabled={!group.product}
+              onClick={() => dialogs.open({ kind: "store", product_id: group.product_id, zone_id: group.zone_ids.length === 1 ? group.zone_ids[0] : null })}
+            >
+              {group.count === 0 ? "Einlagern" : "Weitere einlagern"}
+            </Button>
+            <Button size="sm" variant="ghost" iconRight={<ChevronUpIcon />} onClick={onCollapse}>
+              Einklappen
+            </Button>
+          </div>
+        </header>
+      ) : image || group.subtitle !== "" ? (
+        <div className={styles.about}>
+          {image}
+          {group.subtitle !== "" ? <p className={styles.note}>{group.subtitle}</p> : null}
         </div>
-      </header>
+      ) : null}
       {minStock ? <p className={styles.note}>{minStock}</p> : null}
 
       {group.batches.length === 0 ? (

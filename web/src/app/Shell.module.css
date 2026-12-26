@@ -15,7 +15,7 @@
   background: var(--color-accent);
   color: var(--color-accent-contrast);
   font-weight: var(--weight-bold);
-  transform: translateY(-200%);
+  transform: translateY(calc(-200% - var(--safe-top)));
 }
 
 .skip:focus {
@@ -93,6 +93,29 @@
   gap: var(--space-3);
 }
 
+/* Hinweis auf eine neue Version, über „Abmelden" */
+.update {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-md);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-md);
+  color: var(--color-accent);
+  font-size: var(--text-sm);
+  font-weight: var(--weight-medium);
+  line-height: var(--leading-tight);
+}
+
+.update:hover {
+  background: var(--color-surface-2);
+  text-decoration: none;
+}
+
+.update svg {
+  flex: none;
+}
+
 /* Die Reihe kleiner Symbole: Zugänge zu den weiteren Bereichen */
 .quick {
   display: flex;
@@ -165,6 +188,16 @@
   border-radius: 50%;
   background: var(--color-warn);
   box-sizing: content-box;
+}
+
+/* Punkt am Menü-Knopf (Handy): Es gibt eine neue Version. Nicht in Bernstein, das hieße Warnung. */
+.menuButton {
+  position: relative;
+}
+
+.menuDot {
+  border-color: var(--color-bg);
+  background: var(--color-accent);
 }
 
 /* Zahl am Symbol: offene Etiketten am Drucker. */
@@ -242,7 +275,13 @@
   margin-left: auto;
 }
 
-/* Pillen der Kopfzeile: Sync-Anzeiger, MHD-Warnungen, Geräte-Menü */
+/* Wolke und Drucker: am Handy ohne Lücke, so bleibt der Suche mehr Platz */
+.states {
+  display: flex;
+  align-items: center;
+}
+
+/* Pillen der Kopfzeile: Sync- und Drucker-Anzeiger, MHD-Warnungen, Geräte-Menü */
 .header .pill {
   display: inline-flex;
   align-items: center;
@@ -277,6 +316,14 @@
   color: var(--color-warn);
 }
 
+/* Nur ein Symbol (Drucker-Anzeiger am Desktop); der Zähler sitzt an der Ecke. */
+.header .round {
+  position: relative;
+  justify-content: center;
+  width: var(--control-md);
+  padding: 0;
+}
+
 /* Am Handy nur das Symbol, der Zähler sitzt an der Ecke. */
 .header .compact {
   position: relative;
@@ -299,6 +346,10 @@
   min-width: 1.15rem;
   height: 1.15rem;
   padding: 0 var(--space-1);
+}
+
+.header .round .counter {
+  top: -6px;
 }
 
 .header .device {
@@ -383,7 +434,8 @@
     gap: var(--space-4);
   }
 
-  .headerEnd {
+  .headerEnd,
+  .states {
     gap: var(--space-3);
   }
 }

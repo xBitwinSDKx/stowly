@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 
-import { formatDate, isPlaceholder, parseBestBefore, productSubtitle, productTitle, todayLocal, willLookUp, type Product, type ProductLookup } from "@/contract";
-import { Button, Dialog, dialogFocusAlways, TextField } from "@/ui/base";
+import { isPlaceholder, productSubtitle, productTitle, todayLocal, willLookUp, type Product, type ProductLookup } from "@/contract";
+import { BestBeforeField, Button, Dialog, dialogFocusAlways, readBestBefore, TextField } from "@/ui/base";
 
 import { QuantityStepper } from "./QuantityStepper";
 import styles from "./ScanPage.module.css";
@@ -48,28 +48,6 @@ export interface StoreSheetProps {
   onCancel: () => void;
 }
 
-const MONTHS = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
-
-/** Liest die Eingabe; ein Komma der Zifferntastatur zählt als Punkt. */
-function readBestBefore(input: string, today: string) {
-  return parseBestBefore(input.replace(/,/g, "."), today);
-}
-
-/** Zeigt beim Tippen, welches Datum verstanden wurde. */
-function understood(input: string, today: string): { text: string; valid: boolean } {
-  if (input.trim() === "") {
-    return { text: "Tag, Monat, Jahr als Ziffern (250327) oder nur Monat und Jahr (0327).", valid: false };
-  }
-  const parsed = readBestBefore(input, today);
-  if (!parsed) {
-    return { text: "Noch kein gültiges Datum.", valid: false };
-  }
-  const month = MONTHS[Number(parsed.date.slice(5, 7)) - 1] ?? "";
-  const ending = parsed.precision === "month" ? ` (Ende ${month} ${parsed.date.slice(0, 4)})` : "";
-  const past = parsed.date < today ? " – liegt in der Vergangenheit" : "";
-  return { text: `Verstanden: ${formatDate(parsed.date)}${ending}${past}`, valid: true };
-}
-
 /**
  * Das Einlagern nach einem Produkt-Barcode: MHD schnell eingeben (oder „kein MHD"), Menge
  * prüfen, bei unbekannten Produkten auf Wunsch gleich den Namen eintragen. Den schlägt die App
@@ -91,7 +69,7 @@ function StoreForm({ request, quantity, onQuantity, zoneName, lookupEnabled, loo
   /** Welcher Knopf das Einlagern ausgelöst hat: Er zeigt, dass es läuft. */
   const [pressed, setPressed] = useState<"no_date" | "store">("store");
   const today = todayLocal();
-  const feedback = understood(date, today);
+  const input = readBestBefore(date, today);
   const known = request.product !== undefined && !isPlaceholder(request.product);
   const subtitle = productSubtitle(request.product);
   const found = lookup?.state === "found" && lookup.barcode === request.barcode ? lookup : null;
@@ -105,10 +83,9 @@ function StoreForm({ request, quantity, onQuantity, zoneName, lookupEnabled, loo
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    const parsed = readBestBefore(date, today);
-    if (parsed && !busy) {
+    if (input.kind === "date" && !busy) {
       setPressed("store");
-      onConfirm(decision(parsed.date));
+      onConfirm(decision(input.date));
     }
   }
 
@@ -162,17 +139,13 @@ function StoreForm({ request, quantity, onQuantity, zoneName, lookupEnabled, loo
         />
       )}
 
-      <TextField
+      <BestBeforeField
+        ref={dialogFocusAlways}
         label="Mindesthaltbarkeitsdatum"
         value={date}
-        onChange={(event) => setDate(event.target.value)}
-        inputMode="numeric"
-        autoComplete="off"
-        enterKeyHint="done"
-        placeholder="TTMMJJ"
-        hint={feedback.valid || date.trim() === "" ? feedback.text : undefined}
-        error={!feedback.valid && date.trim() !== "" ? feedback.text : null}
-        ref={dialogFocusAlways}
+        onChange={setDate}
+        today={today}
+        emptyHint="Ziffern genügen: 250327 oder 0327 (Ende März 2027)"
       />
 
       <div className={styles.storeQuantity}>
@@ -185,7 +158,7 @@ function StoreForm({ request, quantity, onQuantity, zoneName, lookupEnabled, loo
         <Button size="lg" busy={busy && pressed === "no_date"} disabled={busy} onClick={withoutDate}>
           Kein MHD
         </Button>
-        <Button type="submit" variant="primary" size="lg" busy={busy && pressed === "store"} disabled={busy || !feedback.valid}>
+        <Button type="submit" variant="primary" size="lg" busy={busy && pressed === "store"} disabled={busy || input.kind !== "date"}>
           Einlagern
         </Button>
       </div>

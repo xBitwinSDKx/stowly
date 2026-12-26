@@ -6,7 +6,7 @@ import styles from "./FilterCard.module.css";
 export interface FilterCardProps {
   /** Name der Zone oder des Filters. */
   label: string;
-  /** Symbol rechts oben. */
+  /** Symbol rechts, am Handy unten, sonst oben. */
   icon: ReactNode;
   /** CSS-Farbe für Symbol, Balken und die Tönung der aktiven Karte, z. B. `zoneColor(zone.color)`. */
   color: string;

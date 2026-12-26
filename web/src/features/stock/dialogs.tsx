@@ -7,8 +7,10 @@ import { errorText } from "@/ui";
 import { useToast } from "@/ui/base";
 
 import { LabelsDialog } from "./LabelsDialog";
+import type { ProductGroup } from "./model";
 import { PackagesDialog } from "./PackagesDialog";
 import { ProductDialog } from "./ProductDialog";
+import { ProductMenu } from "./ProductMenu";
 import { RemoveDialog } from "./RemoveDialog";
 import { removePackages, type RemovalContext, type RemovalVerb } from "./removal";
 import { StoreDialog } from "./StoreDialog";
@@ -19,8 +21,9 @@ import type { StockData } from "./useStock";
  * der Ansicht zugegangen ist, und nach einem Tipp außerhalb des Inhalts (etwa auf eine Meldung) öffnet ein
  * weiterer Tipp das Blatt „Welche?“, statt gleich zu entnehmen. Nach dem Entnehmen ist die Zeile fort, und an
  * ihrer Stelle steht die nächste; nach einem Blatt oder einer Meldung liegt frei, was darunter war, und nach
- * einem Blatt ist der Fokus zurück an dem Knopf, der es geöffnet hat. Der zweite Tipp eines Doppeltipps oder
- * ein zweites Enter nähme sonst eine Packung ungefragt mit.
+ * einem Blatt ist der Fokus zurück an dem Knopf, der es geöffnet hat. Seit 0.9.0 auch, nachdem das Menü „⋯“
+ * aufgegangen ist: Es schiebt sich unter den Finger. Der zweite Tipp eines Doppeltipps oder ein zweites Enter
+ * nähme sonst eine Packung ungefragt mit.
  */
 export const SETTLE_MS = 500;
 
@@ -39,7 +42,9 @@ export type StockDialogRequest =
   /** Von Hand einlagern. */
   | { kind: "store"; product_id?: string; zone_id?: string | null }
   /** Nachdruck: für eine oder mehrere Packungen ein neues Etikett anfordern. */
-  | { kind: "labels"; package_ids: readonly string[] };
+  | { kind: "labels"; package_ids: readonly string[] }
+  /** Das Menü „⋯“ einer Zeile am Handy: alles, was sich mit dem Produkt tun lässt. */
+  | { kind: "menu"; group: ProductGroup; detailsOpen: boolean; onDetails: () => void };
 
 export interface StockDialogs {
   open: (request: StockDialogRequest) => void;
@@ -60,11 +65,11 @@ export interface StockDialogs {
  * (`removePackages`). Verschwindet danach die Zeile samt dem Knopf, der den Fokus hatte, geht er an
  * den Inhalt der Ansicht (`refocusContent`), nach dem Blatt „Welche?“ ebenso. Ein Tipp auf eine andere
  * Packung, solange das Entnehmen läuft oder bis `SETTLE_MS` danach, öffnet das Blatt: Bis dahin ist
- * womöglich die nächste Zeile, Karte oder Charge an die Stelle des Knopfs gerückt. Ebenso bis `SETTLE_MS`,
+ * womöglich die nächste Zeile oder Charge an die Stelle des Knopfs gerückt. Ebenso bis `SETTLE_MS`,
  * nachdem ein Blatt zugegangen ist: Der zweite Tipp eines Doppeltipps auf „2 löschen“ oder „Speichern“
  * träfe sonst, was darunter liegt, und ein zweites Enter den Knopf, an den der Fokus zurückgeht. Ebenso nach
  * einem Tipp außerhalb des Inhalts der Ansicht: Eine Meldung geht mit dem Tipp auf ✕, „Rückgängig“ oder
- * „Auf die Einkaufsliste“ zu, und am Handy liegt sie über den Knöpfen der Karten.
+ * „Auf die Einkaufsliste“ zu, und am Handy liegt sie über den Knöpfen der Liste.
  */
 export function useStockDialogs(stock: StockData): StockDialogs {
   const core = useCore();
@@ -121,6 +126,8 @@ export function useStockDialogs(stock: StockData): StockDialogs {
         // der Tipp etwas anderem gegolten haben: der Zeile, die an die Stelle der verschwundenen gerückt ist,
         // oder dem Blatt (Doppeltipp, zweites Enter). Dann fragt das Blatt.
         if (removing.current.size === 0 && performance.now() >= settleUntil.current) {
+          // Kam der Tipp aus dem Menü „⋯“, geht es zu; offen war sonst nichts.
+          setRequest(null);
           removing.current.add(only);
           void removePackages(context, ids, next.verb)
             .catch((caught: unknown) => {
@@ -135,6 +142,10 @@ export function useStockDialogs(stock: StockData): StockDialogs {
           return;
         }
       }
+    }
+    if (next.kind === "menu") {
+      // Der zweite Tipp eines Doppeltipps auf „⋯“ träfe sonst womöglich „Löschen“ im Menü.
+      settleUntil.current = performance.now() + SETTLE_MS;
     }
     setRequest(next);
     setSerial((current) => current + 1);
@@ -169,6 +180,8 @@ export function useStockDialogs(stock: StockData): StockDialogs {
     element = <StoreDialog key={serial} stock={stock} productId={request.product_id} zoneId={request.zone_id} onClose={close} />;
   } else if (request?.kind === "labels") {
     element = <LabelsDialog key={serial} stock={stock} packageIds={request.package_ids} onClose={close} />;
+  } else if (request?.kind === "menu") {
+    element = <ProductMenu key={serial} group={request.group} detailsOpen={request.detailsOpen} onDetails={request.onDetails} onOpen={open} onClose={close} />;
   }
 
   return { open, element };

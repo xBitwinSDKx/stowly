@@ -77,8 +77,9 @@ VERSION_PATTERN = r"^[0-9]+\.[0-9]+\.[0-9]+$"
 
 # Wohin eine Push-Nachricht führt: Der Server setzt den Ursprung der App davor, den sie beim
 # Anmelden mitgibt (docs/integrationen.md, 4.5). Es sind Adressen der Web-App
-# (ROUTES in web/src/contract/routes.ts: warnings, settings).
-PUSH_PATHS = {"daily": "/warnungen", "test": "/einstellungen", "update": "/einstellungen"}
+# (ROUTES in web/src/contract/routes.ts: warnings, settings). Seit 0.9.0 führt die Nachricht über eine neue
+# Version gleich zum Abschnitt „Aktualisierung“; eine ältere App öffnet damit die Einstellungen.
+PUSH_PATHS = {"daily": "/warnungen", "test": "/einstellungen", "update": "/einstellungen#aktualisierung"}
 
 Month = Annotated[str, Field(pattern=MONTH_PATTERN)]
 Count = Annotated[int, Field(ge=0)]
@@ -734,8 +735,9 @@ class PairedPrinter(Model):
     )
     version: str | None = Field(
         description=(
-            "Version des Druckdienstes bei der Kopplung; null = nicht gemeldet. Daran sieht die App ohne "
-            "Abfrage, ob der Pi ein Papier im Format 2 drucken kann (docs/etiketten.md, 3.4)."
+            "Version des Druckdienstes bei der Kopplung oder, seit 0.9.0, bei einer Sichtung danach "
+            "(printer.report); null = nicht gemeldet. Daran sieht die App ohne Abfrage, ob der Pi ein Papier "
+            "im Format 2 drucken kann (docs/etiketten.md, 3.4)."
         )
     )
     model: str | None = Field(

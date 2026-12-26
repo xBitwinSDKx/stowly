@@ -29,6 +29,7 @@ from stowly import __version__, db, off, scheduler, updates
 from stowly.api import integrations as integrations_endpoint
 from stowly.app import create_app
 from stowly.config import UPDATE_REPO, Settings
+from stowly.contract import ids
 from stowly.contract.api import (
     UPDATE_CHECK_FIRST_S,
     UPDATE_CHECK_INTERVAL_S,
@@ -201,6 +202,14 @@ class Bench:
     def state(self) -> tuple:
         result = self.status()
         return tuple(result[key] for key in STATE)
+
+    def hint(self) -> str | None:
+        """Der Hinweis für den Abgleich, zur Zeit der Uhr der Updates."""
+        con = db.connect(self.settings.database_path)
+        try:
+            return updates.hint(self.settings, con, self.clock.now())
+        finally:
+            con.close()
 
     def install(self, version: str, device: Device | None = None) -> httpx2.Response:
         return self.client.post(
@@ -576,7 +585,7 @@ def test_a_new_version_is_announced_once_to_every_subscription(push_bench):
                 "notification": {
                     "title": "Neue Version",
                     "body": f"Stowly {NEWER} ist verfügbar.",
-                    "navigate": f"{origin}/einstellungen",
+                    "navigate": f"{origin}/einstellungen#aktualisierung",
                     "lang": "de-DE",
                     "dir": "ltr",
                     "tag": "stowly-update",
@@ -814,6 +823,103 @@ def test_the_state_never_shows_paths_or_the_log(bench):
         assert secret not in text, secret
     for form in (str(bench.settings.data_dir), json.dumps(str(bench.settings.data_dir))[1:-1]):
         assert form not in text
+
+
+# --- Hinweis im Abgleich (seit 0.9.0) ----------------------------------------------------------
+
+
+def test_without_a_newer_release_there_is_no_hint(bench):
+    assert bench.hint() is None  # noch nie gefragt
+    bench.github.answer = 404  # noch kein Release
+    bench.check()
+    assert bench.hint() is None
+    bench.github.answer = 200
+    for version in (CURRENT, OLDER):
+        bench.github.release = release(f"v{version}")
+        bench.check(after=60)
+        assert bench.hint() is None, version
+    bench.github.release = release(f"v{NEWER}")
+    bench.check(after=60)
+    assert bench.hint() == NEWER
+    # Ein Fehler bei GitHub ändert nichts an dem, was bekannt ist.
+    bench.github.answer = 500
+    bench.check(after=60)
+    assert bench.hint() == NEWER
+
+
+def test_with_the_search_off_there_is_no_hint_even_for_a_known_release(bench):
+    bench.check()
+    store_server_config(bench.settings, update_enabled=False)
+    assert bench.status()["latest"] == NEWER
+    assert bench.hint() is None
+
+
+def test_an_unreadable_state_in_job_runs_gives_no_hint(bench):
+    bench.check()
+    con = db.connect(bench.settings.database_path)
+    try:
+        con.execute("UPDATE job_runs SET state = 'kaputt' WHERE job = ?", (updates.JOB,))
+    finally:
+        con.close()
+    assert bench.hint() is None
+
+
+@pytest.mark.parametrize(
+    ("requested", "reported", "seen", "hint"),
+    [
+        (600, None, False, None),  # angefordert
+        (601, None, False, NEWER),  # nach 10 Minuten nicht abgeholt
+        (601, None, True, None),  # ebenso, aber der Updater meldet sich
+        (3700, ("installing", NEWER, 3600), True, None),  # läuft
+        (3700, ("installing", NEWER, 3601), True, NEWER),  # läuft seit über einer Stunde
+        (None, ("installing", NEWER, 900), True, None),  # läuft, die Anforderung ist schon weg
+        (None, ("installing", NEWER, 901), True, NEWER),  # der Updater schweigt seit 15 Minuten
+        (None, ("failed", NEWER, 30), True, NEWER),  # gescheitert
+        (None, ("done", CURRENT, 30), True, NEWER),  # fertig, und schon gibt es die nächste
+    ],
+)
+def test_the_hint_rests_only_while_the_update_is_under_way(bench, requested, reported, seen, hint):
+    """Hakt es oder ist es gescheitert, kommt er wieder: Sonst erführe niemand, dass das Update nicht ankam."""
+    bench.check()
+    if requested is not None:
+        bench.requested(NEWER, ago_s=requested)
+    if reported is not None:
+        # Eine Meldung schreibt der Updater auch, wenn nichts hakt.
+        state, version, ago_s = reported
+        bench.reported(state, version, ago_s=ago_s, message="Lade das Image.")
+    if seen:
+        bench.updater_seen()
+    assert bench.hint() == hint
+
+
+def test_every_sync_carries_the_hint_and_never_asks_github(bench, monkeypatch):
+    monkeypatch.setattr("stowly.api.sync.server_now", bench.clock.now)
+    tablet = Device(bench.client, "Tablet")
+    assert bench.device.sync()["update_version"] is None
+    bench.check()
+    bench.updater_seen()
+    assert [device.sync()["update_version"] for device in (bench.device, tablet)] == [NEWER, NEWER]
+    # Angefordert ruht er auf allen Geräten; holt der Updater die Anforderung nicht ab, kommt er wieder.
+    assert bench.install(NEWER).status_code == 202
+    assert [device.sync()["update_version"] for device in (bench.device, tablet)] == [None, None]
+    bench.clock.advance(601)
+    assert tablet.sync()["update_version"] == NEWER
+    assert len(bench.github.requests) == 1
+
+
+def test_a_failing_hint_never_fails_the_sync(bench, monkeypatch, caplog):
+    """Die Befehle sind da schon verbucht: Ohne Antwort schickte das Gerät sie bei jedem Abgleich wieder."""
+    bench.check()
+
+    def broken(*_args: Any) -> str:
+        raise RuntimeError("kaputt")
+
+    monkeypatch.setattr(updates, "hint", broken)
+    zone = bench.device.cmd("zone.create", zone_id=ids.new_uuid(), name="Keller")
+    data = bench.device.sync([zone])
+    assert [result["status"] for result in data["results"]] == ["applied"]
+    assert data["update_version"] is None
+    assert "Ob es eine neuere Version gibt, ließ sich nicht feststellen" in caplog.text
 
 
 # --- Anfordern (10.5) --------------------------------------------------------------------------

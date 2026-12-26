@@ -9,7 +9,19 @@
  *
  * Reine Logik ohne React; die Sätze gehören der Oberfläche.
  */
-import type { DriverStatus, LabelPaper, PairedPrinter, Printer, PrinterErrorCode, PrinterProbe, PrinterProblem, PrinterStatus, ServicePaper, ServicePrinter } from "@/contract";
+import {
+  printerTrouble,
+  type DriverStatus,
+  type LabelPaper,
+  type PairedPrinter,
+  type Printer,
+  type PrinterErrorCode,
+  type PrinterProbe,
+  type PrinterProblem,
+  type PrinterStatus,
+  type ServicePaper,
+  type ServicePrinter,
+} from "@/contract";
 
 import { printerErrorText } from "./model";
 
@@ -108,21 +120,6 @@ export function serviceOf(probe: Pick<PrinterProbe, "health">, printer: Pick<Pri
   return (name === null ? printers[0] : printers.find((candidate) => candidate.name === name)) ?? null;
 }
 
-/** Was mit dem Drucker nicht stimmt, als Code; null = bereit. */
-function troubleOf(status: DriverStatus): string | null {
-  if (!status.reachable) {
-    return "offline";
-  }
-  const first = status.errors[0];
-  if (first !== undefined) {
-    return first;
-  }
-  if (status.media_detected === false) {
-    return "no_media";
-  }
-  return status.ready === false ? "not_ready" : null;
-}
-
 /** Ein Hinweis zum Drucker: Was los ist, und was zu tun ist. */
 export interface PrinterAdvice {
   title: string;
@@ -135,7 +132,7 @@ export interface PrinterAdvice {
  * Server antwortet und nur der Drucker nicht.
  */
 export function printerAdvice(status: DriverStatus, printer: Pick<Printer, "connection" | "server">, context: Omit<AdviceContext, "link">, answered: boolean): PrinterAdvice | null {
-  const code = troubleOf(status);
+  const code = printerTrouble(status);
   if (code === null) {
     return null;
   }
@@ -219,23 +216,32 @@ export function switchesNetwork(version: string): boolean {
 
 /**
  * Ist der Druckdienst des Pi zu alt für das Papier des Haushalts? Nach „Verbindung prüfen" gilt die
- * frische Angabe (`template_schemas`), sonst die Version vom Koppeln (`PairedPrinter.version`).
+ * frische Angabe (`template_schemas`). Ohne sie gelten die bekannten Versionen: die zuletzt gesehene
+ * (`PrinterStatus.version`, gleich, von welchem Gerät) und die vom Koppeln (`PairedPrinter.version`).
+ * Jede davon kann überholt sein: Kann eine das Format, gilt er als neu genug.
  * `schema`: das höchste Format der Vorlagen des Haushalts. Liefert die Version und das Format, wenn
- * er zu alt ist; sonst null.
+ * er zu alt ist, und ob das eine frische Antwort sagt; sonst null.
  */
 export function outdatedService(
   schema: number,
   probe: PrinterProbe | undefined,
   paired: Pick<PairedPrinter, "version"> | undefined,
-): { version: string | null; schema: number } | null {
+  seen?: Pick<PrinterStatus, "version">,
+): { version: string | null; schema: number; fresh: boolean } | null {
   if (schema < 2) {
     return null;
   }
   if (probe?.health) {
-    return (probe.health.template_schemas ?? [1]).includes(schema) ? null : { version: probe.health.version, schema };
+    return (probe.health.template_schemas ?? [1]).includes(schema) ? null : { version: probe.health.version, schema, fresh: true };
   }
-  const version = paired?.version ?? null;
-  return version !== null && !rendersSchema(version, schema) ? { version, schema } : null;
+  const known = [seen?.version, paired?.version].filter((version) => typeof version === "string");
+  const [version] = known;
+  return version === undefined || known.some((candidate) => rendersSchema(candidate, schema)) ? null : { version, schema, fresh: false };
+}
+
+/** Der Satz zu einem zu alten Druckdienst ohne frische Antwort: auf der Karte und unter „Etiketten gestalten“ derselbe. */
+export function lastKnownOutdatedText(version: string | null, schema: number): string {
+  return `Der Druckdienst ${version ?? "auf dem Pi"} (zuletzt bekannt) kann ${schema >= 3 ? "noch keine gedrehten Etiketten" : "dieses Papier nicht"}.`;
 }
 
 /** Der Hinweis zum zuletzt gesehenen Zustand eines Druckers (ohne neue Abfrage); null, wenn es keinen gibt. */
