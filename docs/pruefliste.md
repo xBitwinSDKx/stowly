@@ -630,26 +630,39 @@ Automatisch geprüft: Symbol und Karte in allen Zuständen; wann die App nach de
 - [ ] **147.** Nur mit eigenem Zertifikat in `tls/` und noch 0.7.x auf dem Pi (116): den Pi koppeln, bis er anhält und der Dialog „Der Pi richtet sich ein …“ zeigt. Den Dialog schließen, auf dem Pi `cert --own` ausführen, dann denselben Befehl innerhalb von 30 Minuten noch einmal. Erwartet: Das Koppeln läuft durch. Den Dialog zwischendurch wieder öffnen: derselbe Befehl mit Restzeit, am Ende „Gekoppelt: …“. Ab 0.8.0 hält der Pi an, bevor er sich meldet: Der Dialog zeigt weiter „Wartet auf den Pi …“ und muss offen bleiben, sonst gilt der Code nicht mehr.
 - [ ] **148.** Einen Tag lang kein Gerät ins WLAN des Pi bringen. Erwartet: Die Karte zeigt „zuletzt bereit“ in Grau und sagt, dass der Stand alt ist.
 
+**Stand 27.12.2026** (Raspberry Pi 5, QL-600): Der Pi ist mit 0.9.0 neu gekoppelt, laut Anwender. Die Prüfungen am Pi hat er übersprungen; 140 bis 148 sind offen.
+
 ## AK. Kamera am iPhone (0.9.0)
 
 Automatisch geprüft, mit nachgespielten Bildgrößen: Das Bild erscheint erst, wenn es hochkant ist oder die Wartezeit um ist; der Rahmen richtet sich nie nach der Bildgröße; der Zoom wird je Gerät gemerkt, auch der verkleinerte. Gescannt wird schon vor dem Einblenden. Wie iOS das Bild wirklich liefert und ob das Neusetzen ein zu kleines Bild richtet, zeigt erst das Gerät.
 
-- [ ] **149.** iPhone, Web-App, ohne Kamera-Infos: den Scanner zehnmal öffnen und verlassen. Erwartet: rund eine Sekunde ein drehender Ring, dann füllt das Bild die Fläche; der Rahmen ist jedes Mal gleich groß und springt nicht.
+- [x] **149.** iPhone, Web-App, ohne Kamera-Infos: den Scanner zehnmal öffnen und verlassen. Erwartet: rund eine Sekunde ein drehender Ring, dann füllt das Bild die Fläche; der Rahmen ist jedes Mal gleich groß und springt nicht.
 - [ ] **150.** Dasselbe mit den Kamera-Infos (Einstellungen → „Über“ → „Kamera-Infos“). Beide Durchgänge sind nötig: Der Kasten zeichnet die Seite jede Sekunde neu und kann den Fehler verdecken. Die Zeile „Bildgrößen bisher“ nach dem ersten Öffnen ablesen: erwartet erst quer, dann nach etwa einer halben Sekunde hochkant. Danach näher heran, weiter weg und kippen; mehr als zwei Einträge bitte melden, ebenso ein zu kleines Bild nur ohne Kasten.
 - [ ] **151.** Sperren und entsperren, die App wechseln und zurück, einmal reihum „Kamera wechseln“, das Gerät mit laufendem Scanner quer und wieder hochkant drehen. Erwartet: Nach jedem Schritt füllt das Bild die Fläche, und der Rahmen bleibt darin.
 - [ ] **152.** In den Kamera-Infos steht unter „Kamera:“ die Hauptkamera (106). Zeigt der Kasten eine andere, bitte die Zeilen „Kamera:“, „Kameras:“ und „Wahl:“ melden. „Ausblenden“ tippen: Der Kasten ist fort und kommt auch über „Jetzt scannen“ nicht wieder.
 - [ ] **153.** Den Zoom auf 1× stellen. Scanner verlassen und öffnen, Stowly ganz schließen und öffnen, die Kamera wechseln: immer 1×. Dasselbe mit 2×; dort die Taschenlampe einschalten: Das Bild bleibt gleich nah. Ein Etikett wird in normalem Abstand erkannt. Unter Android ebenso mit 2×.
 
+**Stand 27.12.2026**, am iPhone mit 0.9.0:
+- **149 erledigt:** Der Scanner, mehrmals geöffnet und verlassen: Nach etwa einer Sekunde füllt das Bild die Fläche, und der Rahmen springt nicht.
+- **153 teilweise:** Auf 1× gestellt, steht der Zoom auch nach dem Schließen von Stowly wieder auf 1×. Offen: Wechsel der Kamera, 2× mit Taschenlampe, Android.
+- **150 bis 152** sind offen.
+
 ## AL. Bestand und MHD am Handy (0.9.0)
 
 Automatisch geprüft: Zeile, Menü und Details mit denselben Aktionen wie am PC; Reihenfolge samt Richtung bleibt je Gerät; ein Tipp in der halben Sekunde nach dem Öffnen des Menüs löscht nichts; das MHD-Feld versteht dieselben Eingaben wie beim Einlagern, und leer gespeichert ändert es nichts. In Chrome bei 320 bis 430 px Breite angesehen, nicht in Safari.
 
-- [ ] **154.** iPhone, Web-App, Bestand hochkant. Erwartet: Beschriftungen der Kacheln in einer Zeile, jede Zeile der Liste gleich hoch, nichts ragt rechts hinaus.
+- [x] **154.** iPhone, Web-App, Bestand hochkant. Erwartet: Beschriftungen der Kacheln in einer Zeile, jede Zeile der Liste gleich hoch, nichts ragt rechts hinaus.
 - [ ] **155.** Im Auswahlfeld über der Liste (ab Werk „Produkt: A bis Z“) „Menge: viel zuerst“ wählen, Stowly im App-Umschalter schließen und neu öffnen: Auswahl und Reihenfolge sind geblieben, und iOS vergrößert die Seite beim Antippen nicht. Ein großes Handy quer drehen (ab 768 px Breite): dieselbe Reihenfolge, mit Pfeil am Spaltenkopf. Dort umdrehen und zurück hochkant: Die neue Richtung steht auch hier.
 - [ ] **156.** Eine Zeile antippen, dann „⋯“. Erwartet: Die Zeile klappt die Details auf, mit Bild, falls es eines gibt; „⋯“ öffnet das Menü von unten, und der letzte Eintrag liegt über dem Strich am unteren Rand. „Löschen“ bei einer Packung: sofort weg, mit „Rückgängig“; bei mehreren fragt das Blatt, welche. Bitte melden, wenn die Liste dabei springt.
 - [ ] **157.** Details → „Bearbeiten“, ins Feld „MHD“ tippen. Erwartet: Das Feld ist leer, darüber steht „Bisher …“, die Tastatur hat Ziffern und Komma, und das Feld bleibt über ihr sichtbar. `231227` tippen, mit ✕ leeren (die Tastatur bleibt offen), `23,12,27` tippen: beide Male „Verstanden: 23.12.2027 …“. Mit geschlossener Tastatur auf ✕ tippen: Bitte melden, wenn sie nicht aufklappt. Leer speichern: Das MHD ist unverändert. „MHD entfernen“ ankreuzen und speichern: Es ist weg.
 - [ ] **158.** Mit VoiceOver über eine Zeile wischen. Erwartet: Details mit Name, Menge, Zonen, das kritischste MHD, dann „Menü: <Name>“. Nach dem Schließen des Menüs steht der Fokus wieder darauf.
 - [ ] **159.** Android, Chrome: 154, 156 und 157 je einmal. Punkt und Komma werden beide verstanden.
+
+**Stand 27.12.2026**, am iPhone mit 0.9.0:
+- **154 erledigt:** Hochkant steht jedes Produkt in einer Zeile, und rechts ragt nichts hinaus.
+- **155 teilweise:** „Menge: viel zuerst“ bleibt nach dem Schließen von Stowly gewählt. Offen: das Querformat.
+- **157 teilweise:** `231227` im Feld „MHD“ zeigt „Verstanden: 23.12.2027 …“. Offen: ✕, leer speichern, „MHD entfernen“.
+- **156, 158 und 159** sind offen.
 
 ## AM. Neue Version (0.9.0)
 
@@ -688,3 +701,5 @@ Automatisch geprüft, mit Attrappen für hostapd, NetworkManager und die SD-Kart
 - [ ] **176.** Der Pi ist im Heim-WLAN. Auf einem Gerät, das seinem Zertifikat nicht vertraut, „Verbindung prüfen“. Erwartet am iPhone: Die Karte nennt das Zertifikat, und „WLAN des Pi …“ fehlt. In Chrome ab 142 (PC oder Android): Der Pi antwortet über http, und der Dialog erklärt (mit eigenem WLAN nach „Name oder Passwort ändern“), dass Einrichten https braucht, mit „CA von Stowly laden“ (nicht bei einem eigenen Zertifikat); Felder gibt es dort nicht.
 - [ ] **177.** (R18) Rettungsdatei: Der Pi ist im eigenen WLAN. SD-Karte in einen PC, auf der Boot-Partition eine leere Datei `stowly-heim-wlan` anlegen (mit oder ohne `.txt`), Pi starten. Erwartet: Er ist im Heim-WLAN, und die Datei ist fort. Einmal mit und einmal ohne Schreibschutz.
 - [ ] **178.** (R17) Im Heim-WLAN „Entfernen …“, dann „Entfernen“. Erwartet: „Eigenes WLAN entfernt.“, und der Dialog bietet wieder „Einrichten“ an; nach Strom aus und an ist der Pi im Heim-WLAN.
+
+**Stand 27.12.2026:** 171 bis 178 sind offen; die Prüfungen am Pi hat der Anwender übersprungen (AJ).
