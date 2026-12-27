@@ -653,7 +653,7 @@ Automatisch geprüft: Zeile, Menü und Details mit denselben Aktionen wie am PC;
 
 ## AM. Neue Version (0.9.0)
 
-Automatisch geprüft: Der Hinweis steht auf jeder Seite, sobald der Server eine neuere Version kennt, und verschwindet, wenn das Update läuft oder die Suche aus ist; Sprünge landen beim Abschnitt, auch wenn die Seite noch nachlädt. Prüfen lässt sich das am Gerät erst mit der nächsten Version nach 0.9.0.
+Automatisch geprüft: Der Hinweis steht auf jeder Seite, sobald der Server eine neuere Version kennt, und verschwindet, wenn das Update läuft oder die Suche aus ist; Sprünge landen beim Abschnitt, auch wenn die Seite noch nachlädt. Prüfen lässt sich das am Gerät erst mit der nächsten Version nach 0.9.0; das eigene NAS läuft seit dem 27.12.2026 mit 0.9.0.
 
 - [ ] **160.** iPhone, Web-App, eine neuere Version ist veröffentlicht, die Suche ist an, und der Server kennt die Version schon (die Push-Nachricht kam, oder auf einem anderen Gerät „Nach Updates suchen“ getippt): Stowly öffnen. Erwartet: binnen etwa einer Minute ein Punkt am Menü-Knopf; VoiceOver liest „Menü, Version … verfügbar“. Im Menü die erste Zeile antippen: Die Überschrift „Aktualisierung“ steht direkt unter der Kopfzeile und bleibt dort. Auf die Wolke tippen und zurückwischen: Die Seite steht wieder dort. Am PC steht derselbe Hinweis über „Abmelden“.
 - [ ] **161.** Die Push-Nachricht „Neue Version“ antippen, auf einem Gerät bei geschlossener, auf einem anderen bei offener App (sie kommt je Version einmal), dort einmal mit offenem Scanner und unter Android einmal, nachdem Stowly lange im Hintergrund war. Erwartet: der Abschnitt „Aktualisierung“ (unter iOS öffnet ein Tipp Stowly womöglich nur am Anfang).
@@ -661,9 +661,9 @@ Automatisch geprüft: Der Hinweis steht auf jeder Seite, sobald der Server eine 
 
 ## AN. Rückrufe prüfen (0.9.0)
 
-Automatisch geprüft, mit selbst geschriebenen Meldungen und einem nachgebildeten Portal: Lesen der MHD-Angaben und Barcodes, Vergleich in beiden Stufen, Ausblenden auf mehreren Geräten und ohne Verbindung, Push genau einmal je Treffer, Störungen des Portals, der Schalter. Mit dem echten Portal hat noch kein Stowly gesprochen: Ob der Abruf aus dem Container gelingt, zeigt erst der Betrieb.
+Automatisch geprüft, mit selbst geschriebenen Meldungen und einem nachgebildeten Portal: Lesen der MHD-Angaben und Barcodes, Vergleich in beiden Stufen, Ausblenden auf mehreren Geräten und ohne Verbindung, Push genau einmal je Treffer, Störungen des Portals, der Schalter. Ob der Abruf vom echten Portal aus dem Container gelingt, zeigt erst der Betrieb (163).
 
-- [ ] **163.** Nach dem Update, mit etwas im Bestand, zwischen 8 und 21 Uhr: Seite „Warnungen“ öffnen, einige Minuten nach dem Start des Servers. Erwartet am Fuß: „Rückrufe zuletzt geprüft: heute, …“ mit der Zahl der Meldungen, dazu „Kein Hinweis heißt nicht, dass es keinen Rückruf gibt.“ Steht dort, dass Stowly das Portal nicht erreicht oder die Liste anders aussieht, bitte melden, mit den Zeilen aus dem Log, die „Rückrufe:“ enthalten (`docker compose logs stowly`).
+- [x] **163.** Nach dem Update, mit etwas im Bestand, zwischen 8 und 21 Uhr: Seite „Warnungen“ öffnen, einige Minuten nach dem Start des Servers. Erwartet am Fuß: „Rückrufe zuletzt geprüft: heute, …“ mit der Zahl der Meldungen, dazu „Kein Hinweis heißt nicht, dass es keinen Rückruf gibt.“ Steht dort, dass Stowly das Portal nicht erreicht oder die Liste anders aussieht, bitte melden, mit den Zeilen aus dem Log, die „Rückrufe:“ enthalten (`docker compose logs stowly`).
 - [ ] **164.** Am nächsten Tag nach 19 Uhr noch einmal: Der Zeitpunkt ist von heute, zwischen 17 und 19 Uhr.
 - [ ] **165.** Zur Probe eines Treffers: auf lebensmittelwarnung.de eine Meldung mit klarem MHD heraussuchen, die mindestens einen Tag alt ist (neuere kennt Stowly womöglich erst nach dem nächsten Abruf), und in „Von Hand einlagern“ ein Produkt mit Name, Marke und MHD wie in der Meldung anlegen. Erwartet nach dem nächsten Abgleich: im Bestand ein Hinweis über den Kennzahlen und das Kennzeichen an der Zeile, unter „Warnungen“ ganz oben eine Karte mit Grund, Hersteller, MHD und Charge.
 - [ ] **166.** iPhone, Web-App: dort „Meldung ansehen“ antippen. Erwartet: Die Meldung öffnet sich, und der Weg zurück führt in Stowly. Danach ohne Verbindung (Flugmodus): Die Karte ist weiter da.
@@ -671,6 +671,10 @@ Automatisch geprüft, mit selbst geschriebenen Meldungen und einem nachgebildete
 - [ ] **168.** Push: Kommt zu einem neuen Treffer eine Nachricht „Rückruf prüfen“, sie antippen. Erwartet: die Seite „Warnungen“ beim Abschnitt „Rückrufe“ (unter iOS öffnet ein Tipp Stowly womöglich nur am Anfang).
 - [ ] **169.** Einstellungen → „Funktionen“ → „Rückrufe prüfen“ aus. Erwartet: Auf allen Geräten sind Hinweise und Fußzeile fort. Wieder an: Nach dem nächsten Abruf sind sie da, ohne neue Push-Nachricht zu schon Gemeldetem.
 - [ ] **170.** Nach einigen Wochen: Wie viele Hinweise kamen, und wie viele waren falsch? Bitte melden, bei falschen mit Name und Marke des Produkts und dem Link der Meldung.
+
+**Stand 27.12.2026** (eigenes NAS, 0.9.0):
+- **163 erledigt:** Nach dem Update steht unter „Warnungen“ „Rückrufe zuletzt geprüft: heute, …“. Der Server hat die Liste also zum ersten Mal vom echten Portal geladen und gelesen.
+- **164 bis 170** sind offen.
 
 ## AO. Eigenes WLAN in der App einrichten (0.9.0)
 
