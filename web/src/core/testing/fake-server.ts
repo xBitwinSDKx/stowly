@@ -3456,7 +3456,7 @@ export class FakeServer {
     return { id, state, code: null, command: null, expires_at, printer_id, pi: pi ? { ...pi, addresses: [...pi.addresses] } : null };
   }
 
-  /** `POST /api/pi/pairings` (11.8): Ein neuer Code bricht wartende ältere ab. */
+  /** `POST /api/pi/pairings` (11.8): Ein neuer Code bricht ältere ab, auch wenn sich der Pi damit schon einrichtet. */
   private createPairing(body: unknown): FakeResponseData {
     if (!object({ origin: req(text(1, LIMITS.push_origin)), printer_id: opt(nullable(uuid)) })(body)) {
       return failure(422, "invalid_request", "Die Anfrage verletzt den Vertrag.", { errors: [] });

@@ -1511,7 +1511,7 @@ Seit 0.9.0 lädt der Server einmal am Tag die öffentliche Liste der Lebensmitte
 | Hinweis | Wann |
 |---|---|
 | „Rückruf“ (rot) | Barcode und MHD der Packung stehen in der Meldung. |
-| „Rückruf prüfen“ (gelb) | Name und MHD passen zur Meldung. Oder der Barcode steht darin, aber das MHD fehlt oder ist nur ein Monat. |
+| „Rückruf prüfen“ (gelb) | Name und MHD passen zur Meldung. Oder der Barcode steht darin, aber das MHD fehlt, ist nicht eindeutig oder nur ein Monat. |
 
 - Die meisten Meldungen nennen in der Liste keinen Barcode. Deshalb ist „Rückruf prüfen“ der Normalfall: eine Vermutung, die der Blick auf Hersteller und Charge klärt.
 - Passt das MHD nicht, kommt kein Hinweis. Bundesland und Packungsgröße spielen keine Rolle.

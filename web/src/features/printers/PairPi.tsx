@@ -74,25 +74,29 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
 
   // Solange der Pi wartet oder sich einrichtet: nachfragen. Code und Befehl stehen nur in der
   // Antwort auf das Erzeugen; sie bleiben. Eine Antwort zu einer älteren Kopplung zählt nicht mehr.
-  useVisibleInterval(
-    () => {
-      const asked = current.current;
-      if (!asked) {
-        return;
-      }
-      core.printers.pairing(asked.id).then(
-        (next) => {
-          if (current.current?.id === asked.id) {
-            onPairing({ ...next, code: asked.code, command: asked.command });
-          }
-        },
-        // Ohne Server: beim nächsten Takt noch einmal.
-        () => undefined,
-      );
-    },
-    PAIRING_POLL_MS,
-    waiting,
-  );
+  function ask() {
+    const asked = current.current;
+    if (!asked) {
+      return;
+    }
+    core.printers.pairing(asked.id).then(
+      (next) => {
+        if (current.current?.id === asked.id) {
+          onPairing({ ...next, code: asked.code, command: asked.command });
+        }
+      },
+      // Ohne Server: beim nächsten Takt noch einmal.
+      () => undefined,
+    );
+  }
+  useVisibleInterval(ask, PAIRING_POLL_MS, waiting);
+  // Eine gemerkte Kopplung, die zuletzt noch wartete, kann längst fertig, abgelaufen oder abgebrochen sein: gleich
+  // nachfragen, bevor jemand ihren Befehl noch einmal kopiert.
+  useEffect(() => {
+    if (state === "waiting") {
+      ask();
+    }
+  }, []);
 
   // Gekoppelt: einmal melden. Das Koppeln stellt ein neues Zertifikat von Stowly aus: Was der Pi vorher
   // beim Prüfen gemeldet hat, gilt nicht mehr, sonst warnte die Seite weiter mit dem alten Ablauf. Hier
@@ -108,7 +112,7 @@ export function PairPi({ pairing, onPairing, printerId = null, onPaired, sdCard 
     }
     announced.current = pairing.id;
     if (pairing.printer_id) {
-      certificatePaired(pairing.printer_id, pairing.id);
+      certificatePaired(pairing.printer_id, pairing.id, pairing.pi?.not_after);
     }
     onPaired?.(pairing);
   }, [pairing, onPaired]);

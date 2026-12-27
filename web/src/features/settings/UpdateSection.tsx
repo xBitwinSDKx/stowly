@@ -505,7 +505,7 @@ export function UpdateSection({ integrations, onReload, serverConfig }: { integr
     <Section
       title="Aktualisierung"
       id="aktualisierung"
-      description="Neue Versionen von Stowly erscheinen auf GitHub. Der Server sucht danach. Installiert wird per Knopf vom Updater-Container oder, mit Docker Compose, von Hand."
+      description="Neue Versionen von Stowly erscheinen auf GitHub. Installiert wird per Knopf vom Updater-Container oder, mit Docker Compose, von Hand."
     >
       <p className="sr-only" role="status">
         {announcement}

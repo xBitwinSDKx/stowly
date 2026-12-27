@@ -4,6 +4,7 @@
 Alle Meldungen sind selbst geschrieben (portal_fake.py); die Schreibweisen des MHD sind die üblichen.
 """
 
+import time
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
@@ -28,6 +29,12 @@ def span(first: str, last: str) -> BestBefore:
 
 NOTHING = BestBefore()
 EVERY = BestBefore(every=True)
+
+
+def best_before(text: str, *, coded: bool = True) -> BestBefore:
+    """Was der Server aus dem Feld einer Meldung vom 20.11.2026 liest, wenn sie auch einen Barcode nennt."""
+    return recallfeed.best_before(text, "2026-11-20", coded=coded)
+
 
 # --- MHD -------------------------------------------------------------------------------------------
 
@@ -59,7 +66,7 @@ EVERY = BestBefore(every=True)
     ],
 )
 def test_one_day_in_every_spelling(text):
-    assert recallfeed.best_before(text) == days("2027-11-12")
+    assert best_before(text) == days("2027-11-12")
 
 
 @pytest.mark.parametrize(
@@ -76,7 +83,7 @@ def test_one_day_in_every_spelling(text):
     ],
 )
 def test_a_month_in_every_spelling(text):
-    assert recallfeed.best_before(text) == months("2027-11")
+    assert best_before(text) == months("2027-11")
 
 
 @pytest.mark.parametrize(
@@ -84,7 +91,7 @@ def test_a_month_in_every_spelling(text):
     [("3. März 2027", 3), ("3 Maerz 2027", 3), ("3. MAI 2027", 5), ("3. Sept. 2027", 9), ("3 Dez 27", 12)],
 )
 def test_names_of_months(text, month):
-    assert recallfeed.best_before(text) == days(f"2027-{month:02d}-03")
+    assert best_before(text) == days(f"2027-{month:02d}-03")
 
 
 @pytest.mark.parametrize(
@@ -106,7 +113,7 @@ def test_names_of_months(text, month):
     ],
 )
 def test_a_span_of_days(text):
-    assert recallfeed.best_before(text) == span("2027-11-12", "2027-11-15")
+    assert best_before(text) == span("2027-11-12", "2027-11-15")
 
 
 @pytest.mark.parametrize(
@@ -121,10 +128,26 @@ def test_a_span_of_days(text):
         ("Sämtliche Mindesthaltbarkeitsdaten bis Ende 11/2027", span(EARLIEST, "2027-11-30")),
         ("ab MHD 12.11.2027", span("2027-11-12", LATEST)),
         ("MHD ab dem 12.11.2027", span("2027-11-12", LATEST)),
+        ("MHD ab: 12.11.2027", span("2027-11-12", LATEST)),
     ],
 )
 def test_open_spans_and_spans_of_months(text, expected):
-    assert recallfeed.best_before(text) == expected
+    assert best_before(text) == expected
+
+
+@pytest.mark.parametrize("text", ["MHD bis 11/2027", "Mindesthaltbarkeitsdatum bis Ende November 2027"])
+def test_a_date_after_until_may_stand_for_all_before_it(text):
+    """„MHD bis 11/2027“ kann dieses eine meinen oder alle davor. Ohne Barcode zählt beides; mit einem wäre jede ältere
+    Packung rot."""
+    assert best_before(text) == months("2027-11")
+    assert best_before(text, coded=False) == BestBefore(
+        months=frozenset({"2027-11"}), spans=((EARLIEST, "2027-11-30"),)
+    )
+
+
+@pytest.mark.parametrize("text", ["mindestens haltbar bis 12.11.2027", "MHD bis: 12.11.2027"])
+def test_a_date_as_it_stands_on_the_package_is_a_single_one(text):
+    assert best_before(text, coded=False) == best_before(text) == days("2027-11-12")
 
 
 @pytest.mark.parametrize(
@@ -144,7 +167,7 @@ def test_open_spans_and_spans_of_months(text, expected):
     ],
 )
 def test_several_dates(text, expected):
-    assert recallfeed.best_before(text) == expected
+    assert best_before(text) == expected
 
 
 @pytest.mark.parametrize(
@@ -154,6 +177,21 @@ def test_several_dates(text, expected):
         ("Sämtliche MHD", EVERY),
         ("unabhängig vom MHD", EVERY),
         ("betroffen sind alle Packungen\nverkauft ab 12.11.2026", EVERY),
+        # Verkaufs-, Pack- und Liefertage sind keine MHD, auch vor ihrem Stichwort.
+        ("alle MHD\nPackdatum: 12.10.2026, 13.10.2026", EVERY),
+        ("alle MHD\nLieferdatum: 12.10.2026", EVERY),
+        ("alle MHD\nerhältlich bei Beispielhandel seit 12.10.2026", EVERY),
+        ("alle MHD\nim Angebot bei Beispielhandel vom 12.10.2026 bis 17.10.2026", EVERY),
+        ("alle Packungen\ndie seit dem 12.10.2026 erhältlich waren", EVERY),
+        (
+            "alle Packungen\ndie seit dem 12.10.2026 in Musterstadt, Testdorf und Neustadt verkauft wurden",
+            EVERY,
+        ),
+        ("alle Packungen\ndie vom 12.10.2026 bis 17.10.2026 verkauft wurden", EVERY),
+        ("alle Packungen\ndie vom 12. Oktober 2026 bis zum 17. Oktober 2026 im Angebot waren", EVERY),
+        ("alle Packungen\ndie am 12.10.2026, 13.10.2026 und 14.10.2026 verkauft wurden", EVERY),
+        ("alle Packungen\ndie am 12.10.2026 abgepackt wurden", EVERY),
+        ("alle Packungen\ndie am 12.10.2026 abgefüllt wurden", EVERY),
         # Nennt die Meldung doch ein MHD, gilt nur dieses.
         ("alle Packungen mit MHD 12.11.2027", days("2027-11-12")),
         ("alle Chargen\nMHD 12.11.2027", days("2027-11-12")),
@@ -163,19 +201,71 @@ def test_several_dates(text, expected):
             BestBefore(frozenset({"2027-11-12"}), every=True),
         ),
         ("12.11.2027 (Beispielkost)\nalle MHD", BestBefore(frozenset({"2027-11-12"}), every=True)),
+        (
+            "12.11.2027 (Beispielkost)\nalle MHD (Musterhof)\nverkauft ab 12.10.2026",
+            BestBefore(frozenset({"2027-11-12"}), every=True),
+        ),
         # Davor ist es die Überschrift, und mit einem Zusatz schränkt der es ein.
         ("alle Mindesthaltbarkeitsdaten\nvom 12.11.2027 bis 15.11.2027", span("2027-11-12", "2027-11-15")),
         ("alle MHD\nbis einschließlich 15.11.2027", span(EARLIEST, "2027-11-15")),
         ("alle MHD der Charge 4711\nMHD 12.11.2027", days("2027-11-12")),
         ("MHD 12.11.2027\nalle MHD der Charge 4711", days("2027-11-12")),
         ("Kaufzeitraum: 12.10.2026 bis 20.10.2026\nalle MHD", EVERY),
-        # In derselben Zeile schränkt das Verkaufsdatum „alle“ ein.
+        # In derselben Zeile schränkt das Verkaufsdatum „alle“ ein, und „MHD“ gehört dann nicht dazu.
+        # Kennt die Meldung auch einen Barcode, heißt es dann „Rückruf prüfen“.
         ("alle Packungen, verkauft ab 12.11.2026", NOTHING),
+        ("alle MHD, die seit dem 12.11.2026 verkauft wurden", NOTHING),
+        ("alle Mindesthaltbarkeitsdaten, seit 12.11.2026 im Handel", NOTHING),
+        ("alle MHD (verkauft ab 12.11.2026)", NOTHING),
+        ("alle Packungen mit MHD die ab 12.11.2026 verkauft wurden", NOTHING),
+        ("alle MHD bis 18.11.2026 (verkauft bei Beispielhandel)", span(EARLIEST, "2026-11-18")),
+        ("alle MHD\n18.11.2026, Lieferung an Beispielhandel", EVERY),
         ("vor allem im Norden", NOTHING),
     ],
 )
 def test_every_date(text, expected):
-    assert recallfeed.best_before(text) == expected
+    assert best_before(text) == expected
+    if expected == EVERY:
+        assert best_before(text, coded=False).every
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "alle Packungen, die vom 12.11.2026 bis 15.11.2026 verkauft wurden",
+        "alle Packungen, die am 12.11.2026 und 15.11.2026 verkauft wurden",
+        "alle Packungen, die bis zum 15.11.2026 verkauft wurden",
+        "alle Packungen, die ab dem 12.11.2026 verkauft wurden",
+        "alle Packungen, die seitdem 12.11.2026 verkauft wurden",
+        "alle MHD (vom 12.11.2026 bis 15.11.2026 verkauft)",
+        "alle MHD und Chargen, die seit dem 12.11.2026 verkauft wurden",
+        "alle MHD und Chargen, die vom 12.11.2026 bis 15.11.2026 verkauft wurden",
+        "verkauft vom 12.11.2026 bis einschließlich 15.11.2026, alle MHD und Chargen",
+    ],
+)
+def test_without_a_barcode_whatever_was_sold_counts_with_every_date(text):
+    """Wann die Ware verkauft wurde, sagt nichts darüber, welches MHD auf ihr steht."""
+    assert best_before(text, coded=False).every
+    assert best_before(text) == NOTHING
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("alle MHD\nim Angebot vom 14.11.2026 bis 21.11.2026", EVERY),
+        ("im Angebot vom 14.11.2026 bis 21.11.2026", NOTHING),
+        ("im Angebot bei Beispielhandel vom 14.11.2026 bis 21.11.2026", NOTHING),
+        ("vom 14.11.2026 bis 21.11.2026 im Angebot", NOTHING),
+        ("Packdatum 12.10.2026 – 12.11.2027 (MHD)", NOTHING),
+        # Neben einem sicheren MHD zählt sein Ende mit, aber nie alles davor.
+        ("MHD 12.11.2027, im Angebot vom 14.11.2026 bis zum 21.11.2026", days("2027-11-12", "2026-11-21")),
+    ],
+)
+def test_a_sale_that_still_runs_on_the_day_of_the_notice(text, expected):
+    """Ein Zeitraum neben einem Wort vom Verkauf ist zweifelhaft, wenn er vor der Meldung beginnt. Sonst wären die Tage
+    des Angebots rot, und zu jeder anderen Packung käme kein Hinweis."""
+    assert best_before(text) == expected
+    assert best_before(text, coded=False)
 
 
 @pytest.mark.parametrize(
@@ -192,19 +282,29 @@ def test_every_date(text, expected):
         ("Lieferung ab 12.10.2026, MHD 12.11.2027", days("2027-11-12")),
         ("im Angebot ab 12.10.2026, MHD 12.11.2027", days("2027-11-12")),
         ("erhältlich seit 12.10.2026, MHD 12.11.2027", days("2027-11-12")),
-        # „…, verkauft ab“ meint das Datum dahinter, nicht das davor.
+        ("hergestellt vom 12.10.2026 bis 17.10.2026, MHD 12.11.2027", days("2027-11-12")),
+        ("Packdatum: 12.10.2026 - MHD: 12.11.2027", days("2027-11-12")),
         ("12.11.2027, verkauft ab 12.10.2026", days("2027-11-12")),
-        ("12.11.2027, erhältlich ab 12.10.2026", days("2027-11-12")),
+        ("12.11.2027 (Lieferung am 12.10.2026)", days("2027-11-12")),
+        ("MHD: 12.11.2027, Produktionszeit: ab 12.10.2026 08:00 Uhr", days("2027-11-12")),
+        ("MHD: 12.11.2027, Lieferung an Beispielhandel am 12.10.2026", days("2027-11-12")),
+        ("MHD 12.11.2027, Verkauf in Musterstadt ab: 12.10.2026", days("2027-11-12")),
+        # Ein Stichwort dahinter gilt für alle Daten davor.
+        ("12.10.2026, 13.10.2026 (Kaufdatum)", NOTHING),
+        ("vom 12.10.2026 bis 17.10.2026 bei Beispielhandel erhältlich", NOTHING),
+        ("vom 12.10.2026 bis 17.10.2026 in Verkehr gebracht", NOTHING),
+        ("12.11.2026 an Verbraucher abgegeben", NOTHING),
         ("Produktionscharge 12.10.2026", NOTHING),
     ],
 )
 def test_dates_of_sale_and_production_do_not_count(text, expected):
-    assert recallfeed.best_before(text) == expected
+    assert best_before(text) == expected
 
 
 @pytest.mark.parametrize(
     "word",
     [
+        "Einkaufsdatum",
         "Kaufdatum",
         "Kaufzeitraum",
         "Verkaufszeitraum",
@@ -216,10 +316,16 @@ def test_dates_of_sale_and_production_do_not_count(text, expected):
         "Produktionsdatum",
         "Herstellungsdatum",
         "Herstellungszeitraum",
+        "Lieferdatum",
+        "Lieferzeitraum",
+        "Vertriebszeitraum",
+        "Angebotszeitraum",
+        "Aktionszeitraum",
+        "Abgabedatum",
     ],
 )
 def test_words_for_other_dates(word):
-    assert recallfeed.best_before(f"{word}: 12.10.2026, MHD: 12.11.2027") == days("2027-11-12")
+    assert best_before(f"{word}: 12.10.2026, MHD: 12.11.2027") == days("2027-11-12")
 
 
 @pytest.mark.parametrize(
@@ -228,13 +334,134 @@ def test_words_for_other_dates(word):
         "MHD auf der Verkaufsverpackung: 12.11.2027",
         "MHD / Produktionscharge: 12.11.2027 / L4711",
         "MHD und Produktionszeit: 12.11.2027 10:00",
-        "MHD und Abfüllzeit: 12.11.2027 10:00",
-        "12.11.2027, abgefüllt in Musterstadt",
+        "MHD/Packdatum: 12.11.2027",
+        "MHD bzw. Lieferdatum: 12.11.2027",
+        "Mindesthaltbarkeits- bzw. Verpackungsdatum 12.11.2027",
+        "MHD 12.11.2027 (verkauft bei Beispielhandel)",
+        "12.11.2027 (Schlachterei Musterhof)",
+        "12.11.2027, Lieferant und Hersteller: Musterhof",
     ],
 )
 def test_words_beside_the_date_do_not_spoil_it(text):
-    """Ein verlorenes MHD wiegt schwerer als ein überzähliges: Es kostet den Hinweis."""
-    assert recallfeed.best_before(text) == days("2027-11-12")
+    """Ein verlorenes MHD wiegt schwerer als ein überzähliges. Frische Ware ist am Tag der Meldung oft schon
+    abgelaufen: Auch dann gilt es."""
+    assert best_before(text) == days("2027-11-12")
+    assert best_before(text.replace("2027", "2026")) == days("2026-11-12")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "{} (verkauft bei Beispielhandel)",
+        "{}, hergestellt in Musterstadt",
+        "Lieferung an Beispielhandel: {}",
+        "Produktionscharge 4711; {}",
+        "alle MHD, die im Handel sind: {}",
+    ],
+)
+def test_after_the_day_of_the_notice_every_date_counts(text):
+    """Verkauft und hergestellt ist dann noch nichts. Bis zu ihrem Tag gilt das Stichwort daneben."""
+    assert best_before(text.format("21.11.2026")) == days("2026-11-21")
+    assert best_before(text.format("12/2026")) == months("2026-12")
+    assert best_before(text.format("20.11.2026")) == NOTHING
+    assert best_before(text.format("11/2026")) == NOTHING
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("18.11.2026", days("2026-11-18")),
+        ("18.11.2026 (gekauft am 12.11.2026)", days("2026-11-18")),
+        ("18.11.2026 (MHD)", days("2026-11-18")),
+        ("17.11.2026, 18.11.2026, Packdatum: 12.11.2026", days("2026-11-17", "2026-11-18")),
+        ("17.11.2026 bis 18.11.2026, Packdatum: 12.11.2026", span("2026-11-17", "2026-11-18")),
+        ("Packdatum: 12.11.2026 - MHD: 18.11.2026", days("2026-11-18")),
+        ("18.11.2026 MHD, am 12.11.2026 verkauft", days("2026-11-18")),
+        ("MHD 18.11.2026, verkauft ab 12.11.2026", days("2026-11-18")),
+        ("18.11.2026\nverkauft bei Beispielhandel", days("2026-11-18")),
+    ],
+)
+def test_goods_that_expired_before_the_notice(text, expected):
+    """Ein Stichwort hinter dem MHD gehört zum früheren Datum, das noch folgt."""
+    assert best_before(text) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        # Nach dem Tag der Meldung ist es sicher ein MHD.
+        (
+            "18.11.2026, 19.11.2026, 22.11.2026 (verkauft bei Beispielhandel)",
+            days("2026-11-18", "2026-11-19", "2026-11-22"),
+        ),
+        (
+            "15.11.2026 - 19.11.2026, 22.11.2026, Lieferung an Beispielhandel",
+            BestBefore(frozenset({"2026-11-22"}), spans=(("2026-11-15", "2026-11-19"),)),
+        ),
+        # Jedes MHD hat seine eigene Bemerkung.
+        (
+            "18.11.2026, Lieferung an Beispielhandel\n19.11.2026, Lieferung an Musterhandel\n22.11.2026",
+            days("2026-11-18", "2026-11-19", "2026-11-22"),
+        ),
+        ("17.11.2026, hergestellt von Musterhof\n18.11.2026", days("2026-11-17", "2026-11-18")),
+        ("MHD 18.11.2026, Packdatum 10.11.2026, 19.11.2026", days("2026-11-18", "2026-11-19")),
+        # So zählt auch mancher Pack- und Verkaufstag, aber nie alles davor.
+        ("12.11.2027 / 12.10.2026 (Packdatum)", days("2027-11-12", "2026-10-12")),
+        ("Produktionscharge 12.10.2026 - MHD 12.11.2027", days("2026-10-12", "2027-11-12")),
+        ("MHD 22.11.2026\nbis zum 12.11.2026 im Handel", days("2026-11-22", "2026-11-12")),
+    ],
+)
+def test_a_doubtful_date_counts_beside_a_certain_one(text, expected):
+    """Fehlte es und wäre doch eines, erführe niemand von seiner Packung."""
+    assert best_before(text) == expected
+    assert best_before(text, coded=False) == expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("18.11.2026, Lieferung an Beispielhandel", days("2026-11-18")),
+        ("18.11.2026. Verkauft wurde die Ware bei Beispielhandel.", days("2026-11-18")),
+        ("vom 15.11.2026 bis 18.11.2026 (abgepackt in Musterstadt)", span("2026-11-15", "2026-11-18")),
+        # Ein Zeitraum zählt nach seinem ersten Tag.
+        ("15.11.2026 - 25.11.2026, Lieferung an Beispielhandel", span("2026-11-15", "2026-11-25")),
+        ("Verkauf in Musterstadt: vom 15.11.2026 bis 25.11.2026", span("2026-11-15", "2026-11-25")),
+        ("ab 15.11.2026 bis 25.11.2026, Lieferung an Beispielhandel", span("2026-11-15", "2026-11-25")),
+        ("ab dem 12.11.2026 bis 15.11.2026 bei Beispielhandel verkauft", span("2026-11-12", "2026-11-15")),
+        ("10/2026 bis 02/2027 (Abfüllung Musterstadt)", span("2026-10-01", "2027-02-28")),
+        ("11/2026 (verkauft ab 01.11.2026)", months("2026-11")),
+        ("Produktionscharge: 18.11.2026", days("2026-11-18")),
+        ("alle Packungen, die seit dem 12.11.2026 verkauft wurden", EVERY),
+        ("alle MHD, verkauft ab 12.11.2026", EVERY),
+        ("18.11.2026, verkauft in allen Filialen", BestBefore(frozenset({"2026-11-18"}), every=True)),
+        # Sicher Verkaufs- und Packtage bleiben es.
+        ("Packdatum: 12.11.2026", NOTHING),
+        ("verkauft vom 12.11.2026 bis 15.11.2026", NOTHING),
+        ("Verkaufszeitraum ab: 12.11.2026", NOTHING),
+        ("Verkaufszeitraum von: 12.11.2026 bis: 15.11.2026", NOTHING),
+        ("seit 12.11.2026 im Handel", NOTHING),
+        ("ab 12.11.2026 bei Beispielhandel verkauft", NOTHING),
+    ],
+)
+def test_without_a_barcode_a_doubtful_date_counts_alone(text, expected):
+    """Mit einem heißt es ohne MHD „Rückruf prüfen“, ohne beides gäbe es gar keinen Hinweis."""
+    assert best_before(text, coded=False) == expected
+    assert best_before(text) == NOTHING
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("alle Mindesthaltbarkeitsdaten (Rückruferweiterung vom 14.11.2026)", EVERY),
+        ("Update vom 14.11.2026:\nalle Mindesthaltbarkeitsdaten und Chargen", EVERY),
+        ("alle Mindesthaltbarkeitsdaten, Stand: 14.11.2026", EVERY),
+        ("MHD 12.11.2027 (ergänzt am 14.11.2026)", days("2027-11-12")),
+        ("Rückruferweiterung: 18.11.2026, 19.11.2026", days("2026-11-18", "2026-11-19")),
+        ("erweitert vom 18.11.2026 bis 22.11.2026", span("2026-11-18", "2026-11-22")),
+    ],
+)
+def test_the_day_of_an_amendment_does_not_count(text, expected):
+    assert best_before(text) == expected
 
 
 @pytest.mark.parametrize(
@@ -253,7 +480,16 @@ def test_words_beside_the_date_do_not_spoil_it(text):
     ],
 )
 def test_what_is_no_date(text):
-    assert not recallfeed.best_before(text)
+    assert not best_before(text)
+
+
+def test_many_amendments_do_not_stop_the_server():
+    """Ohne sie bleibt zwischen zwei Daten nur Leerraum, hier 40 000 Zeichen. Je Zeichen noch einmal gelesen, dauerte
+    es eine halbe Minute."""
+    text = "01.12.2026" + " Stand 01.01.26" * 40_000 + " 02.12.2026"
+    started = time.perf_counter()
+    assert best_before(text) == days("2026-12-01", "2026-12-02")
+    assert time.perf_counter() - started < 5
 
 
 # --- Barcodes --------------------------------------------------------------------------------------
@@ -321,15 +557,87 @@ def test_a_report_with_all_its_fields():
 
 
 def test_the_lots_count_only_when_they_speak_of_the_date():
-    """Manche Meldung schreibt das MHD zur Charge. Eine Charge, die nur aussieht wie ein Datum, ist keines."""
-    lots, code, both = only(
-        entry(kept="siehe Charge", lots="L 4711, MHD 12.11.2027", number=1),
-        entry(kept="", lots="12.11.2027", number=2),
-        entry(kept="13.11.2027", lots="MHD 12.11.2027", number=3),
+    """Manche Meldung schreibt das MHD zur Charge. Manche Charge sieht aber nur aus wie ein Datum: Sie zählt nur, wenn
+    es ohne sie gar keinen Hinweis gäbe, und ist nie sicher ein MHD."""
+    code = f"EAN {EAN_A}"
+    spoken, coded, bare, none, both = only(
+        entry(kept="siehe Charge", lots="L 4711, MHD 12.11.2027", product=code, number=1),
+        entry(kept="", lots="L 4711 / 12.11.2027", product=code, number=2),
+        entry(kept="", lots="L 4711 / 12.11.2027", number=3),
+        entry(kept="", lots="alle Chargen", number=4),
+        entry(kept="13.11.2027", lots="MHD 12.11.2027", number=5),
     )
-    assert lots.dates == days("2027-11-12")
-    assert not code.dates
+    assert spoken.dates == coded.dates == bare.dates == days("2027-11-12")
+    assert spoken.sure and not coded.sure and not bare.sure
+    assert not none.dates
     assert both.dates == days("2027-11-13")
+
+
+@pytest.mark.parametrize(
+    ("kept", "lots", "expected"),
+    [
+        # Der zweite Einkaufstag ist zweifelhaft und zählt neben dem sicheren MHD mit, wie in einem Feld.
+        (
+            "Einkaufsdatum: 08.11.2026, 09.11.2026",
+            "Charge 4711, MHD 12.11.2027",
+            days("2026-11-09", "2027-11-12"),
+        ),
+        # Die Charge nennt oft nur einen Teil: Was in „Haltbarkeit“ steht, darf sie nicht verdrängen.
+        (
+            "08.11.2026 - 25.11.2026, erhältlich bei Beispielhandel",
+            "L 1 (MHD 08.11.2026) bis L 9 (MHD 25.11.2026)",
+            BestBefore(frozenset({"2026-11-08", "2026-11-25"}), spans=(("2026-11-08", "2026-11-25"),)),
+        ),
+    ],
+)
+def test_the_date_beside_the_lot_adds_to_what_is_doubtful(kept, lots, expected):
+    bare, coded = only(
+        entry(kept=kept, lots=lots, number=1),
+        entry(kept=kept, lots=lots, product=f"EAN {EAN_A}", number=2),
+    )
+    assert bare.dates == coded.dates == expected
+    assert coded.sure
+
+
+def test_without_a_barcode_any_date_beside_the_lot_adds_to_what_is_doubtful():
+    kept, lots = "Einkaufsdatum: 08.11.2026, 09.11.2026", "L 4711 / 12.11.2027"
+    bare, coded = only(
+        entry(kept=kept, lots=lots, number=1),
+        entry(kept=kept, lots=lots, product=f"EAN {EAN_A}", number=2),
+    )
+    assert bare.dates == coded.dates == days("2026-11-09", "2027-11-12")
+    assert not coded.sure
+
+
+def test_all_that_was_sold_is_more_than_the_date_beside_the_lot():
+    (report,) = only(entry(kept="alle Packungen, verkauft ab 12.11.2026", lots="L 4711, MHD 12.11.2027"))
+    assert report.dates == EVERY
+
+
+def test_the_day_that_decides_is_that_of_the_notice():
+    """Nicht der Tag, an dem der Server sie liest, und in der Zeit, die sie nennt: 00:00 Uhr am 12. ist in UTC noch
+    der 11. Es gilt für beide Felder."""
+    kept, lots = "12.11.2026 (verkauft bei Beispielhandel)", "MHD siehe Deckel, verkauft am 12.11.2026"
+    day_before = datetime(2026, 11, 11, 23, 59, tzinfo=UTC)
+    midnight = datetime(2026, 11, 12, tzinfo=timezone(timedelta(hours=1)))
+    code = f"EAN {EAN_A}"
+    earlier, later, lots_earlier, lots_later = only(
+        entry(kept=kept, product=code, published=day_before, number=1),
+        entry(kept=kept, product=code, published=midnight, number=2),
+        entry(kept="", lots=lots, product=code, published=day_before, number=3),
+        entry(kept="", lots=lots, product=code, published=midnight, number=4),
+    )
+    assert earlier.dates == lots_earlier.dates == days("2026-11-12")
+    assert earlier.sure and lots_earlier.sure
+    assert not later.sure and not lots_later.sure
+
+
+@pytest.mark.parametrize("field", ["kept", "lots"])
+def test_a_barcode_anywhere_in_the_notice_makes_the_date_more_exact(field):
+    values = {"kept": "", "lots": "", field: "MHD bis 12.11.2027"}
+    named, coded = only(entry(**values, number=1), entry(**values, reason=f"Glas in EAN {EAN_A}", number=2))
+    assert named.dates == best_before("MHD bis 12.11.2027", coded=False) and not named.barcodes
+    assert coded.dates == days("2027-11-12") and coded.barcodes == {EAN_A}
 
 
 def test_the_key_changes_with_address_and_time_and_with_nothing_else():

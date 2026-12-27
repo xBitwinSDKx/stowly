@@ -1239,7 +1239,11 @@ Einmal am Tag lädt der Server die öffentliche Liste der Lebensmittelwarnungen 
 
 ### 15.2 Was der Server aus einer Meldung liest
 
-- **MHD** aus dem Feld „Haltbarkeit“, sonst aus „Chargennummer / Los-Kennzeichnung“, wenn dort vom MHD die Rede ist. Beides ist Freitext: einzelne Tage, Monate, Zeiträume und „alle“ in vielen Schreibweisen. Kauf-, Liefer-, Verkaufs-, Pack- und Herstelldaten zählen nicht.
+- **MHD** aus dem Feld „Haltbarkeit“. Steht dort nichts Sicheres, zählen die aus „Chargennummer / Los-Kennzeichnung“ dazu, wenn dort vom MHD die Rede ist. Beides ist Freitext: einzelne Tage, Monate, Zeiträume und „alle“ in vielen Schreibweisen.
+  - Kauf-, Liefer-, Verkaufs-, Pack- und Herstelltage zählen nicht. Nach dem Tag der Meldung ist jedes Datum ein MHD, bis dahin entscheidet das Wort daneben; ein Zeitraum richtet sich nach seinem ersten Tag.
+  - Bleibt es zweifelhaft („18.12.2026, Lieferung an Musterhof“), zählt das Datum neben einem sicheren MHD mit. Allein zählt es nur für den Vergleich über den Namen. Für Produkte mit dem Barcode aus der Meldung gilt sie dann als Meldung ohne MHD (15.3).
+  - Auch sonst liest der Server eine Meldung ohne Barcode großzügiger, denn ohne MHD gäbe sie gar keinen Hinweis: „alle Packungen, verkauft ab …“ heißt jedes MHD, „MHD bis 02/2027“ auch jedes davor, und neben der Charge genügt ein Datum ohne das Wort MHD.
+  - Der Tag einer Ergänzung zählt nicht („Stand: …“, „Update vom …“).
 - **Barcodes** mit 8, 12, 13 oder 14 Stellen und gültiger Prüfziffer hinter „EAN“, „GTIN“, „Barcode“ oder „Strichcode“, nie ladeninterne (Präfix 2).
 - Nur Meldungen mit MHD oder Barcode lassen sich vergleichen (`compared`). Barcodes nennt der Feed selten; deshalb gibt es zwei Stufen.
 
@@ -1249,7 +1253,7 @@ Einmal am Tag lädt der Server die öffentliche Liste der Lebensmittelwarnungen 
 |---|---|---|
 | `recall`, „Rückruf“ | `barcode` | Barcode und MHD der Packung stehen in der Meldung. |
 | `check`, „Rückruf prüfen“ | `name` | Name und MHD passen (unten). |
-| `check`, „Rückruf prüfen“ | `barcode` | Der Barcode steht in der Meldung, das MHD fehlt aber auf einer Seite oder ist nur ein Monat. |
+| `check`, „Rückruf prüfen“ | `barcode` | Der Barcode steht in der Meldung, das MHD fehlt aber auf einer Seite, ist zweifelhaft (15.2) oder nur ein Monat. |
 
 - **MHD passt:** derselbe Tag, im genannten Zeitraum oder Monat, oder die Meldung gilt für alle. Nennt sie nur den Monat, genügt das mit Barcode für „Rückruf prüfen“, nicht für „Rückruf“. Ebenso, wenn die Packung auf einen Monatsletzten endet und die Meldung andere Tage oder einen Zeitraum in diesem Monat nennt: So speichert Stowly auch ein MHD, von dem nur der Monat bekannt ist.
 - **Name passt:** die Marke und mindestens ein Wort des Namens, oder mindestens zwei Worte und 60 % des Namens. Gilt die Meldung für alle MHD, zählt nur die Regel mit der Marke. Hat das Produkt in Stowly keine Marke, müssen alle Worte passen und das MHD auf den Tag genau. Mengen und Füllworte zählen nicht.

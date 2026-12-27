@@ -794,7 +794,7 @@ Ein Raspberry Pi wird mit einem Befehl zum Druckdienst. Ablauf, Paket und Skript
 **Code erzeugen:** `POST /api/pi/pairings` mit Geräte-Token und `PiPairingInput`.
 - `origin`: der Ursprung der App (`location.origin`). Der Pi erlaubt ihn, und der Befehl baut darauf auf.
 - `printer_id`: einen vorhandenen, nicht gelöschten direkten Drucker übernehmen, sonst `null`.
-- Der Code hat 8 Zeichen Crockford-Base32 (`XXXX-XXXX`), gilt `PI_PAIRING_TTL_S` (30 Minuten) und nur einmal. Gespeichert wird nur der SHA-256 seiner Normalform. Ein neuer Code bricht wartende ältere ab.
+- Der Code hat 8 Zeichen Crockford-Base32 (`XXXX-XXXX`), gilt `PI_PAIRING_TTL_S` (30 Minuten) und nur einmal. Gespeichert wird nur der SHA-256 seiner Normalform. Ein neuer Code bricht ältere ab, auch wenn sich der Pi damit schon einrichtet.
 - Antwort 201 `PiPairing` mit `code` und `command`, etwa `curl -fsSL http://192.168.1.10:8010/api/pi/install.sh | sudo sh -s -- ABCD-EFGH`. Code und Befehl gibt es nur in dieser Antwort.
 - Die HTTP-Adresse im Befehl: der Ursprung der Anfrage, wenn er http ist; sonst der Host aus `origin` mit dem gelernten externen HTTP-Port (11.6).
 - 422 bei ungültigem `origin` oder `printer_id`; 503 `not_configured` ohne nutzbare CA oder ohne Paket.

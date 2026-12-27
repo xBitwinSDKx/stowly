@@ -92,14 +92,18 @@ export function ownBeforePairing(printerId: string): boolean {
  * Stowly aus: Was er vorher gemeldet hat, ist vergessen, und bis zum nächsten Prüfen gilt das Datum vom
  * Koppeln, auch bevor die Seite die neue Kopplung geladen hat. Ein eigenes Zertifikat lässt das Koppeln
  * stehen (seit 0.8.0), außer es wurde dabei mit `cert --stowly` ersetzt: Es bleibt, aber unbestätigt.
- * Jede Kopplung (`pairingId`) zählt nur einmal je Sitzung.
+ * Jede Kopplung (`pairingId`) zählt nur einmal je Sitzung. `notAfter`: ihr Ablauf. Hat der Pi schon unter ihr
+ * gemeldet, bleibt es dabei: Eine wartende Kopplung kann fertig geworden sein, während niemand den Dialog offen hatte.
  */
-export function certificatePaired(printerId: string, pairingId: string): void {
+export function certificatePaired(printerId: string, pairingId: string, notAfter: string | null = null): void {
   if (pairings.has(pairingId)) {
     return;
   }
   pairings.add(pairingId);
   const entry = reported.get(printerId);
+  if (notAfter !== null && entry?.paired === notAfter) {
+    return;
+  }
   if (entry?.certificate?.origin === "own") {
     entry.beforePairing = true;
   } else {
@@ -107,22 +111,26 @@ export function certificatePaired(printerId: string, pairingId: string): void {
   }
 }
 
+/** Meldet sich der Pi, gilt sein Code ab da noch einmal so lange (`PI_PAIRING_TTL_S`). */
+const EXTENSION_MS = 30 * 60_000;
+
 let running: PiPairing | null = null;
 
 /**
- * Seit 0.9.0: die Kopplung, bei der sich der Pi gerade einrichtet; null, wenn keine läuft. Geht der Dialog zu
- * oder verlässt man die Seite, zeigt das nächste Öffnen sie wieder: Ein neuer Code bräche sie ab.
+ * Seit 0.9.0: merkt sich die Kopplung, solange sie läuft, auch wenn der Pi noch nicht begonnen hat; sonst vergisst es
+ * sie. Verlässt man die Seite, zeigt das nächste Öffnen sie wieder: Ein neuer Code bräche sie ab.
  */
 export function rememberRunning(pairing: PiPairing | null): void {
-  running = pairing;
+  running = pairing?.state === "waiting" || pairing?.state === "installing" ? pairing : null;
 }
 
 /**
- * Die gemerkte Kopplung, solange ihr Code gilt. Mit `printerId` („Neu koppeln“ an diesem Drucker) nur seine: Zeigte
- * der Dialog dort die eines anderen, gälte auch der nächste Code dem anderen.
+ * Die gemerkte Kopplung, solange ihr Code gelten kann: Wartete sie zuletzt noch, kann der Pi inzwischen begonnen und
+ * die Frist verlängert haben. Mit `printerId` („Neu koppeln“ an diesem Drucker) nur seine: Zeigte der Dialog dort die
+ * eines anderen, gälte auch der nächste Code dem anderen.
  */
 export function runningPairing(printerId: string | null): PiPairing | null {
-  if (running === null || Date.parse(running.expires_at) <= Date.now()) {
+  if (running === null || Date.parse(running.expires_at) + (running.state === "waiting" ? EXTENSION_MS : 0) <= Date.now()) {
     return null;
   }
   return printerId === null || printerId === running.printer_id ? running : null;

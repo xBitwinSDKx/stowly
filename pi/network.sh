@@ -161,6 +161,8 @@ writable() { # ORT BEFEHL ARGUMENT …
 }
 
 # Führt BEFEHL aus, der auf die Karte schreibt, mit Schreibschutz kurz an ihm vorbei. 0 = steht auf der Karte.
+# Zeigt die Sicht bis dahin noch die Datei der Karte, die er ersetzt oder löscht, muss er auch die Sicht ändern, oder
+# sie ist vorher dran: Sonst hält das Overlay die alte offen, und remount,ro scheitert („busy“).
 on_card() { # BEFEHL ARGUMENT …
   if root_is_overlay; then
     lower_mounted && writable "$LOWER" "$@"
@@ -211,14 +213,13 @@ write_state() { # MODUS WECHSEL [FEHLER]
 
 # Schreibt Modus, Reichweite und Adresse nach network.conf; was nicht genannt ist, bleibt. 0 = gilt dauerhaft.
 persist() { # MODUS REICHWEITE [ADRESSE]
-  local args=(--mode "$1" --power "$2") ok=0
+  local args=(--mode "$1" --power "$2")
   [ -n "${3:-}" ] && args+=(--address "$3")
-  on_card ap save "$(card_file)" "${args[@]}" && ok=1
   if root_is_overlay; then
     # Die Sicht bis zum Ausschalten, für status und die Reichweite nach einem Neustart von hostapd.
     ap save "$SAVED" "${args[@]}" || true
   fi
-  if [ "$ok" -ne 1 ]; then
+  if ! on_card ap save "$(card_file)" "${args[@]}"; then
     say "Hinweis: Die Karte ließ sich nicht beschreiben; der Wechsel gilt nur bis zum Ausschalten."
     return 1
   fi
@@ -242,8 +243,11 @@ change_setup() { # write|remove KENNUNG
   rm -f "$NEW_SETUP"
   # Bis 0.7.x stand das Passwort in hostapd.conf, und access-point.sh --remove ließ sie dort liegen. Eine fremde bleibt.
   if [ "$result" = ok ] && grep -qs "geschrieben von pi/access-point.sh" "$OLD_HOSTAPD_CONF"; then
-    root_is_overlay && on_card rm -f "$LOWER$OLD_HOSTAPD_PATH"
-    rm -f "$OLD_HOSTAPD_CONF"
+    if root_is_overlay; then
+      on_card rm -f "$OLD_HOSTAPD_CONF" "$LOWER$OLD_HOSTAPD_PATH"
+    else
+      rm -f "$OLD_HOSTAPD_CONF"
+    fi
   fi
   # Vor der Antwort: Danach liest der Druckdienst den Zustand mit dem neuen Namen.
   [ "$result" != ok ] || write_state home 0

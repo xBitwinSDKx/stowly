@@ -216,7 +216,27 @@ case "$*" in
   *) exit 1 ;;
 esac
 """,
-    "mount": 'echo "mount $*" >>"$FAKE/calls"\n[ ! -e "$FAKE/mount-fails" ] || exit 32\n',
+    # Zeigt das Overlay noch eine Datei der Karte, die dort inzwischen ersetzt oder gelöscht ist, hält es sie offen: Dann
+    # macht der Kernel die Karte nicht wieder nur lesbar („busy“).
+    "mount": r"""
+echo "mount $*" >>"$FAKE/calls"
+[ ! -e "$FAKE/mount-fails" ] || exit 32
+card="$STOWLY_PI_ROOT/media/root-ro"
+[ "$3" = "$card" ] || exit 0
+for file in stowly-print/network.conf stowly-print/access-point.conf hostapd/hostapd.conf; do
+  view="$STOWLY_PI_ROOT/etc/$file"
+  shown="$FAKE/shown-${file##*/}"
+  if [ "$2" = remount,rw ]; then
+    /bin/rm -f "$shown"
+    if [ -f "$view" ] && cmp -s "$view" "$card/etc/$file"; then cksum <"$view" >"$shown"; fi
+  elif [ -f "$shown" ] && [ -f "$view" ] && [ "$(cksum <"$view")" = "$(cat "$shown")" ]; then
+    cmp -s "$view" "$card/etc/$file" && continue
+    echo "mount: $card: mount point is busy." >&2
+    exit 32
+  fi
+done
+exit 0
+""",
     "sync": 'echo "sync $*" >>"$FAKE/calls"\n',
     "rfkill": 'echo "rfkill $*" >>"$FAKE/calls"\n',
     "id": (
@@ -989,7 +1009,11 @@ def test_the_power_by_hand(pi):
 def test_with_write_protection_the_mode_is_written_past_it(pi):
     lower = pi.overlay()
     pi.set_up()
-    assert_ok(pi.place(b"mode=own\n"))
+    for path in (lower, pi.etc / "network.conf"):
+        pi.save("home", path=path)
+    result = pi.place(b"mode=own\n")
+    assert_ok(result)
+    assert "beschreibbar" not in result.stdout  # danach ist die Karte wieder gesperrt
     calls = pi.calls()
     lower_path = (pi.root / "media" / "root-ro").as_posix()
     rw, ro = (
@@ -1002,6 +1026,17 @@ def test_with_write_protection_the_mode_is_written_past_it(pi):
     assert pi.state().persistent
     lines = pi.network("status").stdout.splitlines()
     assert lines[0] == "WLAN: eigenes WLAN „Stowly-Keller“, gilt auch nach Strom aus und an"
+
+
+def test_a_card_that_stays_writable_is_noted(pi):
+    """Hält etwas anderes die Karte fest, gilt der Wechsel trotzdem dauerhaft, und das Journal sagt es."""
+    lower = pi.overlay()
+    pi.set_up()
+    pi.command("mount", 'echo "mount $*" >>"$FAKE/calls"\n[ "$2" != remount,ro ] || exit 32\n')
+    result = pi.place(b"mode=own\n")
+    assert_ok(result)
+    assert "Hinweis: /media/root-ro bleibt bis zum Neustart beschreibbar." in result.stdout
+    assert pi.saved(lower).mode is NetworkMode.OWN and pi.state().persistent
 
 
 def test_if_the_card_cannot_be_written_the_switch_holds_until_power_off(pi):
@@ -1116,7 +1151,9 @@ def test_with_write_protection_the_setup_is_written_past_it_in_one_go(pi):
         pi.save("own", "low", path=path)
     for wanted in ({"ssid": "Stowly-Drucker", "password": NEW_PASSWORD}, {"remove": True}):
         pi.forget_calls()
-        assert_ok(pi.place(order(**wanted)))
+        result = pi.place(order(**wanted))
+        assert_ok(result)
+        assert "beschreibbar" not in result.stdout
         assert answer(pi) == "0a1b2c3d ok\n"
         assert steps(pi) == [
             "python take-request",
@@ -1151,7 +1188,9 @@ def test_an_order_takes_the_password_of_0_7_away_too(pi, wanted, protected):
         pi.write(path, HOSTAPD_07)
     pi.set_up()
     assert_ok(pi.network("boot"))
-    assert_ok(pi.place(order(**wanted)))
+    result = pi.place(order(**wanted))
+    assert_ok(result)
+    assert "beschreibbar" not in result.stdout
     assert answer(pi) == "0a1b2c3d ok\n"
     assert not any(path.exists() for path in places)
     assert pi.state().mode is NetworkMode.HOME
@@ -1272,12 +1311,12 @@ def read_only_boot(pi: Pi) -> None:
     boot = '"$STOWLY_PI_ROOT/boot/firmware"'
     pi.command(
         "mount",
-        FAKES["mount"]
-        + f"""case "$2 $3" in
+        f"""[ -e "$FAKE/mount-fails" ] || case "$2 $3" in
   "remount,rw "{boot}) touch "$FAKE/boot-rw" ;;
   "remount,ro "{boot}) /bin/rm -f "$FAKE/boot-rw" ;;
 esac
-""",
+"""
+        + FAKES["mount"],
     )
     pi.command(
         "rm",
@@ -1322,7 +1361,9 @@ def test_with_write_protection_the_rescue_file_goes_too(pi):
         pi.save("own", path=place)
     read_only_boot(pi)
     path = rescue(pi)
-    assert_ok(pi.network("boot"))
+    result = pi.network("boot")
+    assert_ok(result)
+    assert "Hinweis" not in result.stdout
     assert pi.state().mode is NetworkMode.HOME and pi.saved(lower).mode is NetworkMode.HOME
     assert not path.exists()
     boot = path.parent.as_posix()

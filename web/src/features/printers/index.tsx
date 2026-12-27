@@ -54,10 +54,11 @@ type DialogState =
 
 /**
  * „Raspberry Pi koppeln" auf der Druckerseite: neu anlegen oder einen vorhandenen direkten Drucker
- * übernehmen (neu koppeln, etwa vor Ablauf seines Zertifikats). Schließen bricht eine wartende Kopplung ab.
- * Richtet sich der Pi schon ein, läuft sie weiter, und das nächste Öffnen zeigt sie wieder, auch nach dem
- * Verlassen der Seite (`runningPairing`): Ein neuer Code bräche sie ab. „Neu koppeln“ an einem anderen Drucker
- * beginnt trotzdem mit diesem. `onPaired`: Der Pi ist gekoppelt (sein Zertifikat ist neu).
+ * übernehmen (neu koppeln, etwa vor Ablauf seines Zertifikats). Schließen bricht eine hier begonnene Kopplung ab,
+ * solange sie wartet. Richtet sich der Pi schon ein, läuft sie weiter, und das nächste Öffnen zeigt sie wieder.
+ * Wer die Seite verlässt, findet auch eine wartende wieder (`runningPairing`): Ein neuer Code bräche sie ab.
+ * „Neu koppeln“ an einem anderen Drucker beginnt trotzdem mit diesem. `onPaired`: Der Pi ist gekoppelt (sein
+ * Zertifikat ist neu).
  */
 function PairPiDialog({
   printers,
@@ -72,15 +73,19 @@ function PairPiDialog({
 }) {
   const core = useCore();
   const direct = printers.filter((printer) => printer.connection === "direct");
-  const [pairing, setPairing] = useState(() => runningPairing(initialPrinterId));
-  const [printerId, setPrinterId] = useState((pairing ? pairing.printer_id : initialPrinterId) ?? NONE);
+  // Schon vor dem Öffnen begonnen, etwa im Assistenten: Ihr Befehl kann kopiert sein, also gilt sie weiter.
+  const [resumed] = useState(() => runningPairing(initialPrinterId));
+  const [pairing, setPairing] = useState(resumed);
+  const [chosen, setChosen] = useState(initialPrinterId ?? NONE);
   const started = pairing !== null && pairing.state !== "expired" && pairing.state !== "cancelled";
+  // Ihr Drucker steht hier nur, solange sie gilt: Bliebe er danach gewählt, übernähme ihn der nächste Code.
+  const printerId = started && pairing.id === resumed?.id ? (resumed.printer_id ?? NONE) : chosen;
 
   // Laufend, nicht erst beim Schließen: Die Seite kann auch unter dem offenen Dialog wechseln.
   // Ohne eigene Kopplung bleibt die eines anderen Druckers gemerkt; erst ein neuer Code bricht sie ab.
   useEffect(() => {
     if (pairing !== null) {
-      rememberRunning(pairing.state === "installing" ? pairing : null);
+      rememberRunning(pairing);
     }
   }, [pairing]);
 
@@ -90,10 +95,11 @@ function PairPiDialog({
     if (pairing?.state === "waiting") {
       // Seit der letzten Nachfrage kann er begonnen haben: Dann läuft sie weiter.
       const { id, code, command } = pairing;
+      rememberRunning(null);
       core.printers
         .pairing(id)
         .then((next) => {
-          if (next.state === "waiting") {
+          if (next.state === "waiting" && id !== resumed?.id) {
             return core.printers.cancelPairing(id);
           }
           if (next.state === "installing") {
@@ -119,7 +125,7 @@ function PairPiDialog({
           <Select
             label="Drucker"
             value={printerId}
-            onChange={setPrinterId}
+            onChange={setChosen}
             disabled={started}
             hint="Ein übernommener Drucker behält Namen und Zuordnung; nur die Verbindung zum Pi ist neu."
             options={[{ value: NONE, label: "Neuen Drucker anlegen" }, ...direct.map((printer) => ({ value: printer.id, label: `Vorhandenen Drucker übernehmen: ${printer.name}` }))]}

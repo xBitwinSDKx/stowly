@@ -26,7 +26,7 @@ class RecallLevel(StrEnum):
 class RecallBasis(StrEnum):
     """Worauf der Hinweis beruht; danach richtet sich der Satz in der App."""
 
-    BARCODE = "barcode"  # bei check: Der Barcode steht da, das MHD fehlt oder ist nur ein Monat
+    BARCODE = "barcode"  # bei check: Der Barcode steht da, das MHD fehlt, ist zweifelhaft oder nur ein Monat
     NAME = "name"  # nur bei check: Name und MHD passen
 
 

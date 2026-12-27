@@ -7,8 +7,9 @@ für die gespeicherte Liste.
 Eine Meldung hat Titel, Adresse, Zeitpunkt und eine Beschreibung mit benannten Feldern
 (``<b>Haltbarkeit:</b> …<br/>``). Was darin steht, ist Freitext vieler Behörden:
 
-* **MHD** (``best_before``) aus „Haltbarkeit“, sonst aus „Chargennummer / Los-Kennzeichnung“, wenn dort vom MHD
-  die Rede ist. Einzelne Tage, Monate, Zeiträume, „alle“. Kauf-, Verkaufs- und Herstelldaten zählen nicht.
+* **MHD** (``best_before``) aus „Haltbarkeit“, sonst aus „Chargennummer / Los-Kennzeichnung“ (``_either``).
+  Einzelne Tage, Monate, Zeiträume, „alle“. Kauf-, Verkaufs- und Herstelltage zählen nicht (``_dates``),
+  zweifelhafte im Notfall mit: Ein verlorenes MHD wiegt schwerer als ein überzähliges.
 * **Barcodes** (``barcodes``) nur hinter „EAN“, „GTIN“, „Barcode“ oder „Strichcode“ und nur mit gültiger
   Prüfziffer: Viele Nummern einer Meldung sind Chargen, Telefon- oder GGN-Nummern.
 
@@ -20,10 +21,11 @@ import calendar
 import hashlib
 import html
 import re
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from email.utils import parsedate_to_datetime
-from itertools import pairwise
+from itertools import accumulate, pairwise
 from xml.etree import ElementTree
 
 from stowly.config import RECALL_URL
@@ -68,6 +70,7 @@ class Report:
     best_before: str
     lots: str
     dates: BestBefore
+    sure: bool  # nennt nicht nur zweifelhafte MHD: Zusammen mit dem Barcode genügt es dann für „Rückruf“
     barcodes: frozenset[str]
 
 
@@ -122,6 +125,7 @@ def _report(item: ElementTree.Element) -> Report | None:
         published = parsedate_to_datetime(item.findtext("pubDate") or "")
         if published.tzinfo is None:  # „-0000“: UTC ohne Angabe eines Orts
             published = published.replace(tzinfo=UTC)
+        day = published.date().isoformat()  # Ortszeit: Manche nennt 00:00 Uhr, in UTC wäre das der Vortag.
         published = published.astimezone(UTC)
     except (ValueError, IndexError, OverflowError):
         return None
@@ -129,10 +133,9 @@ def _report(item: ElementTree.Element) -> Report | None:
         return None
     fields = _fields(item.findtext("description") or "")
     kept, lots = fields.get("haltbarkeit", ""), fields.get("chargennummer/los-kennzeichnung", "")
-    dates = best_before(kept)
-    if not dates and _ABOUT_BEST_BEFORE.search(lots):
-        dates = best_before(lots)
     evaluated = [text for name, text in fields.items() if name not in ("kontakt", "bildquelle")]
+    codes = barcodes("\n".join([title, *evaluated]))
+    sure = _either(kept, lots, day, coded=True)
     return Report(
         key=hashlib.sha256(f"{url}\n{published.isoformat()}".encode()).hexdigest()[:16],
         url=url,
@@ -143,8 +146,10 @@ def _report(item: ElementTree.Element) -> Report | None:
         manufacturer=fields.get("hersteller/inverkehrbringer", ""),
         best_before=kept,
         lots=lots,
-        dates=dates,
-        barcodes=barcodes("\n".join([title, *evaluated])),
+        # Produkte ohne den genannten Barcode findet nur der Name, und der braucht ein MHD: notfalls ein zweifelhaftes.
+        dates=sure if codes and sure else _either(kept, lots, day, coded=False),
+        sure=bool(sure),
+        barcodes=codes,
     )
 
 
@@ -214,22 +219,35 @@ _DATE = re.compile(
     """,
     re.IGNORECASE | re.VERBOSE,
 )
-# Das letzte Stichwort vor einem Datum sagt, was es ist: ein MHD oder der Tag, an dem jemand etwas verkauft oder
-# hergestellt hat.
-_KEEPS = r"mindest|mhd|haltbar|\bexp|verbrauch|best before|\bbbe?\b"
-_SOLD = (
-    r"einkauf|kauf(?:dat|zeit)|gekauft|kauf\b|verkauf(?!sverpack)|abpack|pack(?:ungs)?dat|verpackt|abfülldat|legedat"
-    r"|produktion|produziert|herstell(?:ungs)?(?:dat|zeitraum)|hergestellt|schlacht|geliefert"
-    r"|lieferung(?:en)?\s+(?:ab|am|seit|vom)\b|vertrieben|erhältlich|im (?:handel|angebot)"
+# Der Tag, an dem jemand die Meldung ergänzt hat, ist kein MHD: „alle MHD (Rückruferweiterung vom 14.12.2026)“.
+_AMENDED = re.compile(
+    rf"""
+      (?: \bstand:?[ ](?:vom[ ])? | \bupdate[ ](?:(?:vom|am)[ ])?
+        | (?:aktualisier|ergänz|erweiter|änder)\w{{0,5}}+[ ](?:vom|am)[ ]
+      )
+      (?:{_DATE.pattern})(?![ ]?(?:bis|[-–]))
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
-# Steht so etwas neben einem MHD, bleibt es eines: „MHD / Produktionscharge: …“, „MHD und Produktionszeit: …“.
-_BESIDE = r"produktions(?:charge|nummer|zeit\b)"
-_KEYWORD = re.compile(rf"(?P<keeps>{_KEEPS})|(?P<beside>{_BESIDE})|(?P<sold>{_SOLD})", re.IGNORECASE)
-# Ohne Stichwort davor zählt das nächste dahinter, im selben Satz: „12.11.2026 verkauft“. „…, verkauft ab“ meint
-# dagegen das Datum, das folgt.
-_KEYWORD_AFTER = re.compile(
-    rf"[^.;\n0-9]*?(?:(?P<keeps>{_KEEPS})|(?P<sold>{_SOLD})(?!\w{{0,20}}\s+(?:ab|seit|am|vom|von|zwischen)\b))",
-    re.IGNORECASE,
+# Das Stichwort neben einem Datum: ein MHD, oder der Tag, an dem jemand etwas verkauft oder hergestellt hat.
+# „MHD / Packdatum: …“ zählt als MHD. Vor einem Komma, einer Klammer oder „die“ gehört „MHD“ nicht zum Datum:
+# „alle MHD, die seit dem 12.10.2026 verkauft wurden“.
+_KEYWORD = re.compile(
+    r"""
+      (?P<keeps>
+          (?:mindest|mhd|haltbar|verbrauch(?!er))\w{0,30}+ (?:-?[ ]?(?:/|und|bzw\.)[ ]?\w{1,30}+)?+
+          (?!,|[ ]\(|[ ]die\b)
+        | \bexp | best[ ]before | \bbbe?\b
+      )
+    | (?P<sold>
+          einkauf | kauf(?:dat|zeit) | gekauft | kauf\b | verkauf(?!sverpack) | erworben | vertrieb(?:en|szeit)
+        | erhältlich | angebot(?:en|szeit) | \baktion | abgabe | abgegeben | verkehr[ ]gebracht
+        | im[ ](?:handel|angebot) | liefer(?!ant) | abpack | gepackt | verpackt
+        | pack(?:ungs)?dat | abfüll | abgefüllt | legedat | produktion | produziert
+        | herstell(?!er) | hergestellt | schlacht(?!er|hof)
+      )
+    """,
+    re.IGNORECASE | re.VERBOSE,
 )
 _ABOUT_BEST_BEFORE = re.compile(r"mindest|mhd|haltbar", re.IGNORECASE)
 _EVERY = re.compile(r"\b(?:alle[nr]?|sämtliche[nr]?|jegliche[ns]?|unabhängig)\b", re.IGNORECASE)
@@ -243,7 +261,7 @@ _EVERY_AS_WELL = re.compile(
 _INCLUSIVE = r"(?:einschl(?:ie(?:ß|ss)lich|\.)?|in[ck]l(?:usive|\.)?)"
 _FILLER = rf"(?:\s*(?:{_INCLUSIVE}|zum|und\s+mit|dem|den|mhd|mindesthaltbarkeitsdatum|ende|:))*"
 _UNTIL = re.compile(
-    rf"[^\S\n]*(?:\(?{_INCLUSIVE}\)?)?(?:\s*bis{_FILLER}\s*|[^\S\n]*[-–—]{_FILLER}[^\S\n]*)",
+    rf"[^\S\n]*+(?:\(?{_INCLUSIVE}\)?)?(?:\s*bis{_FILLER}\s*|[^\S\n]*[-–—]{_FILLER}[^\S\n]*)",
     re.IGNORECASE,
 )
 _AND = re.compile(r"\s*und\s*(?:(?:dem|mhd)\s*)*", re.IGNORECASE)
@@ -253,11 +271,21 @@ _UP_TO = re.compile(
     r"\s*(?:dem\s*)?(?:ende\s*)?$",
     re.IGNORECASE,
 )
+# „MHD bis 02/2027“ kann dieses eine meinen oder alle davor. Ohne Barcode zählt beides.
+_PERHAPS_UP_TO = re.compile(r"\b(?:mhd|mindesthaltbarkeitsdat(?:en|um))\s+bis\s+(?:ende\s+)?$", re.IGNORECASE)
 # „Mindestens haltbar bis zum …“ nennt ein einzelnes MHD, „MHD bis zum …“ alle davor.
 _KEEPS_UNTIL = re.compile(
     rf"(?:haltbar|verbrauchen)\s+bis\s*(?:{_INCLUSIVE}\s*)?(?:zum\s*)?(?:ende\s*)?$", re.IGNORECASE
 )
-_FROM = re.compile(r"\bab\s+(?:dem\s+)?(?:mhd\s*:?\s*)?$", re.IGNORECASE)
+_FROM = re.compile(r"\bab\b\s*:?\s*(?:dem\s+)?(?:mhd\s*:?\s*)?$", re.IGNORECASE)
+# Ein Kauf-, Verkaufs- oder Herstelltag steht unmittelbar hinter seinem Wort („Packdatum: 12.10.2026“, „verkauft ab
+# dem 12.10.2026“) oder hinter „seit“ und seinesgleichen („seit 12.10.2026 im Handel“). Eine Charge ist kein Tag.
+_DIRECTLY = re.compile(
+    r"(?!s?(?:charge|nummer))\w{0,30}+[ :]{0,3}+"
+    r"(?:(?:ab|am|bis|im|seit|vo[mn]|zwischen)[ :]{1,3}+(?:(?:de[mn]|zum)[ ])?)?",
+    re.IGNORECASE,
+)
+_SINCE = re.compile(r"\b(?:ab|am|im|seit)\s*:?\s*(?:de[mn]\s*)?$", re.IGNORECASE)
 # So weit reicht der Blick zurück auf „zwischen“, „bis zum“ und „ab“.
 _LOOK_BACK = 50
 
@@ -270,12 +298,39 @@ class _Found:
     end: int
     first: str
     last: str
+    sure: bool = True  # sonst vielleicht ein Kauf-, Verkaufs- oder Herstelltag
 
 
-def best_before(text: str) -> BestBefore:
-    """Die MHD, die ein Feld nennt. ``every`` gilt, wenn es sonst keines nennt, oder wenn „alle MHD“ für sich hinter
-    allen anderen steht: „30.09.2027 (Musterhof)“, in der nächsten Zeile „alle MHD (Beispielkost)“."""
-    dates = _dates(text)
+def _either(kept: str, lots: str, published: str, *, coded: bool) -> BestBefore:
+    """Die MHD aus „Haltbarkeit“ (``kept``). Steht dort nichts Sicheres, zählen die neben der Charge (``lots``) dazu,
+    wenn dort vom MHD die Rede ist: „Einkaufsdatum: 08.12.2026, 09.12.2026“ verdeckt sie nicht. Ohne Barcode genügt
+    neben der Charge jedes Datum, sonst gäbe es gar keinen Hinweis."""
+    dates = best_before(kept, published, coded=coded)
+    if dates.every or best_before(kept, published, coded=True):
+        return dates
+    if _ABOUT_BEST_BEFORE.search(lots) or (not coded and _DATE.search(lots)):
+        return best_before(f"{kept}\n{lots}", published, coded=coded)
+    return dates
+
+
+def best_before(text: str, published: str, *, coded: bool) -> BestBefore:
+    """Die MHD, die ein Feld nennt; ``published`` ist der Tag der Meldung, ``coded`` sagt, ob der Barcode das Produkt
+    belegt.
+
+    Ein zweifelhaftes Datum zählt neben einem sicheren mit: Fehlte es und wäre doch eines, erführe niemand von
+    seiner Packung. Steht es allein, zählt es nur ohne Barcode. Mit ihm heißt es ohne MHD „Rückruf prüfen“, ohne
+    beides gäbe es gar keinen Hinweis; dann gilt auch „alle Packungen, verkauft ab …“ für jedes MHD.
+
+    ``every`` gilt sonst, wenn das Feld kein sicheres Datum nennt, oder wenn „alle MHD“ für sich hinter allen anderen
+    steht: „30.09.2027 (Musterhof)“, in der nächsten Zeile „alle MHD (Beispielkost)“."""
+    text = _AMENDED.sub("", text)
+    dates = _dates(text, published)
+    every = False
+    if not any(one.sure for one in dates):
+        lines = [line for line in text.split("\n") if _EVERY.search(line)]
+        every = any(_DATE.search(line) is None for line in lines) if coded else bool(lines)
+        if coded or not dates:
+            return BestBefore(every=every)
     days: set[str] = set()
     months: set[str] = set()
     spans: list[tuple[str, str]] = []
@@ -284,48 +339,95 @@ def best_before(text: str) -> BestBefore:
         found = dates[position]
         before = text[max(0, found.start - _LOOK_BACK) : found.start]
         after = dates[position + 1] if position + 1 < len(dates) else None
-        if after is not None and found.first <= after.last:
-            gap = text[found.end : after.start]
-            if _UNTIL.fullmatch(gap) or (_AND.fullmatch(gap) and _BETWEEN.search(before)):
-                spans.append((found.first, after.last))
-                position += 2
-                continue
-        if _UP_TO.search(before) and not _KEEPS_UNTIL.search(before):
+        # „Produktionscharge 12.10.2026 - MHD 12.11.2027“ ist kein Zeitraum.
+        if (
+            after is not None
+            and _is_span(text, found, after)
+            and (found.sure or _KEYWORD.search(text, found.end, after.start) is None)
+        ):
+            spans.append((found.first, after.last))
+            position += 2
+            continue
+        # Ein zweifelhaftes „bis zum …“ gälte sonst für alles, was älter ist.
+        if found.sure and _UP_TO.search(before) and not _KEEPS_UNTIL.search(before):
             spans.append((EARLIEST, found.last))
         elif _FROM.search(before):
             spans.append((found.first, LATEST))
-        elif found.first == found.last:
-            days.add(found.first)
         else:
-            months.add(found.first[:7])
+            if not coded and _PERHAPS_UP_TO.search(before):
+                spans.append((EARLIEST, found.last))
+            if found.first == found.last:
+                days.add(found.first)
+            else:
+                months.add(found.first[:7])
         position += 1
-    if dates:
-        every = _EVERY_AS_WELL.search(text, max(match.end() for match in _DATE.finditer(text))) is not None
-    else:
-        every = any(_EVERY.search(line) and not _DATE.search(line) for line in text.split("\n"))
+    if _EVERY_AS_WELL.search(text, dates[-1].end):
+        every = True
     return BestBefore(frozenset(days), frozenset(months), tuple(spans), every)
 
 
-def _dates(text: str) -> list[_Found]:
-    """Alle Daten im Text, die ein MHD sein können, in ihrer Reihenfolge."""
+def _is_span(text: str, one: _Found, after: _Found) -> bool:
+    """Ob zwei benachbarte Daten Anfang und Ende eines Zeitraums sind."""
+    if one.first > after.last:
+        return False
+    gap = text[one.end : after.start]
+    return _UNTIL.fullmatch(gap) is not None or (
+        _AND.fullmatch(gap) is not None
+        and _BETWEEN.search(text, max(0, one.start - _LOOK_BACK), one.start) is not None
+    )
+
+
+def _dates(text: str, published: str) -> list[_Found]:
+    """Die Daten im Text in ihrer Reihenfolge, ohne die, die sicher kein MHD sind.
+
+    * Nach dem Tag der Meldung ist jedes eines: Verkauft und hergestellt wurde vorher.
+    * Bis dahin entscheidet das letzte Stichwort davor in derselben Zeile. Geht es dort um den Verkauf, ist das Datum
+      zweifelhaft („Lieferung an Musterhof, 18.12.2026“), unmittelbar hinter dem Wort sicher kein MHD. Nach
+      „ab“ oder „seit“ ist ein einzelnes auch keines; „ab … bis …“ liest sich wie „vom … bis …“.
+    * Steht ein solches Wort nur dahinter, ist es ebenso, außer es folgt noch ein früheres Datum: „18.12.2026,
+      Packdatum: 04.12.2026“ nennt ein sicheres.
+    * Ein Zeitraum zählt als Ganzes, nach seinem ersten Tag. Von einem Verkauf, der am Tag der Meldung noch läuft,
+      bleibt das Ende zweifelhaft: „im Angebot vom 14.12.2026 bis 19.12.2026“.
+    """
     found: list[_Found] = []
-    offset = 0
+    start = 0
     for line in text.split("\n"):
-        keywords = list(_KEYWORD.finditer(line))
-        passed, last = 0, None
-        for match in _DATE.finditer(line):
-            while passed < len(keywords) and keywords[passed].start() < match.start():
-                if last is None or keywords[passed].lastgroup != "beside":
-                    last = keywords[passed].lastgroup
-                passed += 1
-            meaning = last
-            if meaning is None:
-                after = _KEYWORD_AFTER.match(line, match.end())
-                meaning = after.lastgroup if after is not None else None
-            named = _named(match)
-            if meaning in (None, "keeps") and named is not None and EARLIEST <= named[0] <= LATEST:
-                found.append(_Found(offset + match.start(), offset + match.end(), *named))
-        offset += len(line) + 1
+        end = start + len(line)
+        dates = [
+            _Found(match.start(), match.end(), *named)
+            for match in _DATE.finditer(text, start, end)
+            if (named := _named(match)) is not None and EARLIEST <= named[0] <= LATEST
+        ]
+        words = deque(_KEYWORD.finditer(text, start, end))
+        start = end + 1
+        # Das früheste Datum von jeder Stelle bis zum Ende der Zeile, von hinten gezählt.
+        lowest = list(accumulate((one.first for one in reversed(dates)), min))
+        word, place = None, 0
+        while place < len(dates):
+            one = dates[place]
+            while words and words[0].start() < one.start:
+                word = words.popleft()
+            if word is None:
+                sure = not words or words[0].lastgroup == "keeps" or one.first > lowest[-1 - place]
+            else:
+                sure = word.lastgroup == "keeps"
+            sold = (
+                not sure and word is not None and _DIRECTLY.fullmatch(text, word.end(), one.start) is not None
+            )
+            whole = [one]
+            if place + 1 < len(dates):
+                after = dates[place + 1]
+                if _is_span(text, one, after) and _KEYWORD.search(text, one.end, after.start) is None:
+                    whole.append(after)
+            if sure or one.first > published:
+                found += whole
+            else:
+                sold = sold or (
+                    len(whole) == 1
+                    and _SINCE.search(text, max(0, one.start - _LOOK_BACK), one.start) is not None
+                )
+                found += (replace(each, sure=False) for each in whole if not sold or each.first > published)
+            place += len(whole)
     return found
 
 

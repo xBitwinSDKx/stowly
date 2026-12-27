@@ -40,10 +40,17 @@ export function SetupPage() {
   const { step: slug } = useParams();
   const setup = useSetup();
   const [, setLater] = useUiFlag(SETUP_LATER_FLAG, false);
-  // Richtet sich der Pi ein, zeigt auch die Druckerseite diese Kopplung wieder und umgekehrt: Ein neuer Code bräche sie ab.
-  const [pairing, setPairing] = useState<PiPairing | null>(() => runningPairing(null));
+  // Eine laufende Kopplung zeigt auch die Druckerseite wieder und umgekehrt, auch wenn der Pi noch nicht begonnen hat:
+  // Ein neuer Code bräche sie ab. Wartet aber eine, die einen vorhandenen Drucker übernimmt („Neu koppeln“), bleibt sie
+  // dort: Hier stünde nicht dabei, dass ihr Befehl ihn auf diesen Pi umstellt.
+  const [pairing, setPairing] = useState<PiPairing | null>(() => {
+    const running = runningPairing(null);
+    return running?.state === "waiting" && running.printer_id !== null ? null : running;
+  });
   useEffect(() => {
-    rememberRunning(pairing?.state === "installing" ? pairing : null);
+    if (pairing !== null) {
+      rememberRunning(pairing);
+    }
   }, [pairing]);
   const [skipping, setSkipping] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);

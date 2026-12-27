@@ -51,13 +51,14 @@ beforeEach(() => {
 
 afterEach(() => {
   delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
 const TARGET = "/seite#abschnitt";
 
-/** Ein Rahmen mit zwei Ansichten; `present`: Der Abschnitt der zweiten steht von Anfang an da. */
+/** Ein Rahmen mit zwei Ansichten, davor eine ohne ihn; `present`: Der Abschnitt der zweiten steht von Anfang an da. */
 function open(start: string, present = true) {
   let show: (version: number) => void = () => undefined;
   function Frame() {
@@ -77,6 +78,7 @@ function open(start: string, present = true) {
   }
   const router = createMemoryRouter(
     [
+      { path: "/assistent", element: null },
       {
         element: <Frame />,
         children: [
@@ -133,6 +135,46 @@ describe("useAnchor", () => {
     fireEvent[input](document.body);
     FakeResizeObserver.resize();
     expect(jumps).toHaveLength(1);
+  });
+
+  // Ein Tipp auf die Statusleiste des iPhones oder ein Vorleseprogramm scrollt ohne eine dieser Eingaben.
+  it.each(["bei einem Abschnitt", "aus dem Assistenten", "bei „Zurück“"])("lässt auch los, wenn sich nur die Stelle ändert: %s", async (arrival) => {
+    const height = vi.spyOn(document.documentElement, "scrollHeight", "get").mockReturnValue(5_000);
+    const app = open(arrival === "aus dem Assistenten" ? "/assistent" : "/");
+    if (arrival !== "bei „Zurück“") {
+      await app.go(TARGET);
+    } else {
+      await app.go("/seite");
+      await app.go("/");
+      await app.back();
+    }
+    const held = () => jumps.length + scrollTo.mock.calls.length;
+    // Verschiebt der Browser sie, weil die Seite darüber wächst, hält der Haken weiter fest.
+    height.mockReturnValue(5_600);
+    vi.stubGlobal("scrollY", 600);
+    fireEvent.scroll(window);
+    const before = held();
+    FakeResizeObserver.resize();
+    expect(held()).toBe(before + 1);
+    // Ein Bruchteil eines Pixels ist nur gerundet.
+    vi.stubGlobal("scrollY", 600.5);
+    fireEvent.scroll(window);
+    FakeResizeObserver.resize();
+    expect(held()).toBe(before + 2);
+    vi.stubGlobal("scrollY", 0);
+    fireEvent.scroll(window);
+    FakeResizeObserver.resize();
+    expect(held()).toBe(before + 2);
+    expect(FakeResizeObserver.observing.size).toBe(0);
+  });
+
+  it("hält beim Start auch fest, wenn der Browser selbst springt", async () => {
+    vi.spyOn(document.documentElement, "scrollHeight", "get").mockReturnValue(5_000);
+    open(TARGET);
+    vi.stubGlobal("scrollY", 1_200);
+    fireEvent.scroll(window);
+    FakeResizeObserver.resize();
+    expect(jumps).toHaveLength(2);
   });
 
   it("wartet nach einem Eingriff auch nicht weiter auf das Ziel", async () => {

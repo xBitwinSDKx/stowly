@@ -2,8 +2,8 @@
 
 * **Code:** 8 Zeichen Crockford-Base32 aus ``secrets``, angezeigt als ``XXXX-XXXX``. Gespeichert wird nur
   die SHA-256 der Normalform; gelesen wird er mit ``stowly_print.pairing.normalise_code``, derselben Regel
-  wie am Pi. Er gilt ``PI_PAIRING_TTL_S`` und nur einmal. Ein neuer Code bricht wartende ab
-  (``pi_pairing.cancelled`` mit ``replaced``).
+  wie am Pi. Er gilt ``PI_PAIRING_TTL_S`` und nur einmal. Ein neuer Code bricht ältere ab, auch wenn sich
+  der Pi damit schon einrichtet (``pi_pairing.cancelled`` mit ``replaced``).
 * **Zustand** folgt aus der Zeile: ``paired_at`` → ``paired``, ``cancelled_at`` → ``cancelled``, abgelaufene
   Frist → ``expired``, ``started_at`` → ``installing``, sonst ``waiting``. Meldet sich der Pi
   (``start``), gilt die Frist ab da noch einmal 30 Minuten.
@@ -489,7 +489,7 @@ def check_printer(con: sqlite3.Connection, printer_id: str | None) -> None:
 def create(
     con: sqlite3.Connection, *, device_id: str, origin: str, printer_id: str | None, moment: datetime
 ) -> tuple[sqlite3.Row, str]:
-    """Legt eine Kopplung an und bricht wartende ab. Liefert ``(zeile, code)``; den Code gibt es nur hier."""
+    """Legt eine Kopplung an und bricht offene ab. Liefert ``(zeile, code)``; den Code gibt es nur hier."""
     stamp = format_timestamp(moment)
     expires = format_timestamp(moment + TTL)
     with db.transaction(con):
@@ -522,7 +522,7 @@ def create(
 
 
 def cancel(con: sqlite3.Connection, pairing_id: str, *, device_id: str, moment: datetime) -> bool:
-    """Bricht eine wartende Kopplung ab; eine fertige bleibt, wie sie ist. ``False``: unbekannt."""
+    """Bricht eine offene Kopplung ab; eine fertige bleibt, wie sie ist. ``False``: unbekannt."""
     stamp = format_timestamp(moment)
     with db.transaction(con):
         row = find(con, pairing_id)

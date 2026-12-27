@@ -100,7 +100,7 @@ export function UpdatesStep({ onChanged }: { onChanged: () => void }) {
 
   return (
     <>
-      <p className={styles.lead}>Neue Versionen von Stowly erscheinen auf GitHub. Der Server sucht danach; wie sie auf den Rechner kommen, hängt davon ab, wie Stowly angelegt ist.</p>
+      <p className={styles.lead}>Neue Versionen von Stowly erscheinen auf GitHub. Wie sie auf den Rechner kommen, hängt davon ab, wie Stowly angelegt ist.</p>
       {failed ? (
         <Notice tone={failed.offline ? "warn" : "danger"} icon={failed.offline ? <CloudOffIcon /> : <WarningIcon />} role="status">
           {failed.message}

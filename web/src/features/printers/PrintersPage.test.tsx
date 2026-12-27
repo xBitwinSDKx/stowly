@@ -1595,6 +1595,32 @@ describe("Zertifikat und WLAN des Pi (seit 0.8.0)", () => {
     expect(reportedCertificate(PRINTER_IDS.cellar)).toBeUndefined();
   });
 
+  it("lässt ein eigenes Zertifikat bestätigt, das der Pi schon unter der neuen Kopplung gemeldet hat, bevor der Dialog sie zeigt", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const soon = new Date(Date.now() + 20.5 * DAY_MS).toISOString();
+    const base = mock({ scenarios: ["at-pi"] });
+    const core: Core = { ...base, printers: { ...base.printers, probe: async () => piProbe({ certificate: { origin: "own", issuer: "Heim-CA", not_after: soon } }) } };
+    renderWith(core);
+    await ready();
+    const open = async () => userEvent.click(screen.getByRole("button", { name: "Raspberry Pi koppeln" }));
+    const dialog = () => within(screen.getByRole("dialog", { name: "Raspberry Pi koppeln" }));
+    await open();
+    await userEvent.selectOptions(dialog().getByLabelText("Drucker"), "Vorhandenen Drucker übernehmen: Keller (Pi)");
+    await userEvent.click(dialog().getByRole("button", { name: "Code erzeugen" }));
+    await dialog().findByRole("group", { name: "Befehl für den Pi" });
+    // Die Seite geht unter dem Dialog zu, und der Pi wird währenddessen fertig.
+    cleanup();
+    base.control.completePairing();
+    await comeBack(core);
+    await probeCellar();
+    expect(expiryWarning()).toHaveTextContent("Es ist ein eigenes Zertifikat: Neu koppeln ersetzt es nicht.");
+    await open();
+    await dialog().findByText(/^Gekoppelt/);
+    await userEvent.click(dialog().getByRole("button", { name: "Fertig" }));
+    expect(expiryWarning()).not.toHaveTextContent(BEFORE_PAIRING);
+    expect(ownBeforePairing(PRINTER_IDS.cellar)).toBe(false);
+  });
+
   it("warnt nach dem Koppeln auf einem anderen Gerät nicht mehr mit dem Datum, das der Pi hier vorher beim Prüfen gemeldet hat", async () => {
     const core = mock({ scenarios: ["at-pi", "pi-cert-expiring"] });
     renderWith(core);
@@ -1706,6 +1732,38 @@ describe("Zertifikat und WLAN des Pi (seit 0.8.0)", () => {
     } else {
       expect(within(cellar).getByText(verdict)).toBeInTheDocument();
     }
+  });
+
+  it.each<{ name: string; first: "unknown_printer" | null; verdict: RegExp; then?: "unknown_printer" | null; back: boolean }>([
+    { name: "Problem, danach bereit", first: "unknown_printer", verdict: /kennt keinen Drucker mit diesem Namen/, then: null, back: false },
+    { name: "bereit, danach ein Problem", first: null, verdict: /^Drucker bereit\.$/, then: "unknown_printer", back: false },
+    { name: "Problem, dazwischen nichts Neues", first: "unknown_printer", verdict: /kennt keinen Drucker mit diesem Namen/, back: true },
+  ])("holt ein überholtes Urteil nicht zurück, wenn der Pi danach nicht mehr antwortet: $name", async ({ first, verdict, then, back }) => {
+    const core = mock({ scenarios: ["at-pi"] });
+    core.control.setPiProblem(first);
+    renderWith(core);
+    await ready();
+    const cellar = card("Keller (Pi)");
+    await userEvent.click(within(cellar).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
+    expect((await within(cellar).findAllByText(verdict)).length).toBeGreaterThan(0);
+    if (then !== undefined) {
+      act(() => core.control.setPiProblem(then));
+      await act(() => core.printers.refresh());
+      expect(within(cellar).queryByText(verdict)).not.toBeInTheDocument();
+    }
+    act(() => {
+      core.control.setPiProblem(null);
+      core.control.setPiReachable(false);
+    });
+    await act(() => core.printers.refresh());
+    expect(within(cellar).queryAllByText(verdict).length > 0).toBe(back);
+    // Noch einmal geprüft: Jetzt gilt wieder das neue Urteil.
+    act(() => {
+      core.control.setPiReachable(true);
+      core.control.setPiProblem(first);
+    });
+    await userEvent.click(within(cellar).getByRole("button", { name: "Verbindung prüfen: Keller (Pi)" }));
+    expect((await within(cellar).findAllByText(verdict)).length).toBeGreaterThan(0);
   });
 
   it("bietet beim Grund `certificate` die CA von Stowly und die Probe im Browser an", async () => {

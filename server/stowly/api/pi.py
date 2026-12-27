@@ -106,7 +106,8 @@ def get_pi_pairing(
 
 @router.delete("/pairings/{pairing_id}", operation_id="cancel_pi_pairing", status_code=204)
 def cancel_pi_pairing(device: CurrentDevice, pairing_id: Uuid, con: Db) -> None:
-    """Bricht eine wartende Kopplung ab; wiederholbar. Eine fertige bleibt, wie sie ist. 404 ``not_found``."""
+    """Bricht eine Kopplung ab, die noch nicht fertig ist, auch in ``installing``; wiederholbar. Eine fertige
+    bleibt, wie sie ist. 404 ``not_found``."""
     if not pairing.cancel(con, pairing_id, device_id=device["id"], moment=pairing.now()):
         raise ApiError(404, ErrorCode.NOT_FOUND, pairing.UNKNOWN_PAIRING)
 

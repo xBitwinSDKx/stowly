@@ -4,8 +4,8 @@ Erst das MHD, dann die Worte: ``Index`` hat die Meldungen nach Tag, Monat, Zeitr
 bleiben je Packung nur die wenigen übrig, deren MHD passt, und nur mit denen vergleicht er den Namen.
 
 * **„Rückruf“** (``recall``): Die Meldung nennt den Barcode und das MHD der Packung.
-* **„Rückruf prüfen“** (``check``): Der Barcode steht da, aber das MHD fehlt auf einer Seite oder ist nur ein
-  Monat; oder Name und MHD passen (``_named``).
+* **„Rückruf prüfen“** (``check``): Der Barcode steht da, aber das MHD fehlt auf einer Seite, ist zweifelhaft
+  (``Report.sure``) oder nur ein Monat; oder Name und MHD passen (``_named``).
 * Nennt die Meldung den Barcode, aber andere MHD, ist die Packung nicht gemeint, auch nicht über den Namen.
 
 Bundesland und Packungsgröße entscheiden nie: Beides nennen die Meldungen unvollständig.
@@ -264,9 +264,9 @@ class Index:
             coded = {number for code in product.barcodes for number in self._barcodes.get(code, ())}
             for number in coded:
                 report, fit = self.reports[number], fits.get(number)
-                if fit in _CERTAIN:
+                if fit in _CERTAIN and report.sure:
                     found.append(Match(report, RecallLevel.RECALL, RecallBasis.BARCODE, package))
-                elif fit is not None or day is None or not report.dates:
+                elif fit is not None or day is None or not report.sure:
                     found.append(Match(report, RecallLevel.CHECK, RecallBasis.BARCODE, package))
             for number, fit in fits.items():
                 if number in coded:

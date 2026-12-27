@@ -1215,7 +1215,7 @@ export interface PrintersApi {
    * Erzeugt einen Kopplungscode für einen Raspberry Pi (`POST /api/pi/pairings`,
    * docs/sync-protokoll.md 11.8). `origin` ist `location.origin`; `printer_id` übernimmt einen
    * vorhandenen direkten Drucker. Code und fertiger Befehl stehen nur in dieser Antwort. Ein neuer
-   * Code bricht wartende ältere ab. Braucht den Server.
+   * Code bricht ältere ab, auch wenn sich der Pi damit schon einrichtet. Braucht den Server.
    * @throws CoreError offline | invalid (Ursprung, Drucker) | not_configured (keine CA, kein Paket) | unauthorized
    */
   pair(input: PiPairingInput): Promise<PiPairing>;

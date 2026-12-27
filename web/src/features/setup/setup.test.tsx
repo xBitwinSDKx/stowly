@@ -960,6 +960,7 @@ describe("Drucker auf der Druckerseite", () => {
     await closePairDialog();
     begun.mockRestore();
   }
+  const openPairDialog = async () => userEvent.click(await screen.findByRole("button", { name: "Raspberry Pi koppeln" }));
   /** „Neu koppeln“ in der Warnung vor dem Ablauf, also für den Keller. */
   async function repairCellar() {
     const warning = await screen.findByText(/^Das Zertifikat des Pi „Keller \(Pi\)“ läuft in 20 Tagen ab/);
@@ -1036,6 +1037,185 @@ describe("Drucker auf der Druckerseite", () => {
     act(() => window.history.go(-2));
     expect((await screen.findByRole("group", { name: "Befehl für den Pi" })).textContent).toBe(command);
     expect(pair).toHaveBeenCalledTimes(1);
+  });
+
+  it("zeigt die Kopplung aus dem Assistenten auch, wenn sich der Pi erst nach dem Verlassen meldet", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const core = renderApp({ scenarios: ["setup-open", "empty"] }, setupPath("printer"));
+    const pair = vi.spyOn(core.printers, "pair");
+    await userEvent.click(await screen.findByRole("button", { name: "Code erzeugen" }));
+    const command = (await screen.findByRole("group", { name: "Befehl für den Pi" })).textContent;
+    await userEvent.click(screen.getByRole("button", { name: "Später fortsetzen" }));
+    // Den kopierten Befehl führt man erst jetzt am Pi aus.
+    begins(core);
+    await userEvent.click(await screen.findByRole("link", { name: /^Drucker/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Raspberry Pi koppeln" }));
+    expect(pairDialog().getByRole("group", { name: "Befehl für den Pi" }).textContent).toBe(command);
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_POLL_MS));
+    expect(pairDialog().getByText("Der Pi richtet sich ein … (stowly-pi)")).toBeInTheDocument();
+    expect(pair).toHaveBeenCalledTimes(1);
+  });
+
+  it("lässt den Code aus dem Assistenten gelten, wenn man ihn im Dialog nur ansieht", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const core = renderApp({ scenarios: ["setup-open", "empty"] }, setupPath("printer"));
+    const asked = vi.spyOn(core.printers, "pairing");
+    const cancel = vi.spyOn(core.printers, "cancelPairing");
+    await userEvent.click(await screen.findByRole("button", { name: "Code erzeugen" }));
+    await screen.findByRole("group", { name: "Befehl für den Pi" });
+    await userEvent.click(screen.getByRole("button", { name: "Später fortsetzen" }));
+    await userEvent.click(await screen.findByRole("link", { name: /^Drucker/ }));
+    await userEvent.click(await screen.findByRole("button", { name: "Raspberry Pi koppeln" }));
+    expect(pairDialog().getByText("Wartet auf den Pi …")).toBeInTheDocument();
+    await closePairDialog();
+    await act(async () => void (await asked.mock.results.at(-1)?.value));
+    expect(asked).toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+    // Das nächste Öffnen beginnt von vorn: So lässt sich auch ein anderer Drucker wählen.
+    await userEvent.click(screen.getByRole("button", { name: "Raspberry Pi koppeln" }));
+    expect(pairDialog().getByRole("button", { name: "Code erzeugen" })).toBeInTheDocument();
+  });
+
+  it("zeigt eine wartende Kopplung wieder, wenn man die Seite unter dem offenen Dialog verlassen hat", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const core = renderApp({}, ROUTES.zones);
+    const openDialog = async () => {
+      await userEvent.click((await screen.findAllByRole("link", { name: /^Drucker/ }))[0] as HTMLElement);
+      await userEvent.click(await screen.findByRole("button", { name: "Raspberry Pi koppeln" }));
+    };
+    await openDialog();
+    await userEvent.click(pairDialog().getByRole("button", { name: "Code erzeugen" }));
+    const command = (await pairDialog().findByRole("group", { name: "Befehl für den Pi" })).textContent;
+    act(() => window.history.back());
+    expect(await screen.findByRole("heading", { name: "Zonen", level: 1 })).toBeInTheDocument();
+    begins(core);
+    await openDialog();
+    expect(pairDialog().getByRole("group", { name: "Befehl für den Pi" }).textContent).toBe(command);
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_POLL_MS));
+    expect(pairDialog().getByText("Der Pi richtet sich ein … (stowly-pi)")).toBeInTheDocument();
+  });
+
+  /** Im Assistenten ein Code, danach zur Druckerseite, ohne dass sich der Pi gemeldet hat. */
+  async function codeThenPrinters() {
+    const core = renderApp({ scenarios: ["setup-open", "empty"] }, setupPath("printer"));
+    await userEvent.click(await screen.findByRole("button", { name: "Code erzeugen" }));
+    const command = (await screen.findByRole("group", { name: "Befehl für den Pi" })).textContent;
+    await userEvent.click(screen.getByRole("button", { name: "Später fortsetzen" }));
+    await userEvent.click(await screen.findByRole("link", { name: /^Drucker/ }));
+    const open = async () => userEvent.click(await screen.findByRole("button", { name: "Raspberry Pi koppeln" }));
+    return { core, command, open };
+  }
+
+  // Der Takt steht still: Alles kommt von der Nachfrage beim Öffnen.
+  it("fragt beim Öffnen gleich nach, was aus einer wartenden Kopplung geworden ist", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { core, open } = await codeThenPrinters();
+    act(() => core.control.completePairing());
+    // Der neue Drucker ist mit dem Abgleich schon da; der Knopf steht jetzt im Kopf statt im leeren Zustand.
+    expect(await screen.findByRole("list", { name: "Drucker" })).toBeInTheDocument();
+    await open();
+    expect(await pairDialog().findByText("Gekoppelt: QL-570 am Pi stowly-pi (192.168.1.20)")).toBeInTheDocument();
+    expect(pairDialog().queryByRole("group", { name: "Befehl für den Pi" })).not.toBeInTheDocument();
+  });
+
+  it("sagt beim Öffnen gleich, dass es auf einem anderen Gerät einen neueren Code gibt", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { core, open } = await codeThenPrinters();
+    await core.printers.pair({ origin: window.location.origin, printer_id: null });
+    await open();
+    expect(await pairDialog().findByText("Dieser Code gilt nicht mehr; es gibt einen neueren.")).toBeInTheDocument();
+  });
+
+  it("findet eine Kopplung auch nach der ersten Frist wieder: Meldet sich der Pi, gilt ihr Code länger", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { core, command, open } = await codeThenPrinters();
+    // Er hat sich kurz vor Ablauf der 30 Minuten gemeldet, da war die Seite schon verlassen.
+    begins(core);
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 59 * 60_000);
+    await open();
+    expect(await pairDialog().findByText("Der Pi richtet sich ein … (stowly-pi)")).toBeInTheDocument();
+    expect(pairDialog().getByRole("group", { name: "Befehl für den Pi" }).textContent).toBe(command);
+  });
+
+  it("beginnt nach der zweiten Frist von vorn", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { open } = await codeThenPrinters();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60 * 60_000);
+    await open();
+    expect(pairDialog().getByRole("button", { name: "Code erzeugen" })).toBeInTheDocument();
+  });
+
+  it("sagt nach der Frist, dass der Code abgelaufen ist, wenn sich kein Pi gemeldet hat", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { core, open } = await codeThenPrinters();
+    core.control.expirePairing();
+    vi.spyOn(Date, "now").mockReturnValue(Date.now() + 31 * 60_000);
+    await open();
+    expect(await pairDialog().findByText("Der Code ist abgelaufen.")).toBeInTheDocument();
+    expect(pairDialog().getByRole("button", { name: "Neuer Code" })).toBeInTheDocument();
+  });
+
+  it("zeigt im Assistenten keine wartende Kopplung, die einen vorhandenen Drucker übernimmt; auf der Druckerseite bleibt sie", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const core = renderApp({ scenarios: ["pi-cert-expiring"] }, setupPath("printer"));
+    const cancel = vi.spyOn(core.printers, "cancelPairing");
+    await userEvent.click(await screen.findByRole("button", { name: "Später fortsetzen" }));
+    await userEvent.click((await screen.findAllByRole("link", { name: /^Drucker/ }))[0] as HTMLElement);
+    await repairCellar();
+    await userEvent.click(pairDialog().getByRole("button", { name: "Code erzeugen" }));
+    const command = (await pairDialog().findByRole("group", { name: "Befehl für den Pi" })).textContent;
+    act(() => window.history.go(-2));
+    expect(await screen.findByRole("heading", { name: "Einrichtung", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Code erzeugen" })).toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Befehl für den Pi" })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole("button", { name: "Später fortsetzen" }));
+    await userEvent.click((await screen.findAllByRole("link", { name: /^Drucker/ }))[0] as HTMLElement);
+    await userEvent.click(await screen.findByRole("button", { name: "Raspberry Pi koppeln" }));
+    expect(pairDialog().getByRole("group", { name: "Befehl für den Pi" }).textContent).toBe(command);
+    expect(pairDialog().getByLabelText("Drucker")).toHaveValue(PRINTER_IDS.cellar);
+    expect(cancel).not.toHaveBeenCalled();
+
+    // Richtet sich der Pi schon ein, zeigt ihn auch der Assistent: Ein neuer Code hielte ihn an.
+    begins(core);
+    await act(() => vi.advanceTimersByTimeAsync(PAIRING_POLL_MS));
+    expect(pairDialog().getByText("Der Pi richtet sich ein … (stowly-pi)")).toBeInTheDocument();
+    act(() => window.history.go(-2));
+    expect(await screen.findByRole("heading", { name: "Einrichtung", level: 1 })).toBeInTheDocument();
+    expect(await screen.findByText("Der Pi richtet sich ein … (stowly-pi)")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Code erzeugen" })).not.toBeInTheDocument();
+  });
+
+  // Sonst übernähme der nächste Code unbemerkt den vorhandenen Drucker, auch für einen ganz neuen Pi.
+  it.each<{ name: string; ends: (core: MockCore) => unknown; text: string; reopen: () => Promise<void>; printer: string | null }>([
+    { name: "abgelaufen, wieder über „Raspberry Pi koppeln“", ends: (core) => core.control.expirePairing(), text: "Der Code ist abgelaufen.", reopen: openPairDialog, printer: null },
+    {
+      name: "abgelöst, wieder über „Raspberry Pi koppeln“",
+      ends: (core) => core.printers.pair({ origin: window.location.origin, printer_id: null }),
+      text: "Dieser Code gilt nicht mehr; es gibt einen neueren.",
+      reopen: openPairDialog,
+      printer: null,
+    },
+    { name: "abgelaufen, wieder über „Neu koppeln“", ends: (core) => core.control.expirePairing(), text: "Der Code ist abgelaufen.", reopen: repairCellar, printer: PRINTER_IDS.cellar },
+  ])("wählt nach dem gemerkten Code eines vorhandenen Druckers den, für den der Dialog offen ist: $name", async ({ ends, text, reopen, printer }) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const core = renderApp({ scenarios: ["pi-cert-expiring"] }, ROUTES.zones);
+    const toPrinters = async () => userEvent.click((await screen.findAllByRole("link", { name: /^Drucker/ }))[0] as HTMLElement);
+    await toPrinters();
+    await repairCellar();
+    await userEvent.click(pairDialog().getByRole("button", { name: "Code erzeugen" }));
+    await pairDialog().findByRole("group", { name: "Befehl für den Pi" });
+    act(() => window.history.back());
+    expect(await screen.findByRole("heading", { name: "Zonen", level: 1 })).toBeInTheDocument();
+    await ends(core);
+    const pair = vi.spyOn(core.printers, "pair");
+    await toPrinters();
+    await reopen();
+    expect(await pairDialog().findByText(text)).toBeInTheDocument();
+    expect(pairDialog().getByLabelText("Drucker")).toHaveValue(printer ?? "");
+    await userEvent.click(pairDialog().getByRole("button", { name: "Neuer Code" }));
+    await pairDialog().findByRole("group", { name: "Befehl für den Pi" });
+    expect(pair).toHaveBeenCalledExactlyOnceWith({ origin: window.location.origin, printer_id: printer });
   });
 
   it("warnt vor dem Ablauf des Zertifikats eines Pi, wie der Server ihn meldet; neu gekoppelt ist die Warnung fort", async () => {
@@ -1151,7 +1331,7 @@ describe("Updates", () => {
 
   it("nennt zwei Wege: mit Docker Compose von Hand, per Mausklick mit dem Updater-Container", async () => {
     const core = await openStep({ scenarios: ["setup-open"] }, "updates");
-    expect(screen.getByText("Neue Versionen von Stowly erscheinen auf GitHub. Der Server sucht danach; wie sie auf den Rechner kommen, hängt davon ab, wie Stowly angelegt ist.")).toBeInTheDocument();
+    expect(screen.getByText("Neue Versionen von Stowly erscheinen auf GitHub. Wie sie auf den Rechner kommen, hängt davon ab, wie Stowly angelegt ist.")).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("switch", { name: "Nach neuen Versionen suchen" }));
 
     expect(await screen.findByRole("heading", { name: "Mit Docker Compose" })).toBeInTheDocument();

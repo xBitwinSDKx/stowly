@@ -75,6 +75,18 @@ def test_a_report_with_another_barcode_still_matches_by_name():
     assert compare(item, DAY, entry(product=f"EAN {EAN_B}")) == ["check/name"]
 
 
+def test_a_doubtful_date_is_enough_for_the_name_but_never_for_a_recall():
+    """Mit dem Barcode heißt es dann bei jedem MHD „Rückruf prüfen“. Alle anderen Produkte findet nur der Name, und
+    ohne ein MHD fände er nichts."""
+    notice = entry(kept="10.11.2026 - 20.11.2026, Lieferung an Beispielhandel", product=f"EAN {EAN_A}")
+    for best_before in ("2026-11-15", DAY):
+        assert compare(product("Haferflocken", "Musterhof", EAN_A), best_before, notice) == ["check/barcode"]
+    for codes in ((), (EAN_B,)):
+        item = product("Haferflocken", "Musterhof", *codes)
+        assert compare(item, "2026-11-15", notice) == ["check/name"]
+        assert compare(item, DAY, notice) == []
+
+
 @pytest.mark.parametrize("brand", ["", "Musterhof"])
 def test_a_product_without_a_name_matches_only_by_its_barcode(brand):
     item = product("", brand, EAN_A)

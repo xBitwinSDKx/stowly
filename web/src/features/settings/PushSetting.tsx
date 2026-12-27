@@ -16,8 +16,8 @@ export interface PushText {
 }
 
 const DAILY = "Höchstens eine Nachricht am Tag, zur Uhrzeit unter „Haushalt“, und nur, wenn seit der letzten etwas neu bald abläuft oder abgelaufen ist.";
-const VERSION = "Dazu eine je neuer Version von Stowly.";
-const RECALLS_AND_VERSION = "Dazu eine, sobald ein neuer Rückruf zum Bestand passt, und eine je neuer Version von Stowly.";
+const VERSION = "Dazu eine je neuer Version von Stowly, solange der Server danach sucht.";
+const RECALLS_AND_VERSION = "Dazu eine, sobald ein neuer Rückruf zum Bestand passt, und eine je neuer Version von Stowly, solange der Server danach sucht.";
 const THIS_DEVICE = "Gilt nur für dieses Gerät.";
 
 /**

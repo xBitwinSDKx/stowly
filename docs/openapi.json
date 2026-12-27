@@ -8820,7 +8820,7 @@
     },
     "/api/pi/pairings/{pairing_id}": {
       "delete": {
-        "description": "Bricht eine wartende Kopplung ab; wiederholbar. Eine fertige bleibt, wie sie ist. 404 ``not_found``.",
+        "description": "Bricht eine Kopplung ab, die noch nicht fertig ist, auch in ``installing``; wiederholbar. Eine fertige\nbleibt, wie sie ist. 404 ``not_found``.",
         "operationId": "cancel_pi_pairing",
         "parameters": [
           {

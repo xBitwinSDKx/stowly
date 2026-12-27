@@ -317,7 +317,12 @@ export function PrinterCard({
   const where = direct ? (printer.direct?.urls ?? []) : printer.server?.address ? [printer.server.address] : [];
   const done = probe?.status === "done" ? probe.probe : undefined;
   const met = probe?.status === "done" ? probe.contact : undefined;
-  const overtaken = isOvertaken(met, contact);
+  // Einmal überholt, bleibt es das: Reißt die Verbindung danach ab, käme sonst das alte Urteil wieder.
+  const [past, setPast] = useState<PrinterContact>();
+  const overtaken = met !== undefined && (met === past || isOvertaken(met, contact));
+  if (overtaken && met !== past) {
+    setPast(met);
+  }
   const verdict = overtaken ? undefined : done;
   // Ohne neues Prüfen: der Rat zum zuletzt gesehenen Zustand. Nach dem Prüfen gilt dessen Urteil.
   const seenHint = verdict ? null : seenAdvice(seen, printer, paper?.name ?? null);
