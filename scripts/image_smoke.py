@@ -85,7 +85,10 @@ PUBLISHED_IMAGE = f"{HUB}:latest"
 RELEASED = "ghcr.io/xbitwinsdkx/stowly"
 # Läuft beim Anwender: Von hier startet Stufe 5, und dahin geht sie zurück. Bringt der Kandidat eine
 # Migration, startet diese Version nicht auf seiner Datenbank (docs/betrieb.md, Abschnitt 9); der Weg zurück
-# legt deshalb die Kopie des Updaters von vor dem ersten Update zurück (``way_back``). Nachziehen:
+# legt deshalb die Kopie des Updaters von vor dem ersten Update zurück (``way_back``).
+# Stand 01.01.2027: Beim Anwender läuft 0.9.0, Stufe 5 bleibt aber bei 0.7.0. Von dort prüft sie dasselbe
+# (Dockerfile und Updater sind seit 0.7.0 unverändert) und dazu die Migration 0007 samt Weg zurück; 0.9.0 kennt
+# alle Migrationen des Kandidaten. Die Nummer zieht nach, sobald sich davon etwas ändert:
 # (a) erst, wenn das Release durch ist und der NAS die Version fährt, nie im Commit, der __version__ anhebt:
 #     Stufe 5 im Release lädt RUNNING_VERSION, bevor das neue Image auf ghcr.io liegt;
 # (b) mit ihr in server/tests/test_image_smoke.py ``Bench.remote`` bzw. ``released_image`` (mit

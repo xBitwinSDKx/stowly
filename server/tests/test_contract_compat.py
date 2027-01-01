@@ -2,10 +2,10 @@
 
 Nach einem Update läuft auf manchem Gerät noch eine Weile die zwischengespeicherte App der vorigen Version. Der
 Test vergleicht deshalb das Vertragsdokument, wie es ``python -m stowly.contract.export`` schreibt, mit dem von
-0.8.0. Das bestand denselben Vergleich mit 0.7.1; dazu kam außer Freiwilligem nur der Wert ``stacked`` von
-``LabelQrSide``, mit dem eine App von 0.7.1 zurechtkommt (Commit 16b1bfd). Was eine App von 0.8.0 nicht stört,
-stört deshalb auch eine von 0.7.1 nicht. Mit jeder Version rückt die Vorlage nach, sonst ist nichts geschützt,
-was erst die vorige brachte.
+0.9.0. Das bestand denselben Vergleich mit 0.8.0; dazu kam außer Freiwilligem nur der Befehl ``recall.dismiss``,
+den eine App von 0.8.0 nicht schickt (docs/sync-protokoll.md, 6.5). Was eine App von 0.9.0 nicht stört, stört
+deshalb auch eine von 0.8.0 nicht. Mit jeder Version rückt die Vorlage nach, sonst ist nichts geschützt, was
+erst die vorige brachte.
 
 Es darf dazukommen, was eine ältere App nicht liest und nicht schicken muss:
 
@@ -16,7 +16,7 @@ Es darf dazukommen, was eine ältere App nicht liest und nicht schicken muss:
   genau diesen einen Befehl ab (docs/sync-protokoll.md, 6.5).
 
 Alles andere scheitert: was fehlt, umbenannt ist oder einen anderen Typ, andere Grenzen oder ein anderes Muster
-hat, und jede Änderung an einer Operation, die 0.8.0 kennt (Parameter, Rumpf, Antworten). Beschreibungen, Titel
+hat, und jede Änderung an einer Operation, die 0.9.0 kennt (Parameter, Rumpf, Antworten). Beschreibungen, Titel
 und Namen der Operationen zählen nicht: Keine App liest sie.
 """
 
@@ -28,10 +28,10 @@ import pytest
 
 from stowly.contract import export
 
-# Das Vertragsdokument von 0.8.0 (git show v0.8.0:docs/openapi.json), gekürzt mit ``skeleton`` und geschrieben
+# Das Vertragsdokument von 0.9.0 (git show v0.9.0:docs/openapi.json), gekürzt mit ``skeleton`` und geschrieben
 # mit json.dumps(…, indent=1, ensure_ascii=False, sort_keys=True) und einem Zeilenende.
-FIXTURE = Path(__file__).parent / "fixtures" / "openapi_0.8.0.json"
-OLD_VERSION = "0.8.0"
+FIXTURE = Path(__file__).parent / "fixtures" / "openapi_0.9.0.json"
+OLD_VERSION = "0.9.0"
 # Was nur Menschen lesen.
 ANNOTATIONS = frozenset({"description", "summary", "title", "tags", "operationId"})
 # Darunter stehen Namen (von Pfaden, Modellen, Feldern, Antworten), keine Schlüsselwörter von JSON Schema: Ein
@@ -48,10 +48,11 @@ FORWARDED = {
     "DriverStatus": "status in web/src/core/print/engine.ts (reportPrinter, connection.service.status)",
 }
 # Neue Werte einer Aufzählung, die eine ältere App vorfinden kann: je Stelle (wie ``differences`` sie nennt, etwa
-# ``Modelle.LabelQrSide.enum``) der Wert und warum eine App von 0.8.0 damit zurechtkommt. Zurzeit keiner.
+# ``Modelle.LabelQrSide.enum``) der Wert und warum eine App von 0.9.0 damit zurechtkommt. Zurzeit keiner.
 ADDED: dict[str, dict[str, str]] = {}
-# Neue Befehle: je Art das Modell der Nutzlast. Die bekannten müssen bleiben, wie sie waren.
-NEW_COMMANDS = {"recall.dismiss": "CmdRecallDismiss"}
+# Neue Befehle: je Art das Modell der Nutzlast, etwa ``recall.dismiss`` mit ``CmdRecallDismiss``. Die bekannten
+# müssen bleiben, wie sie waren. Zurzeit keiner.
+NEW_COMMANDS: dict[str, str] = {}
 METHODS = ("get", "put", "post", "patch", "delete")
 
 
@@ -174,7 +175,7 @@ def new() -> dict[str, Any]:
 
 
 def test_every_route_is_still_there_unchanged(old: dict[str, Any], new: dict[str, Any]) -> None:
-    """Dieselben Pfade und Methoden wie in 0.8.0, je mit denselben Parametern, Rümpfen und Antworten. Neue
+    """Dieselben Pfade und Methoden wie in 0.9.0, je mit denselben Parametern, Rümpfen und Antworten. Neue
     dürfen dazukommen: Eine ältere App ruft sie nicht auf."""
     before, after = operations(old), operations(new)
     found = [f"{name} fehlt" for name in sorted(before.keys() - after.keys())]
@@ -184,7 +185,7 @@ def test_every_route_is_still_there_unchanged(old: dict[str, Any], new: dict[str
 
 
 def test_every_model_keeps_its_fields(old: dict[str, Any], new: dict[str, Any]) -> None:
-    """Dieselben Modelle wie in 0.8.0, je mit denselben Feldern, Typen und derselben Pflicht. Neu dürfen Modelle
+    """Dieselben Modelle wie in 0.9.0, je mit denselben Feldern, Typen und derselben Pflicht. Neu dürfen Modelle
     und Felder ohne Pflicht sein, in Aufzählungen nur die Werte aus ``ADDED``, Befehle nur aus ``NEW_COMMANDS``."""
     schemas = without_new_commands(new["components"]["schemas"])
     found = _names(old["components"]["schemas"], schemas, "Modelle", "schemas")
@@ -198,7 +199,7 @@ def test_every_forwarded_model_is_in_the_contract(new: dict[str, Any]) -> None:
 
 
 def test_every_allowed_new_value_is_new_and_used(old: dict[str, Any], new: dict[str, Any]) -> None:
-    """``ADDED`` nennt nur Werte, die 0.8.0 nicht kennt und dieser Vertrag hat, je mit einer Begründung. Sonst
+    """``ADDED`` nennt nur Werte, die 0.9.0 nicht kennt und dieser Vertrag hat, je mit einer Begründung. Sonst
     ist die Liste veraltet und ließe still etwas durch."""
     for where, values in ADDED.items():
         before = at(old["components"]["schemas"], where)
@@ -210,7 +211,7 @@ def test_every_allowed_new_value_is_new_and_used(old: dict[str, Any], new: dict[
 
 
 def test_every_allowed_new_command_is_new_and_used(old: dict[str, Any], new: dict[str, Any]) -> None:
-    """``NEW_COMMANDS`` nennt nur Befehle, die 0.8.0 nicht kennt und dieser Vertrag hat, und nur sie fallen beim
+    """``NEW_COMMANDS`` nennt nur Befehle, die 0.9.0 nicht kennt und dieser Vertrag hat, und nur sie fallen beim
     Vergleich weg."""
     before = old["components"]["schemas"]["Command"]["discriminator"]["mapping"]
     after = new["components"]["schemas"]["Command"]["discriminator"]["mapping"]
@@ -283,6 +284,17 @@ def test_the_comparison_finds_what_would_trouble_an_old_app(monkeypatch: pytest.
     assert differences(sides, {**stacked, "enum": [*stacked["enum"], "top"]}, "Modelle.LabelQrSide") == [
         'Modelle.LabelQrSide.enum: neu sind ["top"]'
     ]
+
+    # Ein neuer Befehl fällt nur weg, wenn NEW_COMMANDS ihn nennt; die bekannten bleiben im Vergleich.
+    def command(*kinds: str) -> dict[str, Any]:
+        refs = {kind: f"#/components/schemas/Cmd{kind}" for kind in kinds}
+        variants = [{"$ref": ref} for ref in refs.values()]
+        return {"Command": {"discriminator": {"mapping": refs, "propertyName": "type"}, "oneOf": variants}}
+
+    assert without_new_commands(command("Add", "New")) == command("Add", "New") != command("Add")
+    monkeypatch.setitem(NEW_COMMANDS, "New", "CmdNew")
+    assert without_new_commands(command("Add", "New")) == command("Add")
+    assert without_new_commands(command("Add", "New", "Other")) == command("Add", "Other")
 
     # Was die App an printer.report weiterreicht, bekommt auch kein freiwilliges Feld (FORWARDED).
     host = {"type": "object", "properties": {"uptime_s": {"type": "number"}}}
