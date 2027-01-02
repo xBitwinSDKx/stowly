@@ -759,7 +759,7 @@ export function ScanPage() {
         onCancel={() => setStoreRequest(null)}
       />
 
-      <Dialog open={manualOpen} onClose={() => setManualOpen(false)} title="Von Hand eingeben" variant="sheet" size="sm">
+      <Dialog open={manualOpen} onClose={() => setManualOpen(false)} title="Von Hand eingeben" variant="sheet" size="sm" className={styles.pageSheet}>
         <ManualEntry
           inDialog
           onSubmit={(result) => {

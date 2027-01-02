@@ -666,7 +666,7 @@ Automatisch geprüft: Zeile, Menü und Details mit denselben Aktionen wie am PC;
 
 ## AM. Neue Version (0.9.0)
 
-Automatisch geprüft: Der Hinweis steht auf jeder Seite, sobald der Server eine neuere Version kennt, und verschwindet, wenn das Update läuft oder die Suche aus ist; Sprünge landen beim Abschnitt, auch wenn die Seite noch nachlädt. Prüfen lässt sich das am Gerät erst mit der nächsten Version nach 0.9.0; das eigene NAS läuft seit dem 27.12.2026 mit 0.9.0.
+Automatisch geprüft: Der Hinweis steht auf jeder Seite, sobald der Server eine neuere Version kennt, und verschwindet, wenn das Update läuft oder die Suche aus ist; Sprünge landen beim Abschnitt, auch wenn die Seite noch nachlädt. Prüfen lässt sich das am Gerät zum ersten Mal mit dem Update von 0.9.0 auf 0.9.1: 160 und 161 vor dem Installieren, 162 dabei. Das eigene NAS läuft seit dem 27.12.2026 mit 0.9.0.
 
 - [ ] **160.** iPhone, Web-App, eine neuere Version ist veröffentlicht, die Suche ist an, und der Server kennt die Version schon (die Push-Nachricht kam, oder auf einem anderen Gerät „Nach Updates suchen“ getippt): Stowly öffnen. Erwartet: binnen etwa einer Minute ein Punkt am Menü-Knopf; VoiceOver liest „Menü, Version … verfügbar“. Im Menü die erste Zeile antippen: Die Überschrift „Aktualisierung“ steht direkt unter der Kopfzeile und bleibt dort. Auf die Wolke tippen und zurückwischen: Die Seite steht wieder dort. Am PC steht derselbe Hinweis über „Abmelden“.
 - [ ] **161.** Die Push-Nachricht „Neue Version“ antippen, auf einem Gerät bei geschlossener, auf einem anderen bei offener App (sie kommt je Version einmal), dort einmal mit offenem Scanner und unter Android einmal, nachdem Stowly lange im Hintergrund war. Erwartet: der Abschnitt „Aktualisierung“ (unter iOS öffnet ein Tipp Stowly womöglich nur am Anfang).
@@ -703,3 +703,15 @@ Automatisch geprüft, mit Attrappen für hostapd, NetworkManager und die SD-Kart
 - [ ] **178.** (R17) Im Heim-WLAN „Entfernen …“, dann „Entfernen“. Erwartet: „Eigenes WLAN entfernt.“, und der Dialog bietet wieder „Einrichten“ an; nach Strom aus und an ist der Pi im Heim-WLAN.
 
 **Stand 27.12.2026:** 171 bis 178 sind offen; die Prüfungen am Pi hat der Anwender übersprungen (AJ).
+
+## AP. Einfügemarke am iPhone (0.9.1)
+
+Automatisch geprüft, mit den Maßen des iPhone 14 Pro nachgerechnet: „Einlagern“ und „Von Hand eingeben“ enden in der App vom Home-Bildschirm mit und ohne Tastatur am unteren Rand. In Chrome liegen beide in fünf Fenstergrößen wie vorher. Ob die Marke jetzt im Feld steht, zeigt nur das iPhone. Bei anderen stand sie nicht jedes Mal falsch, an einem iPhone nur bei 2 von rund 40 Versuchen. Auch fünf gute Versuche beweisen deshalb noch nichts: Bitte auch später melden, wenn sie wieder unter dem Feld steht.
+
+- [ ] **179.** iPhone, App vom Home-Bildschirm. Unter Einstellungen → „Über“ steht bei „Version“ vorn „Stowly 0.9.1“; steht dort noch „Stowly 0.9.0“, zuerst im Band „Neue Fassung der App“ auf „Neu laden“ tippen. Dann im Bestand nach unten scrollen, unten den runden Knopf mit dem Plus antippen, einen Barcode scannen und das MHD-Feld antippen; fünfmal, davon zweimal, nachdem Stowly ganz geschlossen war (im App-Umschalter nach oben wischen). Erwartet: Die Einfügemarke steht im Feld, auch nach den ersten Ziffern. Das Blatt schließt unten an die Tastatur an, und „Einlagern“ ist ganz zu sehen.
+- [ ] **180.** Ein unbekanntes Produkt scannen: erst „Name“ antippen, dann das MHD-Feld. Erwartet: Die Marke steht jedes Mal im angetippten Feld. Beim Namen darf ein Teil der Knöpfe hinter der Tastatur liegen, beim MHD-Feld nicht.
+- [ ] **181.** Die Tastatur schließen: Das Blatt sitzt am unteren Rand, ohne Streifen darunter, und bleibt stehen, wenn man daran nach oben oder unten zieht. Dann einlagern. Danach zwei weitere Produkte wie im Alltag, ohne den Scanner zu verlassen: scannen, ins MHD-Feld tippen, das Datum eingeben und bei offener Tastatur „Einlagern“ antippen. Nach jedem Einlagern gleich unten bei der Menge „+“ und wieder „−“ antippen. Erwartet: Die Marke steht jedes Mal im Feld, die Scan-Ansicht füllt danach wieder den Bildschirm, und die Knöpfe reagieren dort, wo sie zu sehen sind.
+- [ ] **182.** Im Scanner „Von Hand“ antippen und eine Packungs-ID eintippen. Erwartet: Die Marke steht im Feld. Bitte melden, ob das Feld gleich über der Tastatur steht oder erst nach dem ersten Zeichen.
+- [ ] **183.** Im Bestand das letzte Produkt antippen, damit es aufklappt, ganz nach unten scrollen, bei einer Packung „Bearbeiten“ und dann das MHD-Feld antippen; ein paarmal, danach auch bei anderen Produkten. Dieser Dialog ist unverändert: Bitte melden, wenn die Marke dort unter dem Feld steht.
+
+**Stand 02.01.2027:** 179 bis 183 sind offen.

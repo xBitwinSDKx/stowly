@@ -56,7 +56,7 @@ export interface StoreSheetProps {
 export function StoreSheet({ request, onCancel, ...rest }: StoreSheetProps) {
   // Während des Einlagerns (`busy`) schließt das Blatt nicht: ✕ gesperrt, Escape und Tippen daneben ohne Wirkung.
   return (
-    <Dialog open={request !== null} onClose={onCancel} title="Einlagern" variant="sheet" size="sm" busy={rest.busy}>
+    <Dialog open={request !== null} onClose={onCancel} title="Einlagern" variant="sheet" size="sm" busy={rest.busy} className={styles.pageSheet}>
       {request ? <StoreForm key={request.barcode} request={request} {...rest} /> : null}
     </Dialog>
   );

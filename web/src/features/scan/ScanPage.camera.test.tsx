@@ -1,6 +1,6 @@
 /**
  * Die Scan-Ansicht mit nachgebildetem Scanner (unter jsdom gibt es keine Kamera): was sie von
- * seinem Zustand zeigt und wann sie ihn anhält und weiterlaufen lässt.
+ * seinem Zustand zeigt, wann sie ihn anhält und weiterlaufen lässt und woran ihre Blätter hängen.
  */
 import { readFileSync } from "node:fs";
 
@@ -285,5 +285,80 @@ describe("Verweigerte Kamera (seit 0.8.0)", () => {
     const starts = fake.calls.filter((call) => call === "start").length;
     await user.click(screen.getByRole("button", { name: "Kamera erneut versuchen" }));
     expect(fake.calls.filter((call) => call === "start")).toHaveLength(starts + 1);
+  });
+});
+
+describe("Blätter in der App vom Home-Bildschirm am iPhone (seit 0.9.1)", () => {
+  /** Die Regeln einer CSS-Datei, je mit den Bedingungen (@supports, @media), unter denen sie gelten. */
+  function rulesOf(file: string) {
+    const element = document.createElement("style");
+    element.textContent = new TextDecoder().decode(readFileSync(file)).replace(/:global\(([^)]*)\)/g, "$1");
+    document.head.append(element);
+    const collect = (rules: CSSRuleList, when: string[]): { selector: string; style: CSSStyleDeclaration; when: string[] }[] =>
+      Array.from(rules).flatMap((rule) => {
+        if ("selectorText" in rule) {
+          const { selectorText: selector, style } = rule as CSSStyleRule;
+          return [{ selector, style, when }];
+        }
+        if (!("conditionText" in rule)) {
+          return [];
+        }
+        const { conditionText, cssRules } = rule as CSSConditionRule;
+        return collect(cssRules, [...when, conditionText]);
+      });
+    const found = collect((element.sheet as CSSStyleSheet).cssRules, []);
+    element.remove();
+    return (selector: string) => {
+      const rule = found.find((candidate) => candidate.selector === selector);
+      if (!rule) {
+        throw new Error(`${file} hat keine Regel für ${selector}`);
+      }
+      return rule;
+    };
+  }
+
+  /**
+   * jsdom rechnet kein Layout. Deshalb setzt der Test die Höhen eines iPhone 14 Pro ein: Nur lvh und vh
+   * messen den ganzen Bildschirm, % und svh lassen die Statusleiste weg, dvh wechselt mit der Tastatur.
+   */
+  function pixels(value: string, keyboard: boolean): number {
+    const full: Record<string, number> = { "%": 793, svh: 793, dvh: keyboard ? 793 : 852, lvh: 852, vh: 852 };
+    return [...value.matchAll(/(- )?([\d.]+)(%|[dls]?vh)/g)].reduce((sum, [, minus, amount, unit = ""]) => sum + ((minus ? -1 : 1) * Number(amount) * (full[unit] ?? Number.NaN)) / 100, 0);
+  }
+
+  it("hängen beide an der Seite: „Von Hand eingeben“ und „Einlagern“", async () => {
+    const { user } = await setup();
+    const fake = await scanner();
+    await user.click(screen.getByRole("button", { name: "Von Hand" }));
+    const byHand = await screen.findByRole("dialog", { name: "Von Hand eingeben" });
+    expect(byHand).toHaveClass("pageSheet");
+    await user.click(within(byHand).getByRole("button", { name: "Schließen" }));
+    act(() => fake.scan({ kind: "product", barcode: sampleBarcode(1) }));
+    expect(await screen.findByRole("dialog", { name: "Einlagern" })).toHaveClass("pageSheet");
+  });
+
+  it("enden mit und ohne Tastatur am unteren Rand des Bildschirms", () => {
+    const scan = rulesOf("src/features/scan/ScanPage.module.css");
+    const sheet = scan(".pageSheet");
+    const root = scan("#root:has(.page)");
+    const html = scan("html:has(.pageSheet[open])");
+    expect(sheet.style.position).toBe("absolute");
+    const [top, bottom = ""] = sheet.style.getPropertyValue("inset-block").split(/ (.*)/);
+    expect(top).toBe("auto");
+    for (const keyboard of [false, true]) {
+      // Ein absolutes Blatt misst sich an der Seite ohne Statusleiste (100%), nicht am Fenster.
+      expect(pixels("100%", keyboard) - pixels(bottom, keyboard)).toBe(852);
+      // So hoch muss auch die Seite bleiben, sonst steht nach der Tastatur unten ein leerer Streifen.
+      expect(pixels(root.style.minHeight, keyboard)).toBe(852);
+    }
+    expect(html.style.getPropertyValue("overscroll-behavior-y")).toBe("none");
+
+    // Alle drei gelten nur in dieser App und nur dort, wo ein Blatt unten sitzt.
+    const [narrow = ""] = rulesOf("src/ui/base/Dialog.module.css")(".sheet").when;
+    expect(narrow).toContain("max-width");
+    expect(sheet.when).toEqual(["(-webkit-touch-callout: none)", `(display-mode: standalone) and ${narrow}`]);
+    expect([root.when, html.when]).toEqual([sheet.when, sheet.when]);
+    // Die Ansicht selbst scrollt nicht. Auf einer scrollenden Seite stünde ein Blatt so an der falschen Stelle.
+    expect(scan(".page").style.position).toBe("fixed");
   });
 });

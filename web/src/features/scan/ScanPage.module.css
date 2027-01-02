@@ -375,6 +375,36 @@
 
 /* ---------------------------------------------------------------- Einlagern, Eingabe von Hand */
 
+/*
+ * App vom Home-Bildschirm am iPhone: Mit der Tastatur wird das Fenster der Seite um die Statusleiste
+ * kürzer. Was am Fenster hängt (position: fixed), rückt mit; die Einfügemarke kann dabei zurückbleiben
+ * und blinkt dann unter dem Feld. Die beiden Blätter hängen dort deshalb an der Seite. Das geht nur, weil
+ * die Scan-Ansicht nicht scrollt, und braucht eine Seite, die immer so hoch ist wie der ganze Bildschirm.
+ * Das ist 100lvh: 100% lässt die Statusleiste weg, und 100dvh wechselt mit der Tastatur. Messwerte,
+ * Quellen und was offen ist: docs/recherche.md, Abschnitt 2.
+ */
+@supports (-webkit-touch-callout: none) {
+  @media (display-mode: standalone) and (max-width: 40rem) {
+    /*
+     * Sonst federten die Blätter beim Ziehen mit der Seite mit. WebKit liest das nur am html-Element. Nur
+     * solange ein Blatt offen ist: Bliebe die Seite nach der Tastatur verschoben stehen, ließe sie sich
+     * ohne Federn womöglich nicht zurückziehen.
+     */
+    :global(html):has(.pageSheet[open]) {
+      overscroll-behavior-y: none;
+    }
+
+    :global(#root):has(.page) {
+      min-height: 100lvh;
+    }
+
+    .pageSheet {
+      position: absolute;
+      inset-block: auto calc(100% - 100lvh);
+    }
+  }
+}
+
 .store,
 .manual {
   display: grid;

@@ -2,6 +2,14 @@
 
 Jede Version, die auf GitHub erscheint, steht hier. Der Abschnitt einer Version wird zum Text ihres Releases; die App zeigt ihn unter Einstellungen → Aktualisierung. Muss beim Umstieg etwas von Hand geschehen (Compose-Datei, Umgebungsvariablen, der Updater), steht es unter „Von Hand“.
 
+## 0.9.1
+
+Von Hand: nichts. Wer eine Version überspringt, braucht deren Schritte „Von Hand“ (Releases auf GitHub).
+
+Einfügemarke beim Einlagern am iPhone.
+
+- **Einfügemarke am iPhone:** In der App vom Home-Bildschirm blinkte sie (der Cursor) beim Einlagern manchmal unter dem MHD-Feld statt darin. In den beiden Dialogen des Scanners, „Einlagern“ und „Von Hand eingeben“, ist das behoben, am Gerät aber noch nicht geprüft. Andere Dialoge mit Textfeldern, etwa „Packung bearbeiten“ im Bestand, sind unverändert; dort könnte es auch vorkommen.
+
 ## 0.9.0
 
 Von Hand: Den Pi einmal neu koppeln, wenn sich sein eigenes WLAN in der App einrichten lassen soll (Drucker → „Raspberry Pi koppeln“, dann „Vorhandenen Drucker übernehmen“). Nur so bekommt er den neuen Druckdienst, den auch die Datei `stowly-heim-wlan` (unten) braucht; alles andere geht auch mit dem alten. Ist der Pi gerade in seinem eigenen WLAN, vorher in der App ins Heim-WLAN umschalten. Wer eine Version überspringt, braucht zusätzlich deren Schritte „Von Hand“ (Releases auf GitHub).
